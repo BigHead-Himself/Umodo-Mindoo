@@ -65,4 +65,23 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
 
 ## Status
 
-(update as phases finish)
+- 2026-12-01 evening (session 1, account b): phases 1-3 built; the dictation path tested end to end in `--test`
+  (`tests-manual\dictation_test.py`: tidydoo through `$.model.complete` in 0.9 s; markodoo with a pause = part 0
+  parked, Continue in a new chat, parts joined; clipboard saved and restored). Menu pictures checked with
+  `mindoo shot`. Commits 4ff215c, c54ee4b. The mod changes are live (backward compatible: the Python daemon's chats
+  run them; tested, its chat came up ready).
+- Learned: `git init` in speech2text-claude made it a project of its own, and the hidden chats stopped at Claude
+  Code's trust dialog (`.claude.json` had `C:/Users/Anon/speech2text-claude` with hasTrustDialogAccepted false in
+  both accounts): no chat came up from 22:34 to 22:52. Fixed by setting it true in both accounts.
+- Next: live menu test (post 17 to `S2T_Daemon_Test`, mouse messages to the `Mindoo_Menu` window, a screenshot with
+  the capture exclusion off in --test), then phase 4 (recodoo session with the Python capture/process), then 5-7.
+
+## Notes for the next session
+
+- Build: `cargo build` in `rust\` (PATH needs `C:\Users\Anon\.cargo\bin`). Pictures: `target\debug\mindoo.exe shot <dir>`.
+- Test daemon: `mindoo.exe --test` (class S2T_Daemon_Test, state-test\, out-test\); commands as AHK posts them
+  (0x8531): 11/12/13 start, 18 keys let go, 19 pause/continue, 16 send, 2 cancel, 17 menu, 9 quit. Kill its chats
+  afterwards (conhost pids in state-test\*.tab; the test script does).
+- A hidden chat's screen: AttachConsole(claude pid; the child of the .tab's conhost) + CONOUT$ +
+  ReadConsoleOutputCharacterW.
+- Bash heredocs eat backslashes: write files with the Write tool, or a .py file run by path.
