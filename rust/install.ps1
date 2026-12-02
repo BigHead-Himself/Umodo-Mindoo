@@ -27,7 +27,13 @@ Get-CimInstance Win32_Process -Filter "Name = 'mindoo.exe'" | Where-Object {
     $_.ExecutablePath -eq $exe -and $_.CommandLine -notmatch '\s(capture|hold|process|ai2)\s'
 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 New-Item -ItemType Directory -Force $bin | Out-Null
-Copy-Item (Join-Path $here 'target\release\mindoo.exe') (Join-Path $bin 'mindoo.exe') -Force
+# A capture / processing still running from the old exe locks it, but a running exe can be renamed: moved aside.
+Get-ChildItem $bin -Filter 'mindoo.old-*.exe' -ErrorAction SilentlyContinue | ForEach-Object { try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch {} }
+if (Test-Path $exe) {
+    try { Remove-Item $exe -Force -ErrorAction Stop }
+    catch { Move-Item $exe (Join-Path $bin "mindoo.old-$(Get-Date -Format yyyyMMddHHmmss).exe") -Force }
+}
+Copy-Item (Join-Path $here 'target\release\mindoo.exe') $exe -Force
 Write-Host "installed $(Join-Path $bin 'mindoo.exe')"
 if (-not $NoStart) {
     $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$(Join-Path $bin 'mindoo.exe')`""; CurrentDirectory = $root }

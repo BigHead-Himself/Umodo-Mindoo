@@ -77,3 +77,135 @@ pub fn app_dir() -> PathBuf {
 pub fn info() -> serde_json::Value {
     util::read_json(&app_dir().join("state.json")).unwrap_or_else(|| serde_json::json!({}))
 }
+
+// --- after the session (the processing) ----------------------------------------------------------------------------
+
+/// Where Drawdoo keeps its files: state.json's "dir", else O:\Mindoos\Drawdoos or Documents\Drawdoos.
+pub fn data_dir() -> Option<PathBuf> {
+    if let Some(d) = info()["dir"].as_str().map(PathBuf::from).filter(|d| d.is_dir()) {
+        return Some(d);
+    }
+    [PathBuf::from(r"O:\Mindoos\Drawdoos"), crate::config::home().join(r"Documents\Drawdoos")].into_iter().find(|p| p.is_dir())
+}
+
+/// drawdoo.exe (for --describe).
+pub fn exe() -> Option<PathBuf> {
+    let mut c: Vec<PathBuf> = info()["exe"].as_str().map(PathBuf::from).into_iter().collect();
+    c.push(app_dir().join("drawdoo.exe"));
+    c.push(PathBuf::from(r"C:\WORKSPACE\UMOD\target\release\drawdoo.exe"));
+    c.push(PathBuf::from(r"C:\WORKSPACE\UMOD\target\debug\drawdoo.exe"));
+    c.into_iter().find(|p| p.is_file())
+}
+
+fn t_of(v: &serde_json::Value) -> f64 {
+    v["t"].as_f64().unwrap_or(0.0)
+}
+
+/// The events and operations between two Unix times (ms), and the files they touched:
+/// {dir, events: [...], ops: [{file, ...op}], files: {name: {snapshot, ops}}}.
+pub fn for_session(start_ms: f64, end_ms: f64) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let Some(d) = data_dir() else { return json!({"dir": null, "events": [], "ops": [], "files": {}}) };
+    let evs = util::jsonl(&d.join("events.jsonl"));
+    let mut events: Vec<Value> = evs.iter().filter(|e| (start_ms - 2000.0..=end_ms + 2000.0).contains(&t_of(e))).cloned().collect();
+    // Which drawing had the active point when the session began (selected before it started).
+    if let Some(prior) = evs.iter().filter(|e| e["ev"] == "selection" && t_of(e) < start_ms - 2000.0).next_back() {
+        let mut p = prior.clone();
+        p["before"] = true.into();
+        events.insert(0, p);
+    }
+    // Drawdoos live in idexes (folders with an idex.json) since 2026-12-01; older ones in the folder itself.
+    let mut folders = vec![d.clone(), d.join(".deleted")];
+    if let Ok(rd) = std::fs::read_dir(&d) {
+        let mut idx: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.join("idex.json").exists()).collect();
+        idx.sort();
+        folders.extend(idx);
+    }
+    let mut ops: Vec<Value> = Vec::new();
+    let mut files = serde_json::Map::new();
+    for folder in folders {
+        let Ok(rd) = std::fs::read_dir(&folder) else { continue };
+        for p in rd.flatten().map(|e| e.path()) {
+            let n = win::file_name(&p);
+            let Some(name) = n.strip_suffix(".ops.jsonl") else { continue };
+            let fresh = std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|d| d.as_millis() as f64 >= start_ms - 5000.0);
+            if !fresh {
+                continue;
+            }
+            let hits: Vec<Value> = util::jsonl(&p).into_iter().filter(|op| (start_ms..=end_ms).contains(&t_of(op))).collect();
+            if !hits.is_empty() {
+                files.insert(
+                    name.to_string(),
+                    json!({"snapshot": folder.join(format!("{name}.json")).display().to_string(), "ops": p.display().to_string()}),
+                );
+                for mut op in hits {
+                    op["file"] = name.into();
+                    ops.push(op);
+                }
+            }
+        }
+    }
+    ops.sort_by(|a, b| t_of(a).total_cmp(&t_of(b)).then(a["seq"].as_i64().unwrap_or(0).cmp(&b["seq"].as_i64().unwrap_or(0))));
+    json!({"dir": d.display().to_string(), "events": events, "ops": ops, "files": files})
+}
+
+/// The drawing as it was at until_ms (later operations taken back), with what each object looked like and pointed
+/// at, written to `out` by drawdoo.exe --describe. Without the program: the snapshot as it is now.
+pub fn describe(snapshot: &std::path::Path, until_ms: f64, out: &std::path::Path) -> bool {
+    if let Some(x) = exe() {
+        let mut c = std::process::Command::new(x);
+        c.arg("--describe").arg(snapshot).args(["--until", &(until_ms as i64).to_string(), "--out"]).arg(out);
+        if util::run(c, Duration::from_secs(60)).is_some_and(|r| r.0 == 0) && out.exists() {
+            return true;
+        }
+    }
+    std::fs::copy(snapshot, out).is_ok()
+}
+
+fn xy(p: (f64, f64)) -> String {
+    format!("({}, {})", p.0.round_ties_even() as i64, p.1.round_ties_even() as i64)
+}
+
+/// 'on "Fat" (slider) in "Blender" (blender.exe)' from an object's targets.
+pub fn target_words(targets: &serde_json::Value) -> String {
+    let Some(ts) = targets.as_array().filter(|a| !a.is_empty()) else { return String::new() };
+    // an arrow's head or a shape's centre first
+    let t = ts.iter().find(|c| matches!(c["at"].as_str(), Some("head" | "centre" | "point"))).unwrap_or(&ts[0]);
+    let (el, w) = (&t["element"], &t["window"]);
+    let mut parts = Vec::new();
+    let name = el["name"].as_str().filter(|s| !s.is_empty()).or(el["parent"]["name"].as_str()).unwrap_or("").trim().to_string();
+    let typ = el["type"].as_str().unwrap_or("");
+    if !name.is_empty() {
+        parts.push(format!("\"{}\" ({typ})", util::cut(&name, 80)));
+    } else if !typ.is_empty() {
+        parts.push(format!("a {typ}"));
+    }
+    let (title, exe) = (w["title"].as_str().unwrap_or(""), w["exe"].as_str().unwrap_or(""));
+    if !title.is_empty() || !exe.is_empty() {
+        parts.push(format!("in \"{}\" ({exe})", util::cut(title, 80)));
+    }
+    parts.join(" ")
+}
+
+/// Where an object is, from its points: a closed shape around its centre, an arrow to its head, a line between its
+/// ends, a point at itself.
+pub fn shape_words(o: &serde_json::Value) -> String {
+    let Some(pts) = o["points"].as_array().filter(|a| !a.is_empty()) else { return String::new() };
+    let pts: Vec<(f64, f64)> = pts.iter().map(|p| (p["x"].as_f64().unwrap_or(0.0), p["y"].as_f64().unwrap_or(0.0))).collect();
+    if pts.len() == 1 {
+        return format!("at {}", xy(pts[0]));
+    }
+    let (x0, x1) = pts.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
+    let (y0, y1) = pts.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+    if util::truthy(&o["closed"]) && pts.len() >= 3 {
+        return format!("around {}, {} x {}", xy(((x0 + x1) / 2.0, (y0 + y1) / 2.0)), (x1 - x0).round_ties_even() as i64, (y1 - y0).round_ties_even() as i64);
+    }
+    if util::truthy(&o["arrow"]) {
+        return format!("from {} pointing at {}", xy(pts[0]), xy(pts[pts.len() - 1]));
+    }
+    format!("from {} to {}", xy(pts[0]), xy(pts[pts.len() - 1]))
+}

@@ -95,8 +95,17 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   added to the merged video). `config::setting` honours env MINDOO_SET_<SECTION>_<KEY> (tests). install.ps1 no
   longer kills running capture/hold/process/ai2 subprocesses. **Switched live: `[recodoo] capture=rust`** and
   bin\mindoo.exe reinstalled 00:14.
-- **Next (phase 6)**: port process.py (+ ai2, trust) to `mindoo process` / `mindoo ai2`; Whisper stays
-  `python recodoo_words.pyw`. Then phase 7.
+- 2026-12-02 00:35 — phase 6 code done (uncommitted until tested): `src\process.rs` (`mindoo process <dir> [--no-ai1]
+  [--again]`: words via `python recodoo_words.pyw` (Whisper stays Python), transcript, typing (NFC via
+  NormalizeString), drawdoo, frames (one ffmpeg select pass piped as RGBA, Skia JPEGs), timeline (+ ⏸/▶ pause
+  lines; 'moved' windows records left out), add_voice, move_to_raw, AI1, build_folder (menu's project/name win),
+  notify, auto AI2), `src\ai2.rs` (`mindoo ai2 <folder> [--script x.ps1]`, launch/tabs/activate/settle),
+  `src\trust.rs`, `src\words.rs` (difflib port), `scripts\ai2.ps1` (config.ini one folder up), start-ai2.cmd →
+  `bin\mindoo.exe ai2 "%~dp0."`. recodoo.rs passes S2T_STATE to its helpers. Tests: cargo test 5/5;
+  `recodoo_test.py --capture=rust --process=rust` PASS; Python vs Rust processing on the 3 real raw sessions
+  (scratch copies): timeline/transcript/frames/drawdoos identical except the new pause wording; frames pixel-equal;
+  AI1 (haiku low via MINDOO_SET_*) + build_folder into a scratch out_dir OK.
+- **Next**: ai2 launch check (non-intrusive), then `[recodoo] process=rust` + install + commit; then phase 7.
 - (old) **Next (phase 5)**: port `python\recodoo\capture.py` + `screen.py` + `uia.py` + `explorer.py` + `drawdoo.py` to
   `mindoo capture <dir>` with the pause file honoured (input logging stops; ffmpeg screen + mic end and restart as
   segments `screen-002.mkv` / `voice-002.flac`, each with its own `start:`), then set `[recodoo] capture=rust`.

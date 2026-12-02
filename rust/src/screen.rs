@@ -59,56 +59,7 @@ fn ffmpeg() -> Command {
     c
 }
 
-/// Runs a command with no window and waits for it (killed after `timeout`): (exit code, stdout, stderr).
-pub fn run(mut cmd: Command, timeout: Duration) -> Option<(i32, Vec<u8>, Vec<u8>)> {
-    use std::os::windows::process::CommandExt;
-    let mut child = cmd
-        .creation_flags(win::CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    // Read both pipes on threads (a full pipe would stall the child).
-    let mut out = child.stdout.take();
-    let mut err = child.stderr.take();
-    let to = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        if let Some(o) = out.as_mut() {
-            let _ = std::io::Read::read_to_end(o, &mut b);
-        }
-        b
-    });
-    let te = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        if let Some(e) = err.as_mut() {
-            let _ = std::io::Read::read_to_end(e, &mut b);
-        }
-        b
-    });
-    let code = wait(&mut child, timeout);
-    let o = to.join().unwrap_or_default();
-    let e = te.join().unwrap_or_default();
-    Some((code.unwrap_or(-1), o, e))
-}
-
-/// Waits for a child up to `timeout`, then kills it. Its exit code (None: killed).
-pub fn wait(child: &mut Child, timeout: Duration) -> Option<i32> {
-    let end = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) => return Some(s.code().unwrap_or(-1)),
-            Ok(None) => {}
-            Err(_) => return None,
-        }
-        if Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
+pub use crate::util::{run, wait};
 
 /// (name, alternative name) of the DirectShow audio capture devices.
 pub fn dshow_audio_devices() -> Vec<(String, String)> {

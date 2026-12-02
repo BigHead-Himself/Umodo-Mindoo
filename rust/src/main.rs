@@ -5,10 +5,13 @@
 //! mindoo.exe hold <pid> <stop file> [max s]                           holds Space in a chat's console
 //! mindoo.exe shot <folder>                                            the menu's pictures as PNGs (to check)
 //! mindoo.exe capture <session folder>                                 a recodoo session's capture (until <folder>\stop)
+//! mindoo.exe process <session folder> [--no-ai1] [--again]            a captured session -> AI1 -> the recodoo folder
+//! mindoo.exe ai2 <recodoo folder> [--script <x.ps1>]                  AI2 on a recodoo (start-ai2.cmd)
 
 #![windows_subsystem = "windows"]
 
 mod accounts;
+mod ai2;
 mod capture;
 mod chats;
 mod config;
@@ -22,15 +25,18 @@ mod menuwin;
 mod meter;
 mod modes;
 mod obsidian;
+mod process;
 mod recodoo;
 mod screen;
 mod selection;
 mod shared;
 mod tooltip;
+mod trust;
 mod uia;
 mod ui;
 mod util;
 mod win;
+mod words;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,6 +50,8 @@ fn main() {
         Some("hold") => hold::main(&args[1..]),
         Some("shot") => shot(&args[1..]),
         Some("capture") => capture::main(&args[1..]),
+        Some("process") => process::main(&args[1..]),
+        Some("ai2") => ai2::main(&args[1..]),
         _ => daemon(&args),
     };
     std::process::exit(code);

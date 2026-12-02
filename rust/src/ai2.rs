@@ -1,0 +1,285 @@
+//! AI2: a recodoo opened in a new, visible Claude Code chat (as python\recodoo\ai2.py and recodoo_ai2.pyw).
+//!
+//! By itself (a recodoo session sent with the menu's right-click on Send): once AI1 has written the recodoo, it opens
+//! in a new tab of the Windows Terminal window with the most tabs, without taking the focus from whatever the user is
+//! doing. Windows Terminal brings a window to the front whenever a tab opens in it, and `wt -w 0 nt` opens the tab in
+//! the Terminal window used last. So: wait until the keyboard has rested 1.5 s (keys typed meanwhile would land in
+//! that window), make the busiest window the one used last (to the front for a moment), open the tab and select again
+//! the tab that was selected (`; ft -t <i>`), then give the focus back to the window that had it (and minimize the
+//! Terminal window again if it was minimized). No Terminal window: a new one, minimized. The tab runs
+//! scripts\ai2.ps1 (the chat itself: account, model, effort, name, the prompt).
+//!
+//! start-ai2.cmd (a double-click in the recodoo's folder) runs `mindoo ai2 <folder>`: the same tab in the same
+//! window, but brought to the front and left there. It used to run `wt -w 0 nt` itself, which crashed Windows
+//! Terminal (2026-11-28, every tab closed): the .cmd's own console opens in Terminal, and "the window used last" was
+//! that window, closing as the .cmd ended. So the tab opens only once the .cmd's window is gone, in a window chosen
+//! here. Log: state\ai2.log.
+
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::System::Threading as T;
+use windows_sys::Win32::UI::WindowsAndMessaging as W;
+
+use crate::{config, trust, util, win};
+
+const WT_CLASS: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
+
+fn wt_exe() -> String {
+    let p = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join(r"Microsoft\WindowsApps\wt.exe");
+    if p.exists() { p.display().to_string() } else { "wt.exe".into() }
+}
+
+/// Visible Windows Terminal windows, topmost first (a hidden speech2text-claude one, of the old AHK version, left out).
+fn terminal_windows() -> Vec<isize> {
+    unsafe extern "system" fn cb(h: F::HWND, lp: F::LPARAM) -> windows_sys::core::BOOL {
+        let out = unsafe { &mut *(lp as *mut Vec<isize>) };
+        let hi = h as isize;
+        if unsafe { W::IsWindowVisible(h) } != 0 && win::class_name(hi) == WT_CLASS && win::title(hi) != "speech2text-claude" {
+            out.push(hi);
+        }
+        1
+    }
+    let mut out: Vec<isize> = Vec::new();
+    unsafe { W::EnumWindows(Some(cb), &mut out as *mut _ as F::LPARAM) };
+    out
+}
+
+/// (how many tabs, the index of the selected one or -1), through UI Automation.
+fn tabs(hwnd: isize) -> (usize, i32) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::*;
+    unsafe {
+        (|| -> windows::core::Result<(usize, i32)> {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let root = uia.ElementFromHandle(HWND(hwnd as _))?;
+            let cond = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TabItemControlTypeId.0))?;
+            let all = root.FindAll(TreeScope_Descendants, &cond)?;
+            let n = all.Length()?.max(0);
+            let mut sel = -1;
+            for i in 0..n {
+                let el = all.GetElement(i)?;
+                if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                    if p.CurrentIsSelected().map(|b| b.as_bool()).unwrap_or(false) {
+                        sel = i;
+                    }
+                }
+            }
+            Ok((n as usize, sel))
+        })()
+        .unwrap_or((0, -1))
+    }
+}
+
+/// Brings a window to the front from a background process (input attached to the foreground thread's).
+fn activate(hwnd: isize) -> bool {
+    if hwnd == 0 || !win::is_window(hwnd) {
+        return false;
+    }
+    if win::foreground() == hwnd {
+        return true;
+    }
+    unsafe {
+        let mut msg: W::MSG = std::mem::zeroed();
+        W::PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 0); // a message queue, which AttachThreadInput needs
+        if win::is_minimized(hwnd) {
+            W::ShowWindow(win::h(hwnd), W::SW_RESTORE);
+        }
+        let fg = win::foreground();
+        let me = T::GetCurrentThreadId();
+        let other = if fg != 0 { win::window_thread(fg) } else { 0 };
+        let attached = other != 0 && other != me && T::AttachThreadInput(me, other, 1) != 0;
+        W::BringWindowToTop(win::h(hwnd));
+        W::SetForegroundWindow(win::h(hwnd));
+        if attached {
+            T::AttachThreadInput(me, other, 0);
+        }
+    }
+    for _ in 0..25 {
+        if win::foreground() == hwnd {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn show_min_no_activate(hwnd: isize) {
+    unsafe { W::ShowWindow(win::h(hwnd), W::SW_SHOWMINNOACTIVE) };
+}
+
+/// Waits until no Terminal window has closed for 0.6 s (start-ai2.cmd's own window, closing as it ends).
+fn settle_windows(log: &dyn Fn(&str), limit: Duration) {
+    let t0 = Instant::now();
+    let (mut last, mut since) = (terminal_windows().len(), Instant::now());
+    while t0.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(100));
+        let n = terminal_windows().len();
+        if n < last {
+            (last, since) = (n, Instant::now());
+        } else if since.elapsed() >= Duration::from_millis(600) {
+            return;
+        }
+    }
+    log("AI2: the Terminal windows did not settle; going on");
+}
+
+fn spawn_wt(args: &[String]) -> bool {
+    Command::new(wt_exe()).args(args).creation_flags(win::CREATE_NO_WINDOW).spawn().is_ok()
+}
+
+/// Opens AI2 on the recodoo in folder; says where (for the balloon), "" when nothing was started. script: another
+/// .ps1 for the tab (tests). focus: leave the new tab selected and its window in front (a double-click on
+/// start-ai2.cmd) instead of giving the focus back.
+pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path>, focus: bool) -> String {
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let ps1 = script.map(PathBuf::from).unwrap_or_else(config::ai2_ps1);
+    let cwd = if !cwd.is_empty() && Path::new(cwd).is_dir() { cwd.to_string() } else { config::home().display().to_string() };
+    if script.is_none() {
+        trust::ensure(&cwd, log); // no "Is this a project you trust?" dialog in front of the chat
+    }
+    let t0 = Instant::now();
+    while win::idle_ms() < 1500 && t0.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let tab: Vec<String> = [
+        "nt", "-p", "PowerShell 7", "-d", &cwd, "pwsh.exe", "-NoExit", "-ExecutionPolicy", "Bypass", "-File",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain([ps1.display().to_string(), folder.display().to_string()])
+    .collect();
+    let fg = win::foreground();
+    let wins = terminal_windows();
+    if wins.is_empty() {
+        let mut args = vec!["-w".to_string(), "new".into()];
+        args.extend(tab);
+        if !spawn_wt(&args) {
+            log("AI2: wt.exe did not start");
+            return String::new();
+        }
+        if focus {
+            log("AI2: no Windows Terminal window: a new one");
+            return "a new Windows Terminal window".into();
+        }
+        let t1 = Instant::now();
+        let mut new = 0;
+        while new == 0 && t1.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+            new = terminal_windows().into_iter().find(|h| !wins.contains(h)).unwrap_or(0);
+        }
+        if new != 0 {
+            show_min_no_activate(new);
+        }
+        if fg != 0 {
+            activate(fg);
+        }
+        log("AI2: no Windows Terminal window: a new one, minimized");
+        return "a new Windows Terminal window (minimized)".into();
+    }
+    let counts: Vec<(isize, (usize, i32))> = wins.iter().map(|h| (*h, tabs(*h))).collect();
+    // the most tabs; a tie: the topmost
+    let (target, (n, sel)) = counts.iter().fold(counts[0], |best, c| if c.1.0 > best.1.0 { *c } else { best });
+    let was_min = win::is_minimized(target);
+    if target != fg && !activate(target) {
+        log("AI2: the busiest Terminal window did not come to the front; wt opens the tab in the one used last");
+    }
+    let mut args = vec!["-w".to_string(), "0".into()];
+    args.extend(tab);
+    if sel >= 0 && !focus {
+        args.extend([";".into(), "ft".into(), "-t".into(), sel.to_string()]);
+    }
+    if !spawn_wt(&args) {
+        log("AI2: wt.exe did not start");
+        return String::new();
+    }
+    let t1 = Instant::now();
+    while t1.elapsed() < Duration::from_secs(8) && tabs(target).0 <= n {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if focus {
+        log(&format!("AI2: a new tab in \"{}\" ({n} tabs before), in front", win::title(target)));
+        return format!("a new tab of \"{}\"", win::title(target));
+    }
+    std::thread::sleep(Duration::from_millis(300)); // the ft that selects the old tab again
+    if was_min {
+        show_min_no_activate(target);
+    }
+    if fg != 0 && fg != target {
+        activate(fg);
+    }
+    let name = win::title(target);
+    log(&format!("AI2: a new tab in \"{name}\" ({n} tabs before), the focus back to \"{}\"", win::title(fg)));
+    format!("a new tab of \"{name}\"")
+}
+
+fn say(what: &str) {
+    util::log_to("ai2.log", what);
+}
+
+/// start-ai2.cmd (the parent) ends right after starting this; its console tab closes with it.
+fn wait_for_parent(limit: Duration) {
+    let me = std::process::id();
+    let Some(parent) = win::processes().into_iter().find(|p| p.0 == me).map(|p| p.1) else { return };
+    unsafe {
+        let h = T::OpenProcess(T::PROCESS_SYNCHRONIZE, 0, parent);
+        if !h.is_null() {
+            T::WaitForSingleObject(h, limit.as_millis() as u32);
+            F::CloseHandle(h);
+        }
+    }
+}
+
+/// mindoo ai2 <recodoo folder> [--script <test .ps1>] [--no-focus]: start-ai2.cmd's launcher (focus: the new tab
+/// stays in front; --no-focus, for tests: as after a session sent with a right-click, the focus goes back).
+/// mindoo ai2 --probe: only logs the Terminal windows and their tabs (state\ai2.log).
+pub fn main(args: &[String]) -> i32 {
+    let mut args = args.to_vec();
+    let mut script: Option<PathBuf> = None;
+    if let Some(i) = args.iter().position(|a| a == "--script") {
+        script = args.get(i + 1).map(PathBuf::from);
+        args.drain(i..(i + 2).min(args.len()));
+    }
+    if args.iter().any(|a| a == "--probe") {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        for h in terminal_windows() {
+            let (n, sel) = tabs(h);
+            say(&format!("probe: Terminal window {h:#x} \"{}\": {n} tabs, selected {sel}, minimized {}", win::title(h), win::is_minimized(h)));
+        }
+        say(&format!("probe: wt = {}, ai2.ps1 = {} (exists {})", wt_exe(), config::ai2_ps1().display(), config::ai2_ps1().exists()));
+        return 0;
+    }
+    let focus = !args.iter().any(|a| a == "--no-focus");
+    args.retain(|a| a != "--no-focus");
+    let Some(f) = args.first() else { return 2 };
+    // "%~dp0." (the .cmd's folder): GetFullPathName drops the "\."
+    let folder = std::path::absolute(f).unwrap_or_else(|_| PathBuf::from(f));
+    win::dpi_aware();
+    say(&format!("start-ai2.cmd: {}", folder.display()));
+    let res = (|| -> Result<String, String> {
+        let info = util::read_json(&folder.join("recodoo.json")).ok_or_else(|| format!("no recodoo.json in {}", folder.display()))?;
+        wait_for_parent(Duration::from_secs(10));
+        settle_windows(&say, Duration::from_secs(4));
+        Ok(launch(&folder, info["cwd"].as_str().unwrap_or(""), &say, script.as_deref(), focus))
+    })();
+    match res {
+        Ok(where_) => {
+            say(&format!("start-ai2.cmd: AI2 in {}", if where_.is_empty() { "nothing" } else { &where_ }));
+            0
+        }
+        Err(e) => {
+            say(&format!("start-ai2.cmd failed: {e}"));
+            let text = win::wide(&format!("AI2 didn't start for {}:\n{e}\n\nLog: state\\ai2.log", folder.display()));
+            let title = win::wide("Mindoo: start-ai2.cmd");
+            unsafe { W::MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), W::MB_ICONERROR | W::MB_TOPMOST) };
+            1
+        }
+    }
+}

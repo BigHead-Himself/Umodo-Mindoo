@@ -95,7 +95,12 @@ def main():
         time.sleep(3)
         post(16)  # send
         raw = Path(r'O:\Mindoos\raw') / sess.name
-        wait(lambda: raw.exists() and (raw / 'session.json').exists(), 240, 'processing moved the session to O:')
+        def moved():
+            try:
+                return str(json.loads((raw / 'session.json').read_text(encoding='utf-8')).get('status', '')).startswith(('processed', 'ai1'))
+            except (OSError, ValueError):
+                return False
+        wait(moved, 300, 'processing moved the session to O: and finished')
         info = json.loads((raw / 'session.json').read_text(encoding='utf-8'))
         print('session.json:', {k: info.get(k) for k in ('status', 'pauses', 'project', 'name', 'ai2_model', 'ai2_effort', 'paused_s', 'duration_s', 'daemon')})
         print('voice files:', sorted(x.name for x in (raw / 'voice').iterdir()))

@@ -45,6 +45,11 @@ pub fn python_dir() -> PathBuf {
     root().join("python")
 }
 
+/// The PowerShell script AI2's tab runs (the chat: account, model, effort, name, prompt).
+pub fn ai2_ps1() -> PathBuf {
+    root().join(r"scripts\ai2.ps1")
+}
+
 pub const PYTHONW: &str = r"C:\Anaconda\envs\py312\pythonw.exe";
 pub const PYTHON: &str = r"C:\Anaconda\envs\py312\python.exe";
 pub const FFMPEG: &str = r"F:\SOFTWARE\FFMPEG\bin\ffmpeg.exe";
