@@ -21,7 +21,11 @@ if ($h -ne [IntPtr]::Zero) {
     [void][M.U]::PostMessageW($h, 0x8531, [IntPtr]9, [IntPtr]::Zero)
     for ($i = 0; $i -lt 50 -and [M.U]::FindWindowW('S2T_Daemon', [IntPtr]::Zero) -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
 }
-Get-Process mindoo -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $bin 'mindoo.exe') } | Stop-Process -Force
+# Only a daemon left over (no subcommand): a capture, a holder or a processing of a session still running keep on.
+$exe = Join-Path $bin 'mindoo.exe'
+Get-CimInstance Win32_Process -Filter "Name = 'mindoo.exe'" | Where-Object {
+    $_.ExecutablePath -eq $exe -and $_.CommandLine -notmatch '\s(capture|hold|process|ai2)\s'
+} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 New-Item -ItemType Directory -Force $bin | Out-Null
 Copy-Item (Join-Path $here 'target\release\mindoo.exe') (Join-Path $bin 'mindoo.exe') -Force
 Write-Host "installed $(Join-Path $bin 'mindoo.exe')"

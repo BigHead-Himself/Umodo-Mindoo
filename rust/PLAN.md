@@ -58,7 +58,7 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
       native edit box over the field), timer, meter; `mindoo shot` renders PNGs for checking.
 - [ ] 3. Selection context; pause/continue for dictation (mod parts).
 - [ ] 4. recodoo session (daemon side) in Rust, first with the Python capture/process processes.
-- [ ] 5. capture in Rust (`mindoo capture`), with pause segments.
+- [x] 5. capture in Rust (`mindoo capture`), with pause segments.
 - [ ] 6. process in Rust (`mindoo process`), AI1, recodoo folder, AI2 (`mindoo ai2`), trust; Whisper via Python.
 - [ ] 7. Switch-over: AHK (Master/Functions/Blender First/Auxiliary), install to `bin\`, README, memory, Python to
       `.old`.
@@ -84,7 +84,20 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   commented; Functions S2T_Send runs bin\mindoo.exe; Blender First `CapsLock & Space` + `Esc & Space` and Auxiliary
   MediaMonkey + Excel `CapsLock & Space` commented out. README "Keys" section rewritten (the rest of README still
   describes the Python internals: rewrite in phase 7).
-- **Next (phase 5)**: port `python\recodoo\capture.py` + `screen.py` + `uia.py` + `explorer.py` + `drawdoo.py` to
+- 2026-12-02 00:15 (session 2, account b, persist continuation #1): **phase 5 done**: `src\capture.rs` (+ screen.rs,
+  uia.rs, explorer.rs, drawdoo.rs), `mindoo capture <dir>` and `mindoo capture --probe [out.json]` (mic, element under
+  the pointer, Explorer active tabs, browser URLs, window list, Drawdoo: all checked). Pause = streams stop AND both
+  ffmpeg end; Continue = segment n (screen-n.mkv / voice-n.flac + logs) and everything in front written again; at the
+  end segments merged (concat demuxer: video copied with a timestamp gap, voice re-encoded with silence via
+  aresample=async=1), parts deleted once the length checks out. capture.json as Python's + capture/segments/pauses.
+  `tests-manual\capture_test.py` PASS (2 segments, one video gap at segment 2's start, voice 15.6 s), key raw input
+  checked (injected VK 0x88), `recodoo_test.py --capture=rust` PASS (daemon + Rust capture + Python process; voice
+  added to the merged video). `config::setting` honours env MINDOO_SET_<SECTION>_<KEY> (tests). install.ps1 no
+  longer kills running capture/hold/process/ai2 subprocesses. **Switched live: `[recodoo] capture=rust`** and
+  bin\mindoo.exe reinstalled 00:14.
+- **Next (phase 6)**: port process.py (+ ai2, trust) to `mindoo process` / `mindoo ai2`; Whisper stays
+  `python recodoo_words.pyw`. Then phase 7.
+- (old) **Next (phase 5)**: port `python\recodoo\capture.py` + `screen.py` + `uia.py` + `explorer.py` + `drawdoo.py` to
   `mindoo capture <dir>` with the pause file honoured (input logging stops; ffmpeg screen + mic end and restart as
   segments `screen-002.mkv` / `voice-002.flac`, each with its own `start:`), then set `[recodoo] capture=rust`.
   Then phase 6 (process; keep reading `selection.txt`, session.json project/name/ai2_*; segments), then 7 (README
