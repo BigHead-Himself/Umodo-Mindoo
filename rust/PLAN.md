@@ -135,6 +135,20 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   listed the trigger, recodoo.json got commands ["/research-task"] + chat_words; ai2.ps1 dry run (fake claude-b):
   prompt "/research-task This is recodoo …" ending "persist-m" (the persist hook's parseWords: persist-m on).
   Not tested live: AI2 actually opened with a slash-command prompt.
+- 2026-12-02 ~16:15 (user's request, branch `github-issues`): GitHub for recodoos (`github.rs`,
+  `prompts\recodoo-github.md`, config.ini `[github]`, user.ini `[repo owner/name]`): the menu's Issues switch (right
+  half of the Dual Stage row) and Branch row (under Project; AUTO / New branch / the checkouts' branches, read in the
+  background); git.json at the start; AI1's GitHub part (repos, branches, open-issues.md; recodoo.json "github":
+  repo, branch, tracked requests); after the folder: issues filed through `gh` (request text + screenshots + context
+  + environment line; parent with sub-issues from 3; "existing" = comment; public / issues=ask = drafts issues.md +
+  post-issues.cmd), the recodoo's GitHub section (branch to work on, issues, `mindoo gh done`). `mindoo gh` commands
+  (repos, branches, issues, env, post, done, post-recodoo) also serve the user's gh-i skill (~\.claude-c\skills\gh-i).
+  Tests: cargo test 15/15; menu shots + tests-manual\menu_test.py PASS (Issues dimmed without a repo, kept in
+  menu.json; branch list read and chosen); private sandbox repo BigHead-Himself/mindoo-sandbox (deleted after):
+  gh post (type, label, image upload), done (commit links), hidden AI1 (sonnet/low) on a synthetic session (1 do-now
+  request, 1 "for later" issue filed, 1 duplicate added to the open issue as a comment, new branch via gh issue
+  develop), single-stage `process --file` with issues=ask (drafts, then gh post-recodoo), parent + 3 sub-issues.
+  Not tested live: a real recorded recodoo with Issues on, AI2 following the GitHub section.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

@@ -104,7 +104,8 @@ touches its topic. Words the speech recognition often gets wrong are in
    you.
 
 2. `recodoo.json` -
-   `{"project": "...", "name": "...", "title": "...", "summary": "...", "cwd": "..."}`
+   `{"project": "...", "name": "...", "title": "...", "summary": "...", "cwd": "..."}` (plus `"github"`, only when a
+   GitHub section below asks for it)
    - project: one of {{PROJECTS}} (the list is in config.ini, [recodoo] projects); the ones known so far:
      - UMOD - Umodo, the user's planned universal desktop app (C:\WORKSPACE\UMOD, notes in
        C:\WORKSPACE\N-ALL\UMOD), including its Web extension, Mindoo, Curator, Ideator, Explorer
@@ -127,5 +128,7 @@ touches its topic. Words the speech recognition often gets wrong are in
    the same folder and mention them in recodoo.md by name.
 
 {{TRIGGERS}}
+
+{{GITHUB}}
 
 {{FINISH}}

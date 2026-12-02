@@ -1,0 +1,106 @@
+The wording Mindoo adds about GitHub to recodoos (the menu's Issues switch and Branch list; rust\src\github.rs): the
+GitHub part of AI1's prompt ({{GITHUB}} in recodoo-ai1.md) and the "GitHub" section Mindoo adds to the filed recodoo
+for the chat that carries it out. Each section runs from its "=== key" line to the next one; Mindoo fills in the
+{{...}} placeholders.
+
+=== ai1
+## GitHub
+
+The project's GitHub repositories (from the user's own settings), checked out on this PC:
+
+{{REPOS}}
+
+{{BRANCH}}
+
+{{ISSUES}}
+
+Put what this asks for into recodoo.json as one object: `"github": {"repo": "<owner/name>", ...}`, `repo` being the
+repository the task is about (one of the list above). You never touch GitHub yourself: Mindoo does, after you.
+
+=== ai1-branch-auto
+Branch: the user left it to AI (AUTO in Mindoo's menu). Add `"branch"` to the "github" object: `"current"` when the
+task continues the work of the branch checked out above (the session's windows, files and words show what the user was
+working on), or `"new:<short-name>"` for a new branch made from the default one (a few lowercase words joined with
+hyphens, e.g. `new:popup-closes-on-esc`). Never the default branch: the user doesn't commit there unless they choose it.
+
+=== ai1-branch-new
+Branch: the user asked for a new branch in Mindoo's menu. Add `"branch": "new:<short-name>"` to the "github" object
+(a few lowercase words joined with hyphens, e.g. `new:popup-closes-on-esc`).
+
+=== ai1-branch-pick
+Branch: the user chose `{{NAME}}` of `{{REPO}}` in Mindoo's menu (nothing to decide; `repo` is `{{REPO}}`).
+
+=== ai1-issues
+Issues: the user turned Mindoo's Issues switch on. Requests worth tracking become GitHub issues, filed by Mindoo with
+the request's own text from recodoo.md's Requests list, the screenshots under it and the recodoo's Context. Not every
+request: only work that is bigger or has several steps, that the user wants done later or tracked ("for later", "make
+an issue", "someday", "track this"), or that needs discussion. Small things done in this session only go into commits,
+not into issues. So:
+
+- Write each request so it also reads well on its own as an issue: what and why; for a bug, what happens now and what
+  should happen; when it is done. Exact names, no "AI2 should". A repository marked public is read by everyone: no
+  paths outside it, nothing from the user's notes or memory, no other people's names.
+- Add `"issues"` to the "github" object, one entry per tracked request:
+  `{"request": 2, "title": "<the issue's title, under 70 characters>", "type": "Bug" | "Feature" | "Task", "later": false}`.
+  `request` is the request's number in Requests. `later`: true when the user wants it filed for later rather than
+  done in this session (Mindoo then tells the chat that carries the recodoo out to leave it).
+- Write the requests as requests: what Mindoo does with them (filing, commenting) goes only in the "github" object.
+- The open issues are in `{{OPEN_ISSUES}}` (read it). When a request is one of them again, don't file a duplicate:
+  `{"request": 3, "existing": 7}` makes Mindoo add the request to #7 as a comment.
+- Nothing worth tracking: `"issues": []`.
+
+=== recodoo
+## GitHub
+
+- Repository: `{{REPO}}`, checked out in `{{PATH}}` (on `{{CHECKED_OUT}}` when the session was recorded{{DIRTY}};
+  default branch `{{DEFAULT}}`).
+- Branch to work on: {{BRANCH}}
+
+=== branch-pick
+`{{NAME}}`, chosen by the user in Mindoo's menu.
+
+=== branch-pick-default
+`{{NAME}}`, the default branch, chosen by the user in Mindoo's menu: committing to it is allowed for this recodoo.
+
+=== branch-new
+a new branch made from `{{DEFAULT}}`, named `{{NAME}}` (the user asked for a new one in Mindoo's menu).
+
+=== branch-auto-current
+`{{NAME}}`, the one checked out: the session continues its work (AI1's choice; the user left the branch to AI).
+
+=== branch-auto-new
+a new branch made from `{{DEFAULT}}`, named `{{NAME}}` (AI1's choice; the user left the branch to AI).
+
+=== branch-auto-pick
+`{{NAME}}` (AI1's choice; the user left the branch to AI).
+
+=== branch-switch
+The checkout was on `{{CHECKED_OUT}}`: switch it only if it has no uncommitted changes. Otherwise leave them alone (no
+stash, no discard, nothing carried over): use a temporary worktree if your instructions allow it, or ask the user.
+Never commit to `{{DEFAULT}}` unless it is the branch above.
+
+=== branch-link
+Make it with `gh issue develop {{FIRST}} --repo {{REPO}} --name {{NAME}} --base {{DEFAULT}}` (it then shows on the
+issue), then `git fetch` and switch to it.
+
+=== issues-filed
+- Issues Mindoo filed from this recodoo's requests (with their screenshots):
+{{LIST}}
+
+=== issues-failed
+- Some could not be filed (see above): tell the user. `"{{MINDOO}}" gh post-recodoo "{{FOLDER}}"` tries again.
+
+=== issues-review
+- Issues: drafted, not filed yet ({{WHY}}). Before anything else, show the user `{{DRAFTS}}` (titles, texts,
+  screenshots) and ask. Once they agree (after changing recodoo.json's `github.issues` or the requests if they want),
+  file them with `"{{MINDOO}}" gh post-recodoo "{{FOLDER}}"`; if they don't want them, go on without.
+
+=== issues-none
+- Issues: none filed (AI1 found nothing worth tracking; small requests go only into commits).
+
+=== issues-done
+- When a request with an issue is done: commit with `Refs #<n>` in the message (`Fixes #<n>` only when committing to
+  the default branch), push as usual, then close it with
+  `"{{MINDOO}}" gh done --repo {{REPO}} --path "{{PATH}}" <n> ...` (in PowerShell: `& "{{MINDOO}}" gh done ... | Out-String`).
+  It comments with the branch and the commits that name the issue, and closes it; `--note "<one line>"` adds a line,
+  `--open` only comments (work left to do). Leave the ones filed for later open.

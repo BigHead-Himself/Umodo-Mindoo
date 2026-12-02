@@ -85,8 +85,8 @@ def post(cmd):
 
 
 # Layout at 100 % (menu.rs, 2026-12-02): margin 14, gap 5, the grip bar 8 high on top, the top row 32 high (buttons
-# 48.25 wide with gaps of 5), rows 24 high + 5; recodoo: the Dual Stage row, then two sections 56 high + 5 (on) or two
-# slider rows (off).
+# 48.25 wide with gaps of 5), rows 24 high + 5; recodoo: the Dual Stage | Issues row (two halves), then two sections
+# 56 high + 5 (on) or two slider rows (off), then project, branch, name.
 M, P, G = 14, 8, 5
 GRIP_Y = M + G + 4
 TOP_Y = M + G + 8 + G + 16
@@ -120,12 +120,13 @@ def main():
         click(*top(2))                       # recodoo
         shot('2-recodoo-dual')
         h_dual = height()
-        click(110, ROWS_Y + 12)              # Dual Stage: off
+        DUAL_X, ISSUES_X = M + P + 50, M + P + 101.5 + G + 50
+        click(DUAL_X, ROWS_Y + 12)           # Dual Stage: off
         shot('2b-recodoo-single')
         h_single = height()
         assert h_tidy < h_single < h_dual, f'heights tidydoo {h_tidy} < single {h_single} < dual {h_dual}'
         assert '"dual":false' in state.read_text().replace(' ', ''), 'Dual Stage off kept in menu.json'
-        click(110, ROWS_Y + 12)              # on again
+        click(DUAL_X, ROWS_Y + 12)           # on again
         assert height() == h_dual, 'Dual Stage on again'
         click(110, GRIP_Y)                   # a click on the grip: nothing changes
         assert height() == h_dual and u.IsWindowVisible(menu()), 'the grip does nothing on a click'
@@ -133,8 +134,27 @@ def main():
         y_proj = ROWS_Y + 29 + 2 * 61 + 12
         click(110, y_proj)
         shot('3-project-list')
-        click(110, y_proj + 24 + 20 * 2 + 3)   # the third item
+        click(110, y_proj + 24 + 20 * 2 + 3)   # the third item (META: no GitHub repository)
         shot('4-project-chosen')
+        # Issues starts off ([github] issues); META has no GitHub repository: a click changes nothing
+        click(ISSUES_X, ROWS_Y + 12)
+        time.sleep(0.3)
+        assert '"issues":false' in state.read_text().replace(' ', ''), 'Issues stays off without a repository'
+        click(110, y_proj)                   # the project list again: UMOD (the second item)
+        click(110, y_proj + 24 + 20 * 1 + 3)
+        click(ISSUES_X, ROWS_Y + 12)         # Issues on (UMOD has repositories)
+        time.sleep(0.3)
+        assert '"issues":true' in state.read_text().replace(' ', ''), 'Issues on kept in menu.json'
+        shot('4b-issues-on')
+        y_branch = y_proj + 29
+        click(110, y_branch)                 # the Branch list (read in the background: open it again once read)
+        time.sleep(2.5)
+        click(110, y_branch)
+        click(110, y_branch)
+        time.sleep(0.5)
+        shot('4c-branch-list')
+        click(110, y_branch + 24 + 20 * 2 + 3)   # the third entry: the branch checked out
+        shot('4d-branch-chosen')
         click(*top(3))                       # the eye: reduced
         shot('5-widget')
         l, t, r, b = rect(menu())
@@ -142,7 +162,7 @@ def main():
         shot('6-full-again')
         assert rect(menu())[2] - rect(menu())[0] > 100, 'full menu again'
         # Quit (the left bottom button while nothing records): y = bottom row centre
-        y_btn = ROWS_Y + 29 + 2 * 61 + 3 * 29 + 16
+        y_btn = ROWS_Y + 29 + 2 * 61 + 4 * 29 + 16
         click(M + P + 30, y_btn)
         time.sleep(0.3)
         assert not u.IsWindowVisible(menu()), 'Quit hides the menu'

@@ -203,6 +203,9 @@ impl Recodoo {
             j.insert("ai1_model".into(), ai1_model.into());
             j.insert("ai1_effort".into(), ai1_effort.into());
             j.insert("dual_stage".into(), c.dual.into());
+            // GitHub (github.rs): the Issues switch, and the branch ("" = AUTO, "+new", "<owner/name>:<branch>")
+            j.insert("issues".into(), c.issues.into());
+            j.insert("branch".into(), c.branch.clone().into());
         });
     }
 
@@ -235,6 +238,9 @@ impl Recodoo {
             });
         }
         let _ = util::write_json(&staging.join("session.json"), &info);
+        // The branch each of the user's repositories is on now (git.json, for AI1 and the recodoo's GitHub section).
+        let snap_dir = staging.clone();
+        std::thread::spawn(move || crate::github::write_snapshot(&snap_dir));
         let mut cmd = helper_command("capture", &staging);
         let cap = win::spawn(&mut cmd, false).map_err(|e| format!("the capture did not start ({e})"))?;
         util::log(&format!("recodoo {sid}: on (capture {}){}", cap.id(), if auto_ai2 { ", AI2 by itself afterwards" } else { "" }));
@@ -268,8 +274,8 @@ impl Recodoo {
                 " then AI2 by itself"
             } else {
                 ""
-            }
-        ))
+            },
+        ) + if choice.issues { "\nIssues on: requests worth tracking go to GitHub" } else { "" })
     }
 
     /// Stops the session (`cancel`: nothing kept). The message for a tooltip.

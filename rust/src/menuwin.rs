@@ -13,13 +13,13 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::menu::{self, Hit, Phase, Picture, Slot, Steps, View};
+use crate::menu::{self, Hit, ListItem, Phase, Picture, Slot, Steps, View};
 use crate::meter::Meter;
 use crate::modes::{self, Choice, Mode};
 use crate::shared::{Action, MenuCmd, SharedRef};
 use crate::tooltip::WDA_EXCLUDEFROMCAPTURE;
 use crate::ui::{Ev, push};
-use crate::{config, util, win};
+use crate::{config, github, util, win};
 
 pub const MENU_CLASS: &str = "Mindoo_Menu";
 const TIP_CLASS: &str = "Mindoo_MenuTip";
@@ -186,6 +186,12 @@ pub struct MenuWin {
     ai1_model: usize,
     ai1_effort: usize,
     dual: bool,
+    /// recodoo's Issues switch (state\menu.json), and the branch chosen ("" = AUTO, "+new", "<owner/name>:<branch>";
+    /// one recodoo's, as the project and the name are).
+    issues: bool,
+    branch: String,
+    branch_open: bool,
+    branch_hover: Option<usize>,
     project: usize,
     name: String,
     name_before: String,
@@ -228,6 +234,7 @@ impl MenuWin {
             _ => Mode::Tidy,
         };
         let dual = saved["dual"].as_bool().unwrap_or_else(modes::dual_default);
+        let issues = saved["issues"].as_bool().unwrap_or_else(modes::issues_default);
         let mut m = MenuWin {
             hwnd,
             tip_hwnd,
@@ -243,6 +250,10 @@ impl MenuWin {
             ai1_model: 0,
             ai1_effort: 0,
             dual,
+            issues,
+            branch: String::new(),
+            branch_open: false,
+            branch_hover: None,
             project: 0,
             name: String::new(),
             name_before: String::new(),
@@ -334,9 +345,20 @@ impl MenuWin {
         }
     }
 
+    /// The project chosen ("" = AUTO).
+    fn project_name(&self) -> String {
+        if self.project == 0 { String::new() } else { modes::projects().get(self.project).cloned().unwrap_or_default() }
+    }
+
+    /// The Branch list of the project chosen (read in the background; github::menu_items).
+    fn branch_items(&self) -> Vec<github::BranchItem> {
+        github::menu_items(&self.project_name())
+    }
+
     /// The choices into the shared state (the controller reads them at Start and Send).
     fn publish(&mut self) {
         let projects = modes::projects();
+        let issues = self.issues && github::issues_available(&self.project_name());
         let mut ch: [Choice; 3] = Default::default();
         let chosen = |st: &Steps| if st.pos == st.default { String::new() } else { st.label().to_string() };
         let (a1m, a1e) = (chosen(&self.steps(Slot::Ai1, true)), chosen(&self.steps(Slot::Ai1, false)));
@@ -350,6 +372,8 @@ impl MenuWin {
                 ai1_model: if reco { a1m.clone() } else { String::new() },
                 ai1_effort: if reco { a1e.clone() } else { String::new() },
                 dual: reco && self.dual,
+                issues: reco && issues,
+                branch: if reco { self.branch.clone() } else { String::new() },
             };
         }
         self.shared.lock().unwrap().choices = ch;
@@ -358,7 +382,7 @@ impl MenuWin {
     }
 
     fn save(&self) {
-        let mut j = serde_json::json!({"mode": self.mode.name(), "dual": self.dual});
+        let mut j = serde_json::json!({"mode": self.mode.name(), "dual": self.dual, "issues": self.issues});
         if let Some((x, y)) = self.widget_pos {
             j["widget"] = serde_json::json!([x, y]);
         }
@@ -398,8 +422,10 @@ impl MenuWin {
             }
             MenuCmd::Ended => {
                 self.cancel_armed = None;
-                // Project and name belong to one recodoo.
+                // Project, branch and name belong to one recodoo.
                 self.project = 0;
+                self.branch.clear();
+                self.branch_open = false;
                 self.name.clear();
                 self.publish();
                 if self.form == Form::Reduced && self.by_key && !config::setting_on("menu", "keep_after_hotkey") {
@@ -438,6 +464,7 @@ impl MenuWin {
     fn reduce(&mut self) {
         self.end_edit(true);
         self.project_open = false;
+        self.branch_open = false;
         self.form = Form::Reduced;
         self.hide_tip();
         self.redraw(true);
@@ -466,6 +493,7 @@ impl MenuWin {
     pub fn close(&mut self) {
         self.end_edit(true);
         self.project_open = false;
+        self.branch_open = false;
         self.form = Form::Hidden;
         self.hide_tip();
         hide(self.hwnd);
@@ -482,6 +510,20 @@ impl MenuWin {
         let blink = (self.blink_t0.elapsed().as_millis() / 530) % 2 == 0;
         let secs = run.elapsed().as_secs();
         let projects = modes::projects();
+        let project = if self.project == 0 { String::new() } else { projects.get(self.project).cloned().unwrap_or_default() };
+        let listed = github::menu_items(&project);
+        let values: Vec<String> = listed.iter().map(|b| b.value.clone()).collect();
+        let mut branches: Vec<ListItem> = listed.into_iter().map(|b| ListItem { label: b.label, note: b.note, dim: b.dim }).collect();
+        let branch = match values.iter().position(|v| *v == self.branch) {
+            Some(i) => i,
+            None if self.branch.is_empty() => 0,
+            None => {
+                // chosen, but not in the list (yet): shown as it is
+                let label = self.branch.split_once(':').map(|x| x.1.to_string()).unwrap_or_else(|| self.branch.clone());
+                branches.push(ListItem { label, note: String::new(), dim: false });
+                branches.len() - 1
+            }
+        };
         View {
             scale,
             mode: Some(mode),
@@ -492,7 +534,13 @@ impl MenuWin {
             ai1_model: self.steps(Slot::Ai1, true),
             ai1_effort: self.steps(Slot::Ai1, false),
             dual: self.dual,
-            project: if self.project == 0 { String::new() } else { projects.get(self.project).cloned().unwrap_or_default() },
+            issues: self.issues,
+            issues_enabled: github::issues_available(&project),
+            branches,
+            branch,
+            branch_open: self.branch_open,
+            branch_hover: self.branch_hover,
+            project,
             projects,
             project_open: self.project_open,
             project_hover: self.project_hover,
@@ -527,7 +575,17 @@ impl MenuWin {
                 let sig = format!(
                     "{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}|{}|{}",
                     v.mode, v.phase, v.model.pos, v.effort.pos, v.project, v.hover, v.pressed, v.name, v.caret, v.project_hover, v.cancel_armed, v.timer, v.project_open, v.dot_on
-                ) + &format!("{}{}|{}|{}|{}", v.caret_on && v.name_editing, v.auto_ai2, v.dual, v.ai1_model.pos, v.ai1_effort.pos);
+                ) + &format!("{}{}|{}|{}|{}", v.caret_on && v.name_editing, v.auto_ai2, v.dual, v.ai1_model.pos, v.ai1_effort.pos)
+                    + &format!(
+                        "|{}{}|{}|{}|{:?}|{}|{}",
+                        v.issues,
+                        v.issues_enabled,
+                        v.branch,
+                        v.branch_open,
+                        v.branch_hover,
+                        v.branches.len(),
+                        github::generation()
+                    );
                 let live = matches!(v.phase, Phase::Recording | Phase::Starting);
                 if !force && !live && sig == self.last_sig && !self.dirty {
                     return;
@@ -634,6 +692,22 @@ impl MenuWin {
             Hit::EffortSlider(_) => format!("{whose} effort: {}\n(drag, click or scroll)", effort.label()),
             Hit::EffortReset(_) => format!("Back to the default effort ({})", effort.labels.get(effort.default).cloned().unwrap_or_default()),
             Hit::Project | Hit::ProjectItem(_) => "Project: AUTO = AI1 chooses\n(click or scroll)".into(),
+            Hit::Issues => {
+                let project = if self.project == 0 { String::new() } else { modes::projects().get(self.project).cloned().unwrap_or_default() };
+                if !github::issues_available(&project) {
+                    format!(
+                        "Issues: {} has no GitHub repository that files issues\n(your user.ini: [repo <owner>/<name>] sections)",
+                        if project.is_empty() { "no project".to_string() } else { project }
+                    )
+                } else if self.issues {
+                    "Issues: on\nAI1 picks the requests worth tracking, Mindoo files them as GitHub issues\n(private repository: at once; public: shown to you first)\nclick: off".into()
+                } else {
+                    "Issues: off (nothing goes to GitHub)\nclick: on (requests worth tracking become GitHub issues)".into()
+                }
+            }
+            Hit::Branch | Hit::BranchItem(_) => {
+                "Branch to work on: AUTO = AI chooses (the checked-out one\nwhen the task continues it, else a new one; never the default\nbranch unless you pick it here) · click or scroll".into()
+            }
             Hit::Name => "The recodoo's name (its folder, AI2's chat)\nempty: AI1 chooses · click to type, Enter to keep".into(),
             Hit::Timer => "Recording time".into(),
             Hit::Meter => "Microphone level".into(),
@@ -726,6 +800,12 @@ impl MenuWin {
                         _ => None,
                     };
                 }
+                if self.branch_open {
+                    self.branch_hover = match hit {
+                        Some(Hit::BranchItem(i)) => Some(i),
+                        _ => None,
+                    };
+                }
                 if hit != self.hover {
                     self.hover = hit;
                     GRIP_HOVER.with(|g| g.set(hit == Some(Hit::Grip)));
@@ -741,6 +821,7 @@ impl MenuWin {
                     GRIP_HOVER.with(|g| g.set(false));
                     self.tip_for = None;
                     self.project_hover = None;
+                    self.branch_hover = None;
                     self.hide_tip();
                     self.dirty = true;
                 }
@@ -752,8 +833,15 @@ impl MenuWin {
                 if self.editing && hit != Some(Hit::Name) {
                     self.end_edit(false);
                 }
-                if self.project_open && !matches!(hit, Some(Hit::ProjectItem(_)) | Some(Hit::Project)) {
-                    self.project_open = false;
+                let off_project = self.project_open && !matches!(hit, Some(Hit::ProjectItem(_)) | Some(Hit::Project));
+                let off_branch = self.branch_open && !matches!(hit, Some(Hit::BranchItem(_)) | Some(Hit::Branch));
+                if off_project || off_branch {
+                    if off_project {
+                        self.project_open = false;
+                    }
+                    if off_branch {
+                        self.branch_open = false;
+                    }
                     self.dirty = true;
                     if hit == Some(Hit::Panel) {
                         return;
@@ -810,7 +898,20 @@ impl MenuWin {
                     Some(Hit::EffortSlider(sl) | Hit::EffortReset(sl)) => self.step(sl, false, -step),
                     Some(Hit::Project | Hit::ProjectItem(_)) => {
                         let n = modes::projects().len() as i32;
-                        self.project = (self.project as i32 + step).clamp(0, n - 1) as usize;
+                        let p = (self.project as i32 + step).clamp(0, n - 1) as usize;
+                        if p != self.project {
+                            self.project = p;
+                            self.branch.clear();
+                        }
+                        self.publish();
+                    }
+                    Some(Hit::Branch | Hit::BranchItem(_)) => {
+                        let items = self.branch_items();
+                        let i = items.iter().position(|b| b.value == self.branch).unwrap_or(0) as i32;
+                        let j = (i + step).clamp(0, items.len() as i32 - 1) as usize;
+                        if let Some(b) = items.get(j) {
+                            self.branch = b.value.clone();
+                        }
                         self.publish();
                     }
                     _ => {}
@@ -878,10 +979,39 @@ impl MenuWin {
                 self.publish();
                 self.tip_for = Some((Hit::DualStage, Instant::now()));
             }
-            Hit::Project => self.project_open = !self.project_open,
+            Hit::Issues => {
+                let project = self.project_name();
+                if github::issues_available(&project) {
+                    self.issues = !self.issues;
+                    self.save();
+                    self.publish();
+                } else {
+                    let p = if project.is_empty() { "No project".to_string() } else { project };
+                    self.shared.lock().unwrap().flash(format!("{p} has no GitHub repository for issues (user.ini [repo ...])"), 2.5);
+                }
+                self.tip_for = Some((Hit::Issues, Instant::now()));
+            }
+            Hit::Project => {
+                self.project_open = !self.project_open;
+                self.branch_open = false;
+            }
             Hit::ProjectItem(i) => {
+                if i != self.project {
+                    self.branch.clear();
+                }
                 self.project = i;
                 self.project_open = false;
+                self.publish();
+            }
+            Hit::Branch => {
+                self.branch_open = !self.branch_open;
+                self.project_open = false;
+            }
+            Hit::BranchItem(i) => {
+                if let Some(b) = self.branch_items().get(i) {
+                    self.branch = b.value.clone();
+                }
+                self.branch_open = false;
                 self.publish();
             }
             Hit::Name => self.begin_edit(),

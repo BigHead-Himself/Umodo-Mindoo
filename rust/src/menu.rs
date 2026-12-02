@@ -93,14 +93,19 @@ pub enum Hit {
     Grip,
     Mode(Mode),
     Eye,
-    /// recodoo: the Dual Stage switch's row.
+    /// recodoo: the Dual Stage switch (the left half of its row).
     DualStage,
+    /// recodoo: the Issues switch (the right half of the Dual Stage row).
+    Issues,
     ModelSlider(Slot),
     ModelReset(Slot),
     EffortSlider(Slot),
     EffortReset(Slot),
     Project,
     ProjectItem(usize),
+    /// recodoo: the branch to work on (under the project).
+    Branch,
+    BranchItem(usize),
     Name,
     Timer,
     Meter,
@@ -122,6 +127,14 @@ pub enum Phase {
     Starting,
     Recording,
     Paused,
+}
+
+/// An entry of a drop-down list: its text, a note at the right (dim), and whether it is dimmed itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListItem {
+    pub label: String,
+    pub note: String,
+    pub dim: bool,
 }
 
 /// One step slider's state.
@@ -154,6 +167,14 @@ pub struct View {
     pub ai1_model: Steps,
     pub ai1_effort: Steps,
     pub dual: bool,
+    /// recodoo: the Issues switch, and whether it can be on (the project has a GitHub repository that files issues).
+    pub issues: bool,
+    pub issues_enabled: bool,
+    /// recodoo: the Branch list (AUTO first), the chosen entry, the list open, the entry under the pointer.
+    pub branches: Vec<ListItem>,
+    pub branch: usize,
+    pub branch_open: bool,
+    pub branch_hover: Option<usize>,
     pub project: String,
     pub projects: Vec<String>,
     /// The project list is open; the item under the pointer.
@@ -321,14 +342,14 @@ const SEC_LABEL_W: f32 = 16.0;
 pub const AI1_COLOR: Color = rgb(0xffc857);
 pub const AI2_COLOR: Color = rgb(0x42dbad);
 
-/// The panel's height at 100 %: 182 for tidydoo / markodoo; recodoo 269, or 339 with Dual Stage on.
+/// The panel's height at 100 %: 182 for tidydoo / markodoo; recodoo 298, or 368 with Dual Stage on.
 pub fn panel_h(reco_rows: bool, dual: bool) -> f32 {
     let row = ROW_H + GAP;
     let mut h = GAP + GRIP_H + GAP + TOP_H + GAP;
     if reco_rows {
-        h += row; // Dual Stage
+        h += row; // Dual Stage, Issues
         h += if dual { 2.0 * (SEC_H + GAP) } else { 2.0 * row };
-        h += 2.0 * row; // project, name
+        h += 3.0 * row; // project, branch, name
     } else {
         h += 2.0 * row;
     }
@@ -420,15 +441,19 @@ impl Ctx<'_> {
         centred(self.c, &glyph.to_string(), &icon_font(11.5 * s), if editing { tint } else { FAINT }, ir);
         let f = ui_font(12.5 * s);
         let x = r[0] + r[3] + 4.0 * s;
-        let w = r[2] - r[3] - 8.0 * s - if hit == Hit::Project { 16.0 * s } else { 0.0 };
+        let listed = matches!(hit, Hit::Project | Hit::Branch);
+        let w = r[2] - r[3] - 8.0 * s - if listed { 16.0 * s } else { 0.0 };
         let shown = fit(&f, text, w);
         text_left(self.c, &shown, &f, if placeholder { MUTED } else { TEXT }, x, r);
-        if editing && self.v.caret_on {
+        if editing && self.v.caret_on && hit == Hit::Name {
             let before: String = text.chars().take(self.v.caret).collect();
             let cx = x + if placeholder { 0.0 } else { f.measure_str(&before, None).0 } + 0.5 * s;
             self.c.draw_line((cx, r[1] + 5.0 * s), (cx, r[1] + r[3] - 5.0 * s), &stroke(TEXT, 1.2 * s));
         }
-        if hit == Hit::Project {
+        if hit == Hit::Branch {
+            branch_icon(self.c, ir, if editing { tint } else { FAINT }, s);
+        }
+        if listed {
             let cr = [r[0] + r[2] - 20.0 * s, r[1], 16.0 * s, r[3]];
             centred(self.c, &icon::DOWN.to_string(), &icon_font(9.5 * s), if hover { TEXT } else { MUTED }, cr);
         }
@@ -468,15 +493,16 @@ impl Ctx<'_> {
         self.regions.push((Hit::Grip, r));
     }
 
-    /// A title at the left and an on / off switch at the right (the whole row toggles it).
-    fn switch_row(&mut self, hit: Hit, r: [f32; 4], title: &str, on: bool, tint: Color) {
+    /// A title at the left and an on / off switch at the right (the whole row toggles it; `enabled` false: dim).
+    fn switch_row(&mut self, hit: Hit, r: [f32; 4], title: &str, on: bool, tint: Color, enabled: bool) {
         let s = self.s;
         let (hover, press) = self.state(hit);
+        let (hover, press, on) = (hover && enabled, press && enabled, on && enabled);
         if hover || press {
             self.c.draw_rrect(RRect::new_rect_xy(rect(r), 6.0 * s, 6.0 * s), &paint(if press { PRESS } else { soft(HOVER, 0xA0) }));
         }
         let f = ui_font(12.5 * s);
-        text_left(self.c, title, &f, if hover { TEXT } else { TEXT2 }, r[0] + 4.0 * s, r);
+        text_left(self.c, title, &f, if !enabled { FAINT } else if hover { TEXT } else { TEXT2 }, r[0] + 4.0 * s, r);
         let (tw, th) = (34.0 * s, 18.0 * s);
         let tr = [r[0] + r[2] - tw - 3.0 * s, r[1] + (r[3] - th) / 2.0, tw, th];
         let track = RRect::new_rect_xy(rect(tr), th / 2.0, th / 2.0);
@@ -489,8 +515,49 @@ impl Ctx<'_> {
         let kx = if on { tr[0] + tr[2] - th / 2.0 } else { tr[0] + th / 2.0 };
         let ky = tr[1] + th / 2.0;
         self.c.draw_circle((kx, ky + 0.6 * s), kr + 0.6 * s, &paint(soft(Color::BLACK, 0x70)));
-        self.c.draw_circle((kx, ky), kr, &paint(if on { tint } else if hover { TEXT2 } else { MUTED }));
+        self.c.draw_circle((kx, ky), kr, &paint(if on { tint } else if hover { TEXT2 } else if enabled { MUTED } else { FAINT }));
         self.regions.push((hit, r));
+    }
+
+    /// An open drop-down list under (or over, near the panel's bottom) its box: the chosen entry marked, each one's
+    /// note at the right.
+    #[allow(clippy::too_many_arguments)]
+    fn list(&mut self, anchor: [f32; 4], items: &[ListItem], chosen: usize, hover: Option<usize>, hit: fn(usize) -> Hit, tint: Color, bottom: f32, top: f32) {
+        let s = self.s;
+        let item_h = 20.0 * s;
+        let lh = items.len() as f32 * item_h + 6.0 * s;
+        let mut ly = anchor[1] + anchor[3] + 2.0 * s;
+        if ly + lh > bottom - 2.0 * s {
+            ly = (bottom - 2.0 * s - lh).max(top + 2.0 * s);
+        }
+        let lr = [anchor[0], ly, anchor[2], lh];
+        let mut lsh = paint(argb(0x90, 0x000000));
+        lsh.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 4.0 * s, None));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_offset((0.0, 2.0 * s)), 7.0 * s, 7.0 * s), &lsh);
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr), 7.0 * s, 7.0 * s), &paint(RAISED));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(BORDER_STRONG, s));
+        self.regions.push((Hit::Panel, lr));
+        let f = ui_font(12.5 * s);
+        let nf = ui_font(10.5 * s);
+        for (i, it) in items.iter().enumerate() {
+            let ir = [lr[0] + 3.0 * s, lr[1] + 3.0 * s + i as f32 * item_h, lr[2] - 6.0 * s, item_h];
+            let is_chosen = i == chosen;
+            if hover == Some(i) {
+                self.c.draw_rrect(RRect::new_rect_xy(rect(ir), 5.0 * s, 5.0 * s), &paint(HOVER));
+            }
+            if is_chosen {
+                self.c.draw_circle((ir[0] + 8.0 * s, ir[1] + ir[3] / 2.0), 2.5 * s, &paint(tint));
+            }
+            let note_w = if it.note.is_empty() { 0.0 } else { nf.measure_str(&it.note, None).0.min(ir[2] * 0.45) };
+            if note_w > 0.0 {
+                let shown = fit(&nf, &it.note, note_w + 0.5);
+                text_left(self.c, &shown, &nf, FAINT, ir[0] + ir[2] - note_w - 6.0 * s, ir);
+            }
+            let room = ir[2] - 24.0 * s - if note_w > 0.0 { note_w + 10.0 * s } else { 0.0 };
+            let col = if is_chosen { tint } else if it.dim { MUTED } else { TEXT };
+            text_left(self.c, &fit(&f, &it.label, room), &f, col, ir[0] + 18.0 * s, ir);
+            self.regions.push((hit(i), ir));
+        }
     }
 
     /// A framed section in its own colour, with its title written upwards in a box along the left edge.
@@ -511,6 +578,22 @@ impl Ctx<'_> {
         self.c.rotate(-90.0, None);
         self.c.draw_str(&shown, (-(b.left + b.right) / 2.0, -(b.top + b.bottom) / 2.0), &f, &paint(col));
         self.c.restore();
+    }
+}
+
+/// A small git branch: two commits on a line and one on a branch off it.
+fn branch_icon(c: &skia_safe::Canvas, r: [f32; 4], col: Color, s: f32) {
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let (x0, x1) = (cx - 3.0 * s, cx + 3.5 * s);
+    let (y0, y1) = (cy - 4.5 * s, cy + 4.5 * s);
+    let line = stroke(col, 1.1 * s);
+    c.draw_line((x0, y0), (x0, y1), &line);
+    let mut p = skia_safe::PathBuilder::new();
+    p.move_to((x1, cy - 2.5 * s));
+    p.cubic_to((x1, cy + 1.0 * s), (x0, cy + 0.5 * s), (x0, cy + 3.0 * s));
+    c.draw_path(&p.detach(), &line);
+    for (x, y) in [(x0, y0), (x0, y1), (x1, cy - 3.0 * s)] {
+        c.draw_circle((x, y), 1.6 * s, &paint(col));
     }
 }
 
@@ -584,7 +667,10 @@ pub fn full(v: &View) -> Picture {
     // two framed sections, or AI1's alone (Dual Stage off: AI1 carries the task out itself).
     let row = |y: f32| [inner_x, y, inner_w, ROW_H * s];
     if reco {
-        x.switch_row(Hit::DualStage, row(y), "Dual Stage", v.dual, tint);
+        // Dual Stage at the left, Issues at the right.
+        let half = (inner_w - GAP * s) / 2.0;
+        x.switch_row(Hit::DualStage, [inner_x, y, half, ROW_H * s], "Dual Stage", v.dual, tint, true);
+        x.switch_row(Hit::Issues, [inner_x + half + GAP * s, y, half, ROW_H * s], "Issues", v.issues, tint, v.issues_enabled);
         y += (ROW_H + GAP) * s;
         let (a1m, a1e) = (v.ai1_model.clone(), v.ai1_effort.clone());
         if v.dual {
@@ -614,13 +700,19 @@ pub fn full(v: &View) -> Picture {
         y += (ROW_H + GAP) * s;
     }
 
-    // recodoo: the project and the name.
+    // recodoo: the project, the branch and the name.
     let mut project_box = None;
+    let mut branch_box = None;
     if reco {
         let pr = row(y);
         let auto = v.project.is_empty() || v.project == "AUTO";
         x.field(Hit::Project, pr, icon::FOLDER, if auto { "AUTO" } else { &v.project }, auto, v.project_open, tint);
         project_box = Some(pr);
+        y += (ROW_H + GAP) * s;
+        let br = row(y);
+        let shown = v.branches.get(v.branch).map(|b| b.label.clone()).unwrap_or_else(|| "AUTO".into());
+        x.field(Hit::Branch, br, ' ', &shown, v.branch == 0, v.branch_open, tint);
+        branch_box = Some(br);
         y += (ROW_H + GAP) * s;
         let nr = row(y);
         let empty = v.name.is_empty();
@@ -699,35 +791,15 @@ pub fn full(v: &View) -> Picture {
         centred(x.c, &icon::BOLT.to_string(), &icon_font(9.0 * s), STAR, br2);
     }
 
-    // The open project list, over the rows below its box.
+    // The open project or branch list, over the rows below (or above) its box.
     if let (true, Some(pb)) = (v.project_open, project_box) {
-        let item_h = 20.0 * s;
-        let items = v.projects.len() as f32;
-        let lh = items * item_h + 6.0 * s;
-        let mut ly = pb[1] + pb[3] + 2.0 * s;
-        if ly + lh > m + ph - 2.0 * s {
-            ly = (m + ph - 2.0 * s - lh).max(m + 2.0 * s);
-        }
-        let lr = [pb[0], ly, pb[2], lh];
-        let mut lsh = paint(argb(0x90, 0x000000));
-        lsh.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 4.0 * s, None));
-        x.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_offset((0.0, 2.0 * s)), 7.0 * s, 7.0 * s), &lsh);
-        x.c.draw_rrect(RRect::new_rect_xy(rect(lr), 7.0 * s, 7.0 * s), &paint(RAISED));
-        x.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(BORDER_STRONG, s));
-        x.regions.push((Hit::Panel, lr));
-        let f = ui_font(12.5 * s);
-        for (i, p) in v.projects.iter().enumerate() {
-            let ir = [lr[0] + 3.0 * s, lr[1] + 3.0 * s + i as f32 * item_h, lr[2] - 6.0 * s, item_h];
-            let chosen = *p == v.project || (i == 0 && v.project.is_empty());
-            if v.project_hover == Some(i) {
-                x.c.draw_rrect(RRect::new_rect_xy(rect(ir), 5.0 * s, 5.0 * s), &paint(HOVER));
-            }
-            if chosen {
-                x.c.draw_circle((ir[0] + 8.0 * s, ir[1] + ir[3] / 2.0), 2.5 * s, &paint(tint));
-            }
-            text_left(x.c, p, &f, if chosen { tint } else { TEXT }, ir[0] + 18.0 * s, ir);
-            x.regions.push((Hit::ProjectItem(i), ir));
-        }
+        let items: Vec<ListItem> = v.projects.iter().map(|p| ListItem { label: p.clone(), ..Default::default() }).collect();
+        let chosen = v.projects.iter().position(|p| *p == v.project).unwrap_or(0);
+        x.list(pb, &items, chosen, v.project_hover, Hit::ProjectItem, tint, m + ph, m);
+    }
+    if let (true, Some(bb)) = (v.branch_open, branch_box) {
+        let items = v.branches.clone();
+        x.list(bb, &items, v.branch, v.branch_hover, Hit::BranchItem, tint, m + ph, m);
     }
 
     let regions = std::mem::take(&mut x.regions);
@@ -857,12 +929,14 @@ mod tests {
     fn the_full_menu_has_its_controls_where_they_are_found() {
         let v = view();
         let p = full(&v);
-        assert!((330.0..=350.0).contains(&p.panel[3]), "{}", p.panel[3]);
+        assert!((360.0..=375.0).contains(&p.panel[3]), "{}", p.panel[3]);
         for hit in [
             Hit::Grip,
             Hit::Mode(Mode::Tidy),
             Hit::Eye,
             Hit::DualStage,
+            Hit::Issues,
+            Hit::Branch,
             Hit::ModelSlider(Slot::Ai1),
             Hit::EffortReset(Slot::Ai1),
             Hit::ModelSlider(Slot::Main),
@@ -879,6 +953,14 @@ mod tests {
         // The grip is a third of a row, on top.
         let g = p.region(Hit::Grip).unwrap();
         assert!((g[3] - ROW_H / 3.0).abs() < 0.01 && g[1] < p.region(Hit::Eye).unwrap()[1]);
+        // Dual Stage and Issues share a row, side by side.
+        let (d, i) = (p.region(Hit::DualStage).unwrap(), p.region(Hit::Issues).unwrap());
+        assert!(d[1] == i[1] && d[0] + d[2] <= i[0]);
+        // The branch list opens under its box, its entries clickable.
+        let items = vec![ListItem { label: "AUTO".into(), ..Default::default() }, ListItem { label: "main".into(), note: "default".into(), dim: false }];
+        let open = full(&View { branches: items, branch_open: true, ..v.clone() });
+        let r = open.region(Hit::BranchItem(1)).expect("the second entry has a place");
+        assert_eq!(open.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(Hit::BranchItem(1)));
         // Dual Stage off: AI1's sliders only.
         let single = full(&View { dual: false, ..v.clone() });
         assert!(single.region(Hit::ModelSlider(Slot::Ai1)).is_some() && single.region(Hit::ModelSlider(Slot::Main)).is_none());

@@ -41,7 +41,7 @@ use serde_json::{Map, Value, json};
 
 use crate::util::{cut, jsonl, show, truthy};
 use crate::words::{fmt_t, match_words, norm};
-use crate::{accounts, ai2, config, drawdoo, screen, util, win};
+use crate::{accounts, ai2, config, drawdoo, github, screen, util, win};
 
 /// Drawdoo operations that change what is drawn (a frame is taken once each is done)
 const DRAWN: [&str; 21] = [
@@ -1422,6 +1422,7 @@ fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
         .replace("{{ROLE}}", &part("role")?)
         .replace("{{FINISH}}", &part("finish")?)
         .replace("{{TRIGGERS}}", &triggers_text(&triggers()))
+        .replace("{{GITHUB}}", &github::ai1_text(&s.info, &s.dir))
         .replace("{{MINDOO}}", &exe.display().to_string())
         .replace("{{RAW}}", &s.dir.display().to_string())
         .replace("{{OUT}}", &out.display().to_string())
@@ -1483,6 +1484,9 @@ fn file_single(raw: &Path) -> i32 {
     }
     match build_folder(&s, &acct) {
         Ok(folder) => {
+            // GitHub: the branch, and the issues filed (or drafted for the user to read first)
+            let log = |w: &str| s.log(w);
+            let (gh_lines, gh_summary) = github::after_folder(&s.info, raw, &folder, &read_meta(&raw.join(r"recodoo\recodoo.json")), &log);
             let meta = util::read_json(&folder.join("recodoo.json")).unwrap_or_else(|| json!({}));
             let md = folder.join(meta["file"].as_str().unwrap_or(""));
             let cwd = meta["cwd"].as_str().unwrap_or("").to_string();
@@ -1496,14 +1500,18 @@ fn file_single(raw: &Path) -> i32 {
             );
             s.log(&format!("recodoo (single stage, filed by AI1): {}", folder.display()));
             let num = meta["recodoo"].as_u64().unwrap_or(0);
+            let gh_note = if gh_summary.is_empty() { String::new() } else { format!(" · {gh_summary}") };
             notify(
                 &format!("Recodoo filed: {}", win::file_name(&folder)),
-                &format!("recodoo-{num:05}: {} — AI1 carries it out now", cut(meta["title"].as_str().unwrap_or(""), 120)),
+                &format!("recodoo-{num:05}: {}{gh_note} — AI1 carries it out now", cut(meta["title"].as_str().unwrap_or(""), 120)),
                 Some(&folder),
             );
             say(&format!("folder: {}", folder.display()));
             say(&format!("recodoo: {}", md.display()));
             say(&format!("cwd: {cwd}"));
+            for l in &gh_lines {
+                say(l);
+            }
             for c in meta["commands"].as_array().map(|a| a.to_vec()).unwrap_or_default() {
                 if let Some(c) = c.as_str() {
                     say(&format!("command: {c}"));
@@ -1661,7 +1669,7 @@ pub fn start_ai2_cmd(n: u32, project: &str, name: &str, cwd: &str) -> String {
 
 /// AI1's recodoo.json; one with bare Windows paths (`"cwd": "C:\Users\Anon"`, seen 2026-12-02) is read with its
 /// backslashes doubled.
-fn read_meta(p: &Path) -> Value {
+pub fn read_meta(p: &Path) -> Value {
     if let Some(v) = util::read_json(p) {
         return v;
     }
@@ -1941,9 +1949,13 @@ pub fn main(args: &[String]) -> i32 {
         info["recodoo"] = folder.display().to_string().into();
         let _ = util::write_json(&dst.join("session.json"), &info);
         s.log(&format!("recodoo: {}", folder.display()));
+        // GitHub: the branch, and the issues filed (or drafted for the user to read first)
+        let log = |w: &str| s.log(w);
+        let (_, gh_summary) = github::after_folder(&s.info, &dst, &folder, &read_meta(&dst.join(r"recodoo\recodoo.json")), &log);
         let meta = util::read_json(&folder.join("recodoo.json")).unwrap_or_else(|| json!({}));
         let num = meta["recodoo"].as_u64().unwrap_or(0);
         let title = cut(meta["title"].as_str().unwrap_or(""), 120);
+        let title = if gh_summary.is_empty() { title } else { format!("{title} · {gh_summary}") };
         let fname = win::file_name(&folder);
         if truthy(&info["auto_ai2"]) {
             // AI2 by itself, in a tab of the busiest Windows Terminal window

@@ -66,6 +66,11 @@ pub fn dual_default() -> bool {
     v.trim().is_empty() || config::setting_on("recodoo", "dual_stage")
 }
 
+/// recodoo's Issues switch at first ([github] issues; the menu keeps the user's last choice in state\menu.json).
+pub fn issues_default() -> bool {
+    config::setting_on("github", "issues")
+}
+
 /// What the menu set for a run; empty strings = the defaults. model / effort: the writer's (tidydoo, markodoo) or
 /// AI2's (recodoo); ai1_model / ai1_effort and dual: recodoo only.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -81,6 +86,11 @@ pub struct Choice {
     pub ai1_effort: String,
     /// recodoo: Dual Stage (AI1 filters, AI2 carries out); false: AI1 does both, in a visible chat.
     pub dual: bool,
+    /// recodoo: the Issues switch (requests worth tracking become GitHub issues; github.rs), when the project has a
+    /// repository that files them.
+    pub issues: bool,
+    /// recodoo: the Branch list's choice: "" = AUTO (AI chooses), "+new", or "<owner/name>:<branch>".
+    pub branch: String,
 }
 
 /// The slider's steps: `[menu] models` (or efforts), with the default added when it isn't one of them.

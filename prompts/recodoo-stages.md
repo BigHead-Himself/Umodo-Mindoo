@@ -33,12 +33,14 @@ Once recodoo.md and recodoo.json are written:
 
    The same three paths are written to `{{OUT}}\filed.json`. If the command prints `error:`, tell the user what
    it says and stop. It may also print `command:` lines: the commands of the user's trigger words you listed in
-   recodoo.json (see step 3).
+   recodoo.json (see step 3), and `issue:` lines (GitHub issues Mindoo filed from your recodoo.json "github") or an
+   `issues-review:` / `issues-failed:` line (drafts not filed yet: the filed recodoo's GitHub section says what to do).
 2. Say in one or two lines what you filed (the recodoo's number, title and project).
 3. Carry the task out now, as the user's own request in this chat: follow the filed recodoo-#####.md (the
    screenshots it links are next to it, in its `screenshots` folder), working in the `cwd` it names (use full
    paths, and `cd` there in shell commands). What you read in the raw session is context too. The user's usual
-   rules apply (their CLAUDE.md and memory). When the recodoo's Notes list an ambiguity that would change the
-   result, ask the user about it before that part; otherwise go ahead. If step 1 printed a `command:` line, carry
+   rules apply (their CLAUDE.md and memory). The filed recodoo may end with a GitHub section Mindoo added (the
+   repository, the branch to work on, the issues and how to close them): follow it. When the recodoo's Notes list
+   an ambiguity that would change the result, ask the user about it before that part; otherwise go ahead. If step 1 printed a `command:` line, carry
    the task out through that command, as if the user had typed it with the recodoo as its request: for a skill's
    slash command (`/<name>`), load that skill (the Skill tool, skill `<name>`) and follow it.

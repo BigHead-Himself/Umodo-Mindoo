@@ -7,6 +7,7 @@
 //! mindoo.exe capture <session folder>                                 a recodoo session's capture (until <folder>\stop)
 //! mindoo.exe process <session folder> [--no-ai1] [--again]            a captured session -> AI1 -> the recodoo folder
 //! mindoo.exe ai2 <recodoo folder> [--script <x.ps1>]                  AI2 on a recodoo (start-ai2.cmd)
+//! mindoo.exe gh <command> ...                                         GitHub: the user's repos, issues (`mindoo gh` lists)
 
 #![windows_subsystem = "windows"]
 
@@ -19,6 +20,7 @@ mod controller;
 mod deliver;
 mod drawdoo;
 mod explorer;
+mod github;
 mod hold;
 mod menu;
 mod menuwin;
@@ -52,6 +54,7 @@ fn main() {
         Some("capture") => capture::main(&args[1..]),
         Some("process") => process::main(&args[1..]),
         Some("ai2") => ai2::main(&args[1..]),
+        Some("gh") => github::main(&args[1..]),
         _ => daemon(&args),
     };
     std::process::exit(code);
@@ -169,6 +172,21 @@ fn shot(args: &[String]) -> i32 {
         "full-recodoo-single-stage",
         menu::full(&View { dual: false, auto_ai2: false, phase: Phase::Idle, running: false, hover: Some(Hit::DualStage), timer: "0:00".into(), ..reco.clone() }),
     ));
+    let branches: Vec<menu::ListItem> = [
+        ("AUTO", "AI chooses", false),
+        ("New branch", "AI names it", false),
+        ("drawdoo-point-on-curve", "checked out", false),
+        ("main", "default", false),
+        ("drawdoo", "", false),
+        ("theme-editor", "on GitHub only", true),
+    ]
+    .iter()
+    .map(|(l, n, d)| menu::ListItem { label: l.to_string(), note: n.to_string(), dim: *d })
+    .collect();
+    let gh = View { issues: true, issues_enabled: true, project: "UMOD".into(), branches: branches.clone(), branch: 2, ..reco.clone() };
+    shots.push(("full-recodoo-issues", menu::full(&View { hover: Some(Hit::Issues), ..gh.clone() })));
+    shots.push(("full-recodoo-branch-list", menu::full(&View { branch_open: true, branch_hover: Some(3), ..gh.clone() })));
+    shots.push(("full-recodoo-no-repo", menu::full(&View { issues: true, issues_enabled: false, project: "META".into(), branches: branches[..2].to_vec(), branch: 0, ..reco.clone() })));
     shots.push(("full-recodoo-project-list", menu::full(&View { project_open: true, project_hover: Some(2), project: "HPPY".into(), ..reco.clone() })));
     shots.push((
         "full-recodoo-paused-name",

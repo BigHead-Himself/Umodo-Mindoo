@@ -65,7 +65,14 @@ clipboard is put back. `[selection]` in config.ini.
     recodoo below).
   The choices go into session.json (`dual_stage`, `ai1_model`, `ai1_effort`, `ai2_model`, `ai2_effort`) and the
   recodoo's recodoo.json; they can change until the session is sent.
-- recodoo only: the project (AUTO = AI1 chooses) and the name (empty = AI1 chooses; click, type, Enter).
+- recodoo: an **Issues** switch at the right of Dual Stage (2026-12-02; kept in `state\menu.json`, first
+  `[github] issues`, off). On: AI1 picks the requests worth tracking and Mindoo files them as GitHub issues (see
+  recodoo below). Dimmed when the project has no GitHub repository that files issues (your user.ini's `[repo ...]`).
+- recodoo only: the project (AUTO = AI1 chooses), the **branch** to work on (the branch icon; AUTO = AI chooses,
+  New branch = AI names it, or a branch of the project's checkouts: the checked-out one, the default one, the other
+  local ones, then the ones only on GitHub, dimmed; `repo · branch` when the project has two repositories; read in the
+  background with a `git fetch` at most every `[github] fetch_minutes`), and the name (empty = AI1 chooses; click,
+  type, Enter). Project, branch and name belong to one recodoo.
 - The recording time and the microphone's level.
 - Quit (nothing records) / Cancel (two clicks), Start / Pause / Continue, Send (right-click: AI2 right after AI1).
   Pause stops the voice (dictation: the part so far is kept and joined to what follows; recodoo: a voice chunk ends
@@ -125,6 +132,28 @@ clipboard is put back. `[selection]` in config.ini.
     the rest as its arguments); with Dual Stage off, `process --file` prints `command:` lines and AI1 runs them.
   - `[recodoo] chat_words`: words put at the end of that chat's prompt, every time (recodoo.json / ai1-chat.json
     `chat_words`), e.g. a word your own hooks react to.
+- **GitHub** (2026-12-02; `rust\src\github.rs`, wording in `prompts\recodoo-github.md`), for projects with a
+  `[repo <owner>/<name>]` section in your user.ini (`project`, `path` = the checkout, `issues` = on / ask / off; the
+  GitHub CLI `gh`, logged in as you: Mindoo keeps no token):
+  - At the start, `git.json` in the session: the branch each checkout is on.
+  - With Issues on or a branch chosen, AI1's prompt gets a GitHub part (`{{GITHUB}}`): the repositories, their
+    branches, and with Issues on the open issues (`open-issues.md`). AI1 adds `"github"` to recodoo.json: the
+    repository, its branch choice (`current` / `new:<name>`, for AUTO and New branch) and the requests worth tracking
+    (`{"request": 2, "title", "type": Bug | Feature | Task, "later"}`, or `{"request": 3, "existing": 7}` for one
+    already open). Small things done in the session only go into commits.
+  - After the folder is made, Mindoo files them (`gh issue create`, about a second apart): the request's own text from
+    recodoo.md with its screenshots uploaded, the recodoo's intro and Context in a fold, an environment line
+    (Windows, the app's version, branch and commit), label `from-recodoo`, the issue type; a parent issue with
+    them as sub-issues once there are `[github] parent_min` (3) new ones; "existing" ones as a comment on that issue.
+    A public repository, or `issues = ask`: not filed but drafted (`issues.md` + `post-issues.cmd` in the folder),
+    and the chat shows them to you first.
+  - The recodoo gets a **GitHub** section (between `<!-- mindoo:github -->` markers): the repository and checkout,
+    the branch to work on (yours from the menu; picking the default branch allows commits to it for this recodoo;
+    AUTO never uses the default branch; a new branch is made with `gh issue develop` when there are issues; a
+    checkout with uncommitted changes is not switched), the issues, and how to close them:
+    `mindoo.exe gh done --repo <r> --path <checkout> <n> ...` (comments with the branch and the commits that name the
+    issue, and closes it). recodoo.json gets the same as `"github"`. Single stage: `process --file` prints `issue:` /
+    `issues-review:` lines.
 - The folder: `O:\Mindoos\<PROJECT>__<name>\recodoo-#####.md` is the task written by AI1, with screenshots.
   - Numbers rise across all the folders and are never used twice.
   - PROJECT is one of `[recodoo] projects`: UMOD, META, HPPY, POLO, BIGH, OPNX, or UNKW when uncertain.
@@ -171,6 +200,8 @@ All in `config.ini` (read at each use; models: haiku, sonnet, opus, fable or a f
 | markodoo | `[markodoo]` `model`, `effort` | sonnet, medium |
 | recodoo AI1 | `[recodoo]` `ai1_model`, `ai1_effort` (the menu's AI1 sliders start here) | opus, xhigh |
 | Your own settings, trigger words | `%APPDATA%\Mindoo\user.ini` (`MINDOO_USER_INI`): any key; `[trigger <key>]`; `[recodoo] chat_words` | none |
+| GitHub repositories | your user.ini: `[repo <owner>/<name>]` with `project`, `path`, `issues` (on / ask / off) | none |
+| recodoo Issues, Branch | `[github]` `issues` (the switch's first position), `label`, `parent_min`, `fetch_minutes`, `pause_s` | off, from-recodoo, 3, 10, 1 |
 | recodoo Dual Stage | `[recodoo]` `dual_stage` (the switch's first position; then `state\menu.json`) | on |
 | recodoo AI2 | `[recodoo]` `ai2_model`, `ai2_effort` | empty: the account's own default (config.ini: opus, xhigh since 2026-12-01) |
 | recodoo projects | `[recodoo]` `projects` (+ a line about a new one in `prompts\recodoo-ai1.md`) | UMOD, META, HPPY, POLO, BIGH, OPNX, UNKW |
@@ -193,6 +224,7 @@ subcommands for the processes a recodoo session needs:
 | `mindoo.exe process --file <raw session>` | The single-stage AI1 files its recodoo (the folder; prints its paths) |
 | `mindoo.exe process --start-ai2 <folder>...` | `start-ai2.cmd` written again from `recodoo.json` |
 | `mindoo.exe ai2 <folder> [--script x.ps1] [--no-focus]` / `ai2 --probe` | AI2 on a recodoo: what `start-ai2.cmd` runs (`ai2.rs`) |
+| `mindoo.exe gh repos \| branches <P> \| issues --repo <r> \| env \| post <drafts.json> \| done ... \| post-recodoo <folder>` | GitHub (`github.rs`): your repositories, the Branch list, open issues, the environment line, filing issues (the gh-i skill's drafts), closing them with the commits, filing a recodoo's drafted issues |
 | `mindoo.exe shot <dir> [scale]` | The menu's pictures as PNGs, to check its look |
 
 - **The daemon**: two threads.
@@ -280,6 +312,8 @@ subcommands for the processes a recodoo session needs:
        `O:\Mindoos\.last-recodoo-number`.
      - `screenshots\` (the frames AI1 embedded), AI1's other files, `recodoo.json` (with AI2's model and
        effort), `start-ai2.cmd`, `raw stream.lnk`.
+  6b. GitHub (`github::after_folder`, with Issues on or a branch chosen): recodoo.json `"github"`, the issues
+     filed or drafted, the recodoo's GitHub section (see recodoo above).
   7. If `session.json` says `auto_ai2`, AI2 starts on the recodoo (`ai2.rs`, running the same `scripts\ai2.ps1`
      as `start-ai2.cmd`). If AI1 failed, there is no recodoo and AI2 doesn't start.
   - With `session.json` `dual_stage: false`, steps 5-7 are instead: `<raw>\ai1-prompt.md` (the same
@@ -327,7 +361,7 @@ In the installed folder (`%LOCALAPPDATA%\Umodo\Mindoo`) unless said; the reposit
 | `config.ini` | Settings, read at each use (all modes) |
 | `settings.json` | The chats' `--settings` (voice, notifications, `CLAUDE_CODE_PLUGIN_DIRS` = `mod\`, written by install.ps1) |
 | `ai1-settings.json` | AI1's `--settings` (no hooks or mods, no auto memory) |
-| `prompts\` | `markodoo.md`, `tidydoo.md`; `recodoo-ai1.md`: AI1's instructions (`{{PROJECTS}}` from config.ini); `recodoo-stages.md`: its opening and ending for Dual Stage on / off |
+| `prompts\` | `markodoo.md`, `tidydoo.md`; `recodoo-ai1.md`: AI1's instructions (`{{PROJECTS}}` from config.ini); `recodoo-stages.md`: its opening and ending for Dual Stage on / off; `recodoo-github.md`: what Mindoo writes about GitHub (AI1's GitHub part, the recodoo's GitHub section) |
 | `mod\hooks\register.tsx` | The chats' mod; check with `claude plugin validate mod` |
 | `state\<id>.tab / .txt / .role / .stop / .release / .target / .submit` | Per chat: conhost pid; the mod's status and claude pid; tidydoo / markodoo / recodoo; the holder's stop; released; Obsidian marker; a test text the mod takes as if dictated |
 | `state\daemon.log`, `state\mod.log`, `state\ai2.log`, `state\notify-*.json` | Logs; balloons from the recodoo processing |
