@@ -28,8 +28,24 @@ def daemon():
     return u.FindWindowW('S2T_Daemon_Test', None)
 
 
+PID = [0]
+
+
 def menu():
-    return u.FindWindowW('Mindoo_Menu', None)
+    """The test daemon's menu window (the running daemon has one of the same class)."""
+    found = []
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def cb(h, _):
+        pid = W.DWORD()
+        u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid))
+        buf = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(ctypes.c_void_p(h), buf, 64)
+        if pid.value == PID[0] and buf.value == 'Mindoo_Menu':
+            found.append(h)
+        return True
+    u.EnumWindows(proc(cb), 0)
+    return found[0] if found else None
 
 
 def rect(h):
@@ -65,16 +81,28 @@ def post(cmd):
     u.PostMessageW(daemon(), 0x8531, cmd, 0)
 
 
-# Layout at 100 % (menu.rs): margin 14, pad 8, top row 32 high, buttons 48.25 wide with gaps of 5.
-M, P = 14, 8
-TOP_Y = M + P + 16
+# Layout at 100 % (menu.rs, 2026-12-02): margin 14, gap 5, the grip bar 8 high on top, the top row 32 high (buttons
+# 48.25 wide with gaps of 5), rows 24 high + 5; recodoo: the Dual Stage row, then two sections 56 high + 5 (on) or two
+# slider rows (off).
+M, P, G = 14, 8, 5
+GRIP_Y = M + G + 4
+TOP_Y = M + G + 8 + G + 16
+ROWS_Y = M + G + 8 + G + 32 + G          # the first row under the top row
 def top(i):
     return M + P + i * 53.25 + 24, TOP_Y
+
+
+def height():
+    l, t, r, b = rect(menu())
+    return b - t
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     p = subprocess.Popen([str(EXE), '--test'])
+    PID[0] = p.pid
+    state = ROOT / 'state-test' / 'menu.json'
+    state.unlink(missing_ok=True)           # Dual Stage starts as config.ini says (on)
     ok = True
     try:
         for _ in range(50):
@@ -85,10 +113,21 @@ def main():
         time.sleep(0.6)
         assert u.IsWindowVisible(menu()), 'the menu shows after command 17'
         shot('1-full')
+        h_tidy = height()
         click(*top(2))                       # recodoo
-        shot('2-recodoo')
-        # the project box: row 4 (y = 14+8+32+5 + 2*(24+5) + 12)
-        y_proj = M + P + 32 + 5 + 2 * 29 + 12
+        shot('2-recodoo-dual')
+        h_dual = height()
+        click(110, ROWS_Y + 12)              # Dual Stage: off
+        shot('2b-recodoo-single')
+        h_single = height()
+        assert h_tidy < h_single < h_dual, f'heights tidydoo {h_tidy} < single {h_single} < dual {h_dual}'
+        assert '"dual":false' in state.read_text().replace(' ', ''), 'Dual Stage off kept in menu.json'
+        click(110, ROWS_Y + 12)              # on again
+        assert height() == h_dual, 'Dual Stage on again'
+        click(110, GRIP_Y)                   # a click on the grip: nothing changes
+        assert height() == h_dual and u.IsWindowVisible(menu()), 'the grip does nothing on a click'
+        # the project box: after the Dual Stage row and the two sections
+        y_proj = ROWS_Y + 29 + 2 * 61 + 12
         click(110, y_proj)
         shot('3-project-list')
         click(110, y_proj + 24 + 20 * 2 + 3)   # the third item
@@ -100,7 +139,7 @@ def main():
         shot('6-full-again')
         assert rect(menu())[2] - rect(menu())[0] > 100, 'full menu again'
         # Quit (the left bottom button while nothing records): y = bottom row centre
-        y_btn = M + P + 32 + 5 + 5 * 29 + 16
+        y_btn = ROWS_Y + 29 + 2 * 61 + 3 * 29 + 16
         click(M + P + 30, y_btn)
         time.sleep(0.3)
         assert not u.IsWindowVisible(menu()), 'Quit hides the menu'

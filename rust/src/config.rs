@@ -50,6 +50,11 @@ pub fn ai2_ps1() -> PathBuf {
     root().join(r"scripts\ai2.ps1")
 }
 
+/// The PowerShell script the single-stage AI1's tab runs (Dual Stage off: AI1 files the recodoo, then carries it out).
+pub fn ai1_ps1() -> PathBuf {
+    root().join(r"scripts\ai1.ps1")
+}
+
 pub const PYTHONW: &str = r"C:\Anaconda\envs\py312\pythonw.exe";
 pub const PYTHON: &str = r"C:\Anaconda\envs\py312\python.exe";
 pub const FFMPEG: &str = r"F:\SOFTWARE\FFMPEG\bin\ffmpeg.exe";

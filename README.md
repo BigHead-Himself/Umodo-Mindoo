@@ -39,10 +39,21 @@ Code and Obsidian copy the current line when nothing is selected; one copied lin
 clipboard is put back. `[selection]` in config.ini.
 
 **The menu** (icons only; hover for a tooltip), top to bottom:
+- A bevelled bar, a third of a row high: a free place to drag the menu around (the pointer becomes the move
+  arrow). The panel's empty spots drag it too.
 - tidydoo, markodoo, recodoo (choose the mode), and the eye: reduce to the **widget** (45 px; drag it to move it,
   right-click it for the menu again; its border: mint recording, amber starting or paused).
 - Model and effort sliders (drag, click or scroll; the arrow button: back to the default): for tidydoo and markodoo
-  the model that writes the result, for recodoo **AI2's** (kept in recodoo.json). Defaults from config.ini.
+  the model that writes the result. Defaults from config.ini.
+- recodoo: a **Dual Stage** row with a switch at its right (2026-12-02; its last position is kept in
+  `state\menu.json`, the first one is `[recodoo] dual_stage`), then
+  - on: two framed sections, amber **AI1: Filter** and mint **AI2: Task** (the titles written upwards in a box
+    along each section's left edge), each with its model and effort sliders. AI1 filters the session into a
+    recodoo, AI2 carries it out, as before.
+  - off: only AI1's model and effort, without frames or titles. AI1 alone does the work in a visible chat (see
+    recodoo below).
+  The choices go into session.json (`dual_stage`, `ai1_model`, `ai1_effort`, `ai2_model`, `ai2_effort`) and the
+  recodoo's recodoo.json; they can change until the session is sent.
 - recodoo only: the project (AUTO = AI1 chooses) and the name (empty = AI1 chooses; click, type, Enter).
 - The recording time and the microphone's level.
 - Quit (nothing records) / Cancel (two clicks), Start / Pause / Continue, Send (right-click: AI2 right after AI1).
@@ -85,8 +96,14 @@ clipboard is put back. `[selection]` in config.ini.
 - `🧠 recodoo m:ss 🎙` (🧠⚡ with AI2 by itself) sits in the bottom right corner, kept out of the recording.
   Work and talk as usual: say what you want done, show it.
 - Send with Esc & Space (or the menu's Send). A few minutes later a balloon says `Recodoo ready: <PROJECT>__<name>`
-  (a click opens the folder). The project and name chosen in the menu win over AI1's; AI2's model and effort come
-  from the menu's sliders.
+  (a click opens the folder). The project and name chosen in the menu win over AI1's; AI1's and AI2's models and
+  efforts come from the menu's sliders.
+- **Dual Stage off** (the menu's switch): no hidden AI1 and no AI2. After Whisper, timeline and frames, AI1 opens as
+  a **visible chat** (`scripts\ai1.ps1`, in a new tab of the Terminal window with the most tabs, like AI2's; the
+  focus stays where it is; named after the menu's name or `recodoo <date time>`; the menu's AI1 model and effort).
+  It writes recodoo.md / recodoo.json as the hidden AI1 does, files them with `bin\mindoo.exe process --file <raw>`
+  (the same recodoo folder, number, screenshots and start-ai2.cmd; balloon `Recodoo filed`), and then carries the
+  task out itself in that chat. Right-click on Send and CapsLock & Insert have nothing to do then.
 - The folder: `O:\Mindoos\<PROJECT>__<name>\recodoo-#####.md` is the task written by AI1, with screenshots.
   - Numbers rise across all the folders and are never used twice.
   - PROJECT is one of `[recodoo] projects`: UMOD, META, HPPY, POLO, BIGH, OPNX, or UNKW when uncertain.
@@ -131,7 +148,8 @@ All in `config.ini` (read at each use; models: haiku, sonnet, opus, fable or a f
 | --- | --- | --- |
 | tidydoo (the hidden chats themselves) | `[tidydoo]` `model`, `effort` | haiku, low |
 | markodoo | `[markodoo]` `model`, `effort` | sonnet, medium |
-| recodoo AI1 | `[recodoo]` `ai1_model`, `ai1_effort` | opus, xhigh |
+| recodoo AI1 | `[recodoo]` `ai1_model`, `ai1_effort` (the menu's AI1 sliders start here) | opus, xhigh |
+| recodoo Dual Stage | `[recodoo]` `dual_stage` (the switch's first position; then `state\menu.json`) | on |
 | recodoo AI2 | `[recodoo]` `ai2_model`, `ai2_effort` | empty: the account's own default (config.ini: opus, xhigh since 2026-12-01) |
 | recodoo projects | `[recodoo]` `projects` (+ a line about a new one in `prompts\recodoo-ai1.md`) | UMOD, META, HPPY, POLO, BIGH, OPNX, UNKW |
 
@@ -150,6 +168,7 @@ subcommands for the processes a recodoo session needs:
 | `mindoo.exe hold <pid> <stop file> [max s]` | Holds Space in a chat's console (`hold.rs`) |
 | `mindoo.exe capture <session>` / `capture --probe [out.json]` | A recodoo session's capture, until `<session>\stop` (`capture.rs`) |
 | `mindoo.exe process <session> [--no-ai1] [--again]` | Processing, AI1, the recodoo folder (`process.rs`) |
+| `mindoo.exe process --file <raw session>` | The single-stage AI1 files its recodoo (the folder; prints its paths) |
 | `mindoo.exe process --start-ai2 <folder>...` | `start-ai2.cmd` written again from `recodoo.json` |
 | `mindoo.exe ai2 <folder> [--script x.ps1] [--no-focus]` / `ai2 --probe` | AI2 on a recodoo: what `start-ai2.cmd` runs (`ai2.rs`) |
 | `mindoo.exe shot <dir> [scale]` | The menu's pictures as PNGs, to check its look |
@@ -241,6 +260,14 @@ subcommands for the processes a recodoo session needs:
        effort), `start-ai2.cmd`, `raw stream.lnk`.
   7. If `session.json` says `auto_ai2`, AI2 starts on the recodoo (`ai2.rs`, running the same `scripts\ai2.ps1`
      as `start-ai2.cmd`). If AI1 failed, there is no recodoo and AI2 doesn't start.
+  - With `session.json` `dual_stage: false`, steps 5-7 are instead: `<raw>\ai1-prompt.md` (the same
+    `recodoo-ai1.md`, with `prompts\recodoo-stages.md`'s single-stage opening and ending: write, file, then carry
+    out) and `<raw>\ai1-chat.json` (account, model, effort, name, cwd = `ai2_default_cwd`, out_dir) are written,
+    and `ai2.rs` `open_tab` runs `scripts\ai1.ps1 <raw>` (`claude-<acct> --model --effort --add-dir <out_dir>
+    --name <name> "<prompt>"`). The chat runs `mindoo process --file <raw>`, which makes the folder (step 6),
+    prints `folder:` / `recodoo:` / `cwd:` and writes `<raw>\recodoo\filed.json`.
+  - recodoo.json from AI1 with bare backslashes in paths (not valid JSON; seen 2026-12-02) is read with them
+    doubled.
 - **AI2**: `scripts\ai2.ps1` runs in a new tab of the busiest Terminal window, opened by `ai2.rs`: from
   `start-ai2.cmd` through `bin\mindoo.exe ai2 <folder>` (the tab left in front; log `state\ai2.log`), or by itself
   after auto-execute (the focus given back, the tab selected before selected again).
@@ -270,10 +297,11 @@ subcommands for the processes a recodoo session needs:
 | `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`recodoo_test.py`, `capture_test.py`) |
 | `python\recodoo_words.pyw`, `python\recodoo\words.py`, `python\s2t\common.py` | Whisper's word times, the one Python part (`C:\Anaconda\envs\py312`) |
 | `scripts\ai2.ps1` | AI2's chat (account, model, effort, name, prompt) |
+| `scripts\ai1.ps1` | The single-stage AI1's chat (Dual Stage off; reads `<raw>\ai1-chat.json`) |
 | `config.ini` | Settings, read at each use (all modes) |
 | `settings.json` | The chats' `--settings` (voice, notifications, `CLAUDE_CODE_PLUGIN_DIRS` = `mod\`) |
 | `ai1-settings.json` | AI1's `--settings` (no hooks or mods, no auto memory) |
-| `prompts\` | `markodoo.md`, `tidydoo.md`; `recodoo-ai1.md`: AI1's instructions (`{{PROJECTS}}` from config.ini) |
+| `prompts\` | `markodoo.md`, `tidydoo.md`; `recodoo-ai1.md`: AI1's instructions (`{{PROJECTS}}` from config.ini); `recodoo-stages.md`: its opening and ending for Dual Stage on / off |
 | `mod\hooks\register.tsx` | The chats' mod; check with `claude plugin validate mod` |
 | `state\<id>.tab / .txt / .role / .stop / .release / .target / .submit` | Per chat: conhost pid; the mod's status and claude pid; tidydoo / markodoo / recodoo; the holder's stop; released; Obsidian marker; a test text the mod takes as if dictated |
 | `state\daemon.log`, `state\mod.log`, `state\ai2.log`, `state\notify-*.json` | Logs; balloons from the recodoo processing |

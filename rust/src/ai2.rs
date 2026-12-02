@@ -137,12 +137,19 @@ fn spawn_wt(args: &[String]) -> bool {
 /// .ps1 for the tab (tests). focus: leave the new tab selected and its window in front (a double-click on
 /// start-ai2.cmd) instead of giving the focus back.
 pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path>, focus: bool) -> String {
+    let ps1 = script.map(PathBuf::from).unwrap_or_else(config::ai2_ps1);
+    open_tab("AI2", &ps1, folder, cwd, log, script.is_none(), focus)
+}
+
+/// A visible chat in a new tab of the Windows Terminal window with the most tabs (as AI2's): the tab runs
+/// `pwsh -File <ps1> <arg>` in cwd. Also recodoo's single-stage AI1 (scripts\ai1.ps1, Dual Stage off). trust: make
+/// cwd trusted first (not for test scripts).
+pub fn open_tab(who: &str, ps1: &Path, arg: &Path, cwd: &str, log: &dyn Fn(&str), trust: bool, focus: bool) -> String {
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
-    let ps1 = script.map(PathBuf::from).unwrap_or_else(config::ai2_ps1);
     let cwd = if !cwd.is_empty() && Path::new(cwd).is_dir() { cwd.to_string() } else { config::home().display().to_string() };
-    if script.is_none() {
+    if trust {
         trust::ensure(&cwd, log); // no "Is this a project you trust?" dialog in front of the chat
     }
     let t0 = Instant::now();
@@ -154,7 +161,7 @@ pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path
     ]
     .iter()
     .map(|s| s.to_string())
-    .chain([ps1.display().to_string(), folder.display().to_string()])
+    .chain([ps1.display().to_string(), arg.display().to_string()])
     .collect();
     let fg = win::foreground();
     let wins = terminal_windows();
@@ -162,11 +169,11 @@ pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path
         let mut args = vec!["-w".to_string(), "new".into()];
         args.extend(tab);
         if !spawn_wt(&args) {
-            log("AI2: wt.exe did not start");
+            log(&format!("{who}: wt.exe did not start"));
             return String::new();
         }
         if focus {
-            log("AI2: no Windows Terminal window: a new one");
+            log(&format!("{who}: no Windows Terminal window: a new one"));
             return "a new Windows Terminal window".into();
         }
         let t1 = Instant::now();
@@ -181,7 +188,7 @@ pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path
         if fg != 0 {
             activate(fg);
         }
-        log("AI2: no Windows Terminal window: a new one, minimized");
+        log(&format!("{who}: no Windows Terminal window: a new one, minimized"));
         return "a new Windows Terminal window (minimized)".into();
     }
     let counts: Vec<(isize, (usize, i32))> = wins.iter().map(|h| (*h, tabs(*h))).collect();
@@ -189,7 +196,7 @@ pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path
     let (target, (n, sel)) = counts.iter().fold(counts[0], |best, c| if c.1.0 > best.1.0 { *c } else { best });
     let was_min = win::is_minimized(target);
     if target != fg && !activate(target) {
-        log("AI2: the busiest Terminal window did not come to the front; wt opens the tab in the one used last");
+        log(&format!("{who}: the busiest Terminal window did not come to the front; wt opens the tab in the one used last"));
     }
     let mut args = vec!["-w".to_string(), "0".into()];
     args.extend(tab);
@@ -197,7 +204,7 @@ pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path
         args.extend([";".into(), "ft".into(), "-t".into(), sel.to_string()]);
     }
     if !spawn_wt(&args) {
-        log("AI2: wt.exe did not start");
+        log(&format!("{who}: wt.exe did not start"));
         return String::new();
     }
     let t1 = Instant::now();
@@ -205,7 +212,7 @@ pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path
         std::thread::sleep(Duration::from_millis(100));
     }
     if focus {
-        log(&format!("AI2: a new tab in \"{}\" ({n} tabs before), in front", win::title(target)));
+        log(&format!("{who}: a new tab in \"{}\" ({n} tabs before), in front", win::title(target)));
         return format!("a new tab of \"{}\"", win::title(target));
     }
     std::thread::sleep(Duration::from_millis(300)); // the ft that selects the old tab again
@@ -216,7 +223,7 @@ pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path
         activate(fg);
     }
     let name = win::title(target);
-    log(&format!("AI2: a new tab in \"{name}\" ({n} tabs before), the focus back to \"{}\"", win::title(fg)));
+    log(&format!("{who}: a new tab in \"{name}\" ({n} tabs before), the focus back to \"{}\"", win::title(fg)));
     format!("a new tab of \"{name}\"")
 }
 

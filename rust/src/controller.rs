@@ -207,7 +207,9 @@ impl Controller {
             }
             2 => self.cancel("CapsLock & Delete"),
             15 => {
-                if self.reco.active() {
+                if self.reco.active() && !self.choice(Mode::Reco).dual {
+                    self.flash("Dual Stage is off: AI1 carries the recodoo out itself (no AI2)", 2.5);
+                } else if self.reco.active() {
                     let msg = self.reco.toggle_ai2();
                     self.flash(msg, 2.5);
                 } else {

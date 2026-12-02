@@ -79,15 +79,26 @@ pub fn mode_icon(m: Mode) -> char {
 
 // --- what is drawn ------------------------------------------------------------------------------------------
 
+/// Which model / effort pair a slider sets: the writer's (tidydoo, markodoo) or AI2's (recodoo), or recodoo's AI1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Main,
+    Ai1,
+}
+
 /// Where a control is: what the pointer is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
+    /// The bevelled bar on top (drag moves the menu).
+    Grip,
     Mode(Mode),
     Eye,
-    ModelSlider,
-    ModelReset,
-    EffortSlider,
-    EffortReset,
+    /// recodoo: the Dual Stage switch's row.
+    DualStage,
+    ModelSlider(Slot),
+    ModelReset(Slot),
+    EffortSlider(Slot),
+    EffortReset(Slot),
     Project,
     ProjectItem(usize),
     Name,
@@ -135,8 +146,14 @@ pub struct View {
     pub mode: Option<Mode>,
     pub running: bool,
     pub phase: Phase,
+    /// The writer's (tidydoo, markodoo) or AI2's (recodoo) model and effort.
     pub model: Steps,
     pub effort: Steps,
+    /// recodoo: AI1's model and effort, and the Dual Stage switch (off: AI1 carries the task out itself, and only
+    /// its sliders show, without the section frames).
+    pub ai1_model: Steps,
+    pub ai1_effort: Steps,
+    pub dual: bool,
     pub project: String,
     pub projects: Vec<String>,
     /// The project list is open; the item under the pointer.
@@ -294,11 +311,28 @@ const TOP_H: f32 = 32.0;
 const ROW_H: f32 = 24.0;
 const BTN_H: f32 = 32.0;
 const LABEL_W: f32 = 52.0;
+/// The bevelled bar on top: a third of a row.
+const GRIP_H: f32 = ROW_H / 3.0;
+/// recodoo with Dual Stage on: the AI1 / AI2 sections (two rows each, a frame, the vertical title at the left).
+const SEC_PAD: f32 = 3.0;
+const SEC_H: f32 = 2.0 * ROW_H + GAP + 2.0 * SEC_PAD;
+const SEC_LABEL_W: f32 = 16.0;
+/// The sections' colours: AI1 (the filter) amber, AI2 (the task) recodoo's mint.
+pub const AI1_COLOR: Color = rgb(0xffc857);
+pub const AI2_COLOR: Color = rgb(0x42dbad);
 
-/// The panel's height at 100 % (230 with the recodoo rows, 172 without).
-pub fn panel_h(reco_rows: bool) -> f32 {
-    let rows = if reco_rows { 5.0 } else { 3.0 };
-    PAD + TOP_H + GAP + rows * (ROW_H + GAP) + BTN_H + PAD
+/// The panel's height at 100 %: 182 for tidydoo / markodoo; recodoo 269, or 339 with Dual Stage on.
+pub fn panel_h(reco_rows: bool, dual: bool) -> f32 {
+    let row = ROW_H + GAP;
+    let mut h = GAP + GRIP_H + GAP + TOP_H + GAP;
+    if reco_rows {
+        h += row; // Dual Stage
+        h += if dual { 2.0 * (SEC_H + GAP) } else { 2.0 * row };
+        h += 2.0 * row; // project, name
+    } else {
+        h += 2.0 * row;
+    }
+    h + row + BTN_H + PAD // timer, buttons
 }
 
 pub fn margin(scale: f32) -> f32 {
@@ -400,6 +434,84 @@ impl Ctx<'_> {
         }
         self.regions.push((hit, r));
     }
+
+    /// The bar on top: raised, lit from above, with an engraved groove in the middle (a place to grab).
+    fn grip(&mut self, r: [f32; 4]) {
+        let s = self.s;
+        let (hover, press) = self.state(Hit::Grip);
+        let round = r[3] / 2.0;
+        let rr = RRect::new_rect_xy(rect(r), round, round);
+        let (top, bottom) = if press { (rgb(0x1c212b), rgb(0x252b38)) } else if hover { (rgb(0x2c3342), rgb(0x1b1f28)) } else { (rgb(0x242a36), rgb(0x161a21)) };
+        let mut fill = paint(top);
+        fill.set_shader(gradient_shader::linear((Point::new(0.0, r[1]), Point::new(0.0, r[1] + r[3])), &[top, bottom][..], None, TileMode::Clamp, None, None));
+        self.c.draw_rrect(rr, &fill);
+        // The bevel: light along the top edge, dark along the bottom one.
+        let mut edge = stroke(BORDER, 0.9 * s);
+        edge.set_shader(gradient_shader::linear(
+            (Point::new(0.0, r[1]), Point::new(0.0, r[1] + r[3])),
+            &[argb(if press { 0x30 } else { 0x70 }, 0x9aa4ba), argb(0x00, 0x9aa4ba), argb(0x00, 0x000000), argb(0xC0, 0x05070a)][..],
+            Some(&[0.0, 0.45, 0.55, 1.0][..]),
+            TileMode::Clamp,
+            None,
+            None,
+        ));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(r).with_inset((0.45 * s, 0.45 * s)), round, round), &edge);
+        // The groove: a dark line with a light one under it.
+        let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        let half = 22.0 * s;
+        let mut dark = stroke(argb(0xE0, 0x07090d), 1.2 * s);
+        dark.set_stroke_cap(skia_safe::paint::Cap::Round);
+        self.c.draw_line((cx - half, cy - 0.5 * s), (cx + half, cy - 0.5 * s), &dark);
+        let mut light = stroke(argb(if hover { 0x80 } else { 0x55 }, 0xb9bfcb), 0.8 * s);
+        light.set_stroke_cap(skia_safe::paint::Cap::Round);
+        self.c.draw_line((cx - half, cy + 0.8 * s), (cx + half, cy + 0.8 * s), &light);
+        self.regions.push((Hit::Grip, r));
+    }
+
+    /// A title at the left and an on / off switch at the right (the whole row toggles it).
+    fn switch_row(&mut self, hit: Hit, r: [f32; 4], title: &str, on: bool, tint: Color) {
+        let s = self.s;
+        let (hover, press) = self.state(hit);
+        if hover || press {
+            self.c.draw_rrect(RRect::new_rect_xy(rect(r), 6.0 * s, 6.0 * s), &paint(if press { PRESS } else { soft(HOVER, 0xA0) }));
+        }
+        let f = ui_font(12.5 * s);
+        text_left(self.c, title, &f, if hover { TEXT } else { TEXT2 }, r[0] + 4.0 * s, r);
+        let (tw, th) = (34.0 * s, 18.0 * s);
+        let tr = [r[0] + r[2] - tw - 3.0 * s, r[1] + (r[3] - th) / 2.0, tw, th];
+        let track = RRect::new_rect_xy(rect(tr), th / 2.0, th / 2.0);
+        self.c.draw_rrect(track, &paint(if on { soft(tint, if hover { 0x70 } else { 0x58 }) } else { INSET }));
+        self.c.draw_rrect(
+            RRect::new_rect_xy(rect(tr).with_inset((0.5 * s, 0.5 * s)), th / 2.0, th / 2.0),
+            &stroke(if on { soft(tint, 0xD0) } else if hover { BORDER_STRONG } else { BORDER }, s),
+        );
+        let kr = th / 2.0 - 3.0 * s;
+        let kx = if on { tr[0] + tr[2] - th / 2.0 } else { tr[0] + th / 2.0 };
+        let ky = tr[1] + th / 2.0;
+        self.c.draw_circle((kx, ky + 0.6 * s), kr + 0.6 * s, &paint(soft(Color::BLACK, 0x70)));
+        self.c.draw_circle((kx, ky), kr, &paint(if on { tint } else if hover { TEXT2 } else { MUTED }));
+        self.regions.push((hit, r));
+    }
+
+    /// A framed section in its own colour, with its title written upwards in a box along the left edge.
+    fn section(&mut self, r: [f32; 4], title: &str, col: Color) {
+        let s = self.s;
+        let rr = RRect::new_rect_xy(rect(r), 7.0 * s, 7.0 * s);
+        self.c.draw_rrect(rr, &paint(soft(col, 0x10)));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(r).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(soft(col, 0x58), s));
+        let lr = [r[0] + SEC_PAD * s, r[1] + SEC_PAD * s, SEC_LABEL_W * s, r[3] - 2.0 * SEC_PAD * s];
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr), 4.0 * s, 4.0 * s), &paint(soft(col, 0x2C)));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_inset((0.5 * s, 0.5 * s)), 4.0 * s, 4.0 * s), &stroke(soft(col, 0x90), s));
+        // The title, turned a quarter to the left (read from the bottom up), centred in the box.
+        let f = font(&["Segoe UI Variable Text", "Segoe UI"], FontStyle::bold(), 10.0 * s);
+        let shown = fit(&f, title, lr[3] - 4.0 * s);
+        let (_, b) = f.measure_str(&shown, None);
+        self.c.save();
+        self.c.translate((lr[0] + lr[2] / 2.0, lr[1] + lr[3] / 2.0));
+        self.c.rotate(-90.0, None);
+        self.c.draw_str(&shown, (-(b.left + b.right) / 2.0, -(b.top + b.bottom) / 2.0), &f, &paint(col));
+        self.c.restore();
+    }
 }
 
 fn capital(s: &str) -> String {
@@ -427,7 +539,7 @@ fn read_pixels(surface: &mut skia_safe::Surface, w: i32, h: i32) -> Vec<u8> {
 pub fn full(v: &View) -> Picture {
     let s = v.scale.max(0.5);
     let reco = v.reco_rows();
-    let (pw, ph, m) = (PANEL_W * s, panel_h(reco) * s, MARGIN * s);
+    let (pw, ph, m) = (PANEL_W * s, panel_h(reco, v.dual) * s, MARGIN * s);
     let (w, h) = ((pw + 2.0 * m).ceil() as i32, (ph + 2.0 * m).ceil() as i32);
     let mut surface = surfaces::raster_n32_premul((w, h)).expect("a picture of this size can be made");
     let c = surface.canvas();
@@ -448,7 +560,11 @@ pub fn full(v: &View) -> Picture {
     let tint = v.mode.map(mode_color).unwrap_or(ACCENT);
     let inner_x = m + PAD * s;
     let inner_w = pw - 2.0 * PAD * s;
-    let mut y = m + PAD * s;
+    let mut y = m + GAP * s;
+
+    // The bevelled bar on top: a free place to drag the menu by.
+    x.grip([inner_x, y, inner_w, GRIP_H * s]);
+    y += (GRIP_H + GAP) * s;
 
     // Top row: the three modes and the eye.
     let bw = (inner_w - 3.0 * GAP * s) / 4.0;
@@ -464,14 +580,39 @@ pub fn full(v: &View) -> Picture {
     // A thin line under the top row.
     x.c.draw_line((inner_x, y - GAP * s / 2.0), (inner_x + inner_w, y - GAP * s / 2.0), &stroke(BORDER, s));
 
-    // Model and effort.
+    // Model and effort: the writer's (tidydoo, markodoo); recodoo: the Dual Stage switch, then AI1's and AI2's in
+    // two framed sections, or AI1's alone (Dual Stage off: AI1 carries the task out itself).
     let row = |y: f32| [inner_x, y, inner_w, ROW_H * s];
-    let model = v.model.clone();
-    x.slider(Hit::ModelSlider, Hit::ModelReset, row(y), &model, tint);
-    y += (ROW_H + GAP) * s;
-    let effort = v.effort.clone();
-    x.slider(Hit::EffortSlider, Hit::EffortReset, row(y), &effort, tint);
-    y += (ROW_H + GAP) * s;
+    if reco {
+        x.switch_row(Hit::DualStage, row(y), "Dual Stage", v.dual, tint);
+        y += (ROW_H + GAP) * s;
+        let (a1m, a1e) = (v.ai1_model.clone(), v.ai1_effort.clone());
+        if v.dual {
+            let (m2, e2) = (v.model.clone(), v.effort.clone());
+            for (title, col, slot, md, ef) in [("AI1: Filter", AI1_COLOR, Slot::Ai1, &a1m, &a1e), ("AI2: Task", AI2_COLOR, Slot::Main, &m2, &e2)] {
+                let sr = [inner_x, y, inner_w, SEC_H * s];
+                x.section(sr, title, col);
+                let sx = sr[0] + (SEC_PAD + SEC_LABEL_W + GAP) * s;
+                let sw = sr[0] + sr[2] - SEC_PAD * s - sx;
+                let y0 = sr[1] + SEC_PAD * s;
+                x.slider(Hit::ModelSlider(slot), Hit::ModelReset(slot), [sx, y0, sw, ROW_H * s], md, col);
+                x.slider(Hit::EffortSlider(slot), Hit::EffortReset(slot), [sx, y0 + (ROW_H + GAP) * s, sw, ROW_H * s], ef, col);
+                y += (SEC_H + GAP) * s;
+            }
+        } else {
+            x.slider(Hit::ModelSlider(Slot::Ai1), Hit::ModelReset(Slot::Ai1), row(y), &a1m, tint);
+            y += (ROW_H + GAP) * s;
+            x.slider(Hit::EffortSlider(Slot::Ai1), Hit::EffortReset(Slot::Ai1), row(y), &a1e, tint);
+            y += (ROW_H + GAP) * s;
+        }
+    } else {
+        let model = v.model.clone();
+        x.slider(Hit::ModelSlider(Slot::Main), Hit::ModelReset(Slot::Main), row(y), &model, tint);
+        y += (ROW_H + GAP) * s;
+        let effort = v.effort.clone();
+        x.slider(Hit::EffortSlider(Slot::Main), Hit::EffortReset(Slot::Main), row(y), &effort, tint);
+        y += (ROW_H + GAP) * s;
+    }
 
     // recodoo: the project and the name.
     let mut project_box = None;
@@ -703,6 +844,9 @@ mod tests {
             mode: Some(Mode::Reco),
             model: Steps { labels: vec!["haiku".into(), "sonnet".into(), "opus".into(), "fable".into()], pos: 2, default: 2 },
             effort: Steps { labels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()], pos: 3, default: 3 },
+            ai1_model: Steps { labels: vec!["haiku".into(), "sonnet".into(), "opus".into(), "fable".into()], pos: 2, default: 2 },
+            ai1_effort: Steps { labels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()], pos: 3, default: 3 },
+            dual: true,
             projects: vec!["AUTO".into(), "UMOD".into()],
             timer: "0:00".into(),
             ..Default::default()
@@ -710,14 +854,35 @@ mod tests {
     }
 
     #[test]
-    fn the_full_menu_is_200_to_250_tall_and_its_controls_are_found() {
+    fn the_full_menu_has_its_controls_where_they_are_found() {
         let v = view();
         let p = full(&v);
-        assert!((200.0..=250.0).contains(&p.panel[3]), "{}", p.panel[3]);
-        for hit in [Hit::Mode(Mode::Tidy), Hit::Eye, Hit::ModelSlider, Hit::EffortReset, Hit::Project, Hit::Name, Hit::Cancel, Hit::Middle, Hit::Send] {
+        assert!((330.0..=350.0).contains(&p.panel[3]), "{}", p.panel[3]);
+        for hit in [
+            Hit::Grip,
+            Hit::Mode(Mode::Tidy),
+            Hit::Eye,
+            Hit::DualStage,
+            Hit::ModelSlider(Slot::Ai1),
+            Hit::EffortReset(Slot::Ai1),
+            Hit::ModelSlider(Slot::Main),
+            Hit::EffortReset(Slot::Main),
+            Hit::Project,
+            Hit::Name,
+            Hit::Cancel,
+            Hit::Middle,
+            Hit::Send,
+        ] {
             let r = p.region(hit).unwrap_or_else(|| panic!("{hit:?} has a place"));
             assert_eq!(p.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(hit));
         }
+        // The grip is a third of a row, on top.
+        let g = p.region(Hit::Grip).unwrap();
+        assert!((g[3] - ROW_H / 3.0).abs() < 0.01 && g[1] < p.region(Hit::Eye).unwrap()[1]);
+        // Dual Stage off: AI1's sliders only.
+        let single = full(&View { dual: false, ..v.clone() });
+        assert!(single.region(Hit::ModelSlider(Slot::Ai1)).is_some() && single.region(Hit::ModelSlider(Slot::Main)).is_none());
+        assert!(single.panel[3] < p.panel[3]);
         // The corner is see-through (the shadow's margin), the panel is not.
         assert_eq!(p.pixels[3], 0);
         let (cx, cy) = ((p.panel[0] + 30.0) as usize, (p.panel[1] + p.panel[3] - 3.0) as usize);

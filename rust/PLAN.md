@@ -114,6 +114,15 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   the 3 existing recodoo folders (`mindoo process --start-ai2 <folders>`); README rewritten for the Rust internals;
   config.ini / mod / AHK (Functions, comments only, backup in Other AHK\![Discard Line]) comments updated;
   `recodoo_test.py bin\mindoo.exe` PASS after the move. **The port is complete.**
+- 2026-12-02 ~10:00 (account b, user's request): the menu got a bevelled drag bar on top (a third of a row; move
+  cursor) and, for recodoo, a **Dual Stage** switch row: on = framed "AI1: Filter" (amber) and "AI2: Task" (mint)
+  sections with a model + effort each; off = AI1's sliders only, and AI1 runs as a visible chat (scripts/ai1.ps1 via
+  ai2::open_tab) that writes the recodoo, files it (`mindoo process --file <raw>`) and carries it out. Choices in
+  session.json (dual_stage, ai1_model, ai1_effort) and recodoo.json; the hidden AI1 now also uses the menu's AI1
+  model/effort. prompts/recodoo-ai1.md has {{ROLE}}/{{FINISH}} from prompts/recodoo-stages.md. Tests: cargo test 7/7
+  (layout, prompts for both stages, lenient recodoo.json), menu_test.py PASS (heights, switch kept in menu.json),
+  single stage end to end on a synthetic session (sonnet/low into a scratch out_dir: filed recodoo-00001, task done,
+  13 s). Installed live 09:56.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

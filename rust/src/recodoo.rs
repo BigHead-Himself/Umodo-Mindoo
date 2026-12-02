@@ -8,7 +8,7 @@
 //! goes. Pauses are listed in session.json.
 //! Off: the voice stops, then the capture; once the last chat has handed in its transcript the processing (Whisper,
 //! timeline, frames, the move to O:, AI1, the recodoo folder) runs as a process of its own.
-//! The menu's choices (project, name, AI2's model and effort) and the selection at the start go into session.json
+//! The menu's choices (project, name, Dual Stage, AI1's and AI2's models and efforts) and the selection at the start go into session.json
 //! and selection.*.
 
 use std::io::Write;
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::chats::{self, Pool};
 use crate::menu::Phase;
-use crate::modes::{Choice, Mode};
+use crate::modes::{self, Choice, Mode};
 use crate::selection::{self, Context};
 use crate::{config, util, win};
 
@@ -155,7 +155,7 @@ impl Recodoo {
         }
         self.processing.retain_mut(|p| p.try_wait().ok().flatten().is_none());
         if !self.processing.is_empty() {
-            return Some("🧠 recodoo: Whisper, then AI1, writing the recodoo…".into());
+            return Some("🧠 recodoo: Whisper, then AI1…".into());
         }
         match &self.note {
             Some((t, until)) if Instant::now() < *until => Some(t.clone()),
@@ -185,17 +185,24 @@ impl Recodoo {
         }
     }
 
-    /// The menu's choices: project (AUTO = AI1 chooses), name ("" = AI1 chooses), AI2's model and effort.
+    /// The menu's choices: project (AUTO = AI1 chooses), name ("" = AI1 chooses), Dual Stage (off: AI1 carries the
+    /// recodoo out itself, in a visible chat), AI1's and AI2's models and efforts.
     pub fn set_choice(&mut self, c: &Choice) {
         let Some(s) = &self.s else { return };
-        let model = if c.model.is_empty() { Mode::Reco.default_model() } else { c.model.clone() };
-        let effort = if c.effort.is_empty() { Mode::Reco.default_effort() } else { c.effort.clone() };
+        let or = |v: &str, d: String| if v.is_empty() { d } else { v.to_string() };
+        let model = or(&c.model, Mode::Reco.default_model());
+        let effort = or(&c.effort, Mode::Reco.default_effort());
+        let ai1_model = or(&c.ai1_model, modes::ai1_default_model());
+        let ai1_effort = or(&c.ai1_effort, modes::ai1_default_effort());
         let project = if c.project.eq_ignore_ascii_case("AUTO") { String::new() } else { c.project.clone() };
         update_json(s, |j| {
             j.insert("project".into(), project.into());
             j.insert("name".into(), c.name.trim().into());
             j.insert("ai2_model".into(), model.into());
             j.insert("ai2_effort".into(), effort.into());
+            j.insert("ai1_model".into(), ai1_model.into());
+            j.insert("ai1_effort".into(), ai1_effort.into());
+            j.insert("dual_stage".into(), c.dual.into());
         });
     }
 
@@ -254,8 +261,14 @@ impl Recodoo {
         self.voice_start(pool);
         Ok(format!(
             "{} recodoo on: voice, screen, input, windows…{}\nEsc+Space: stop · CapsLock+Delete: cancel",
-            if auto_ai2 { "🧠⚡" } else { "🧠" },
-            if auto_ai2 { " then AI2 by itself" } else { "" }
+            if auto_ai2 && choice.dual { "🧠⚡" } else { "🧠" },
+            if !choice.dual {
+                " (single stage: AI1 carries it out)"
+            } else if auto_ai2 {
+                " then AI2 by itself"
+            } else {
+                ""
+            }
         ))
     }
 

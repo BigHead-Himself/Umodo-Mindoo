@@ -51,7 +51,23 @@ impl Mode {
     }
 }
 
-/// What the menu set for a run; empty strings = the defaults.
+/// recodoo's AI1 (the filter; with Dual Stage off it also carries the task out): config.ini's model and effort.
+pub fn ai1_default_model() -> String {
+    config::setting("recodoo", "ai1_model")
+}
+
+pub fn ai1_default_effort() -> String {
+    config::setting("recodoo", "ai1_effort")
+}
+
+/// recodoo's Dual Stage switch at first (the menu keeps the user's last choice in state\menu.json).
+pub fn dual_default() -> bool {
+    let v = config::setting("recodoo", "dual_stage");
+    v.trim().is_empty() || config::setting_on("recodoo", "dual_stage")
+}
+
+/// What the menu set for a run; empty strings = the defaults. model / effort: the writer's (tidydoo, markodoo) or
+/// AI2's (recodoo); ai1_model / ai1_effort and dual: recodoo only.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
     pub model: String,
@@ -60,6 +76,11 @@ pub struct Choice {
     pub project: String,
     /// recodoo: "" = AI1 chooses.
     pub name: String,
+    /// recodoo: AI1's model and effort ("" = config.ini's).
+    pub ai1_model: String,
+    pub ai1_effort: String,
+    /// recodoo: Dual Stage (AI1 filters, AI2 carries out); false: AI1 does both, in a visible chat.
+    pub dual: bool,
 }
 
 /// The slider's steps: `[menu] models` (or efforts), with the default added when it isn't one of them.

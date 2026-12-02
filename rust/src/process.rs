@@ -2,6 +2,7 @@
 //! recodoo folder (the port of python\recodoo\process.py, 2026-12-02).
 //!
 //! mindoo process <session folder> [--no-ai1] [--again]   (--again: word times, timeline and frames anew)
+//! mindoo process --file <raw session folder>              (the single-stage AI1 files its recodoo: step 8)
 //! 1. words.jsonl/.md/.json: Whisper on voice.flac (python recodoo_words.pyw: Whisper stays Python) on the least
 //!    burdened GPU, for when each word was said
 //! 2. transcript.md/.json from voice\ (the chats' logs: interim text with times, then the final text per chunk);
@@ -23,6 +24,12 @@
 //!    says it's ready. The project and name chosen in Mindoo's menu (session.json) win over AI1's.
 //! 9. A session started with the menu's right-click on Send (session.json auto_ai2): AI2 starts on it by itself
 //!    (ai2.rs: a new tab in the Windows Terminal window with the most tabs, the focus left where it is)
+//!
+//! Dual Stage off in the menu (session.json dual_stage false, 2026-12-02): no hidden AI1 and no AI2. Steps 7-9 become
+//! one visible chat (scripts\ai1.ps1 in a new tab, as AI2's; the menu's AI1 model and effort): it writes recodoo.md
+//! and recodoo.json as AI1 does, files them with `mindoo process --file <raw>` (step 8; it prints the folder), then
+//! carries the task out itself. The AI1 model and effort chosen in the menu (session.json ai1_model / ai1_effort) are
+//! used in both cases.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -1313,21 +1320,136 @@ fn move_to_raw(src: &Path) -> PathBuf {
     }
 }
 
+/// session.json's choice (the menu's) for a [recodoo] setting (ai1_model, ai1_effort, ai2_model, ai2_effort), else
+/// config.ini's.
+fn ai1_choice(info: &Value, key: &str) -> String {
+    info[key].as_str().filter(|x| !x.trim().is_empty()).map(String::from).unwrap_or_else(|| config::setting("recodoo", key))
+}
+
+/// Dual Stage (session.json dual_stage; a session from before the switch: on).
+fn dual_stage(info: &Value) -> bool {
+    info["dual_stage"].as_bool().unwrap_or(true)
+}
+
+/// One "=== <key>" section of prompts\recodoo-stages.md (the parts of AI1's prompt that differ between Dual Stage on
+/// and off).
+fn stage_text(all: &str, key: &str) -> Option<String> {
+    let mut it = all.split("\n=== ").skip(1);
+    it.find_map(|sec| {
+        let (head, body) = sec.split_once('\n')?;
+        (head.trim() == key).then(|| body.trim().to_string())
+    })
+}
+
+/// AI1's prompt: prompts\recodoo-ai1.md with the session's values, and its role and ending for one stage or two.
+fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
+    let tpl = std::fs::read_to_string(config::prompts().join("recodoo-ai1.md")).map_err(|e| format!("no prompt: {e}"))?;
+    let stages = std::fs::read_to_string(config::prompts().join("recodoo-stages.md")).map_err(|e| format!("no prompt: {e}"))?;
+    let stages = format!("\n{}", stages.replace("\r\n", "\n"));
+    let which = if single { "single" } else { "dual" };
+    let part = |k: &str| stage_text(&stages, &format!("{which}-{k}")).ok_or_else(|| format!("recodoo-stages.md has no {which}-{k}"));
+    let exe = std::env::current_exe().ok().filter(|p| p.exists()).unwrap_or_else(|| config::root().join(r"bin\mindoo.exe"));
+    Ok(tpl
+        .replace("{{ROLE}}", &part("role")?)
+        .replace("{{FINISH}}", &part("finish")?)
+        .replace("{{MINDOO}}", &exe.display().to_string())
+        .replace("{{RAW}}", &s.dir.display().to_string())
+        .replace("{{OUT}}", &out.display().to_string())
+        .replace("{{SESSION}}", &s.id())
+        .replace("{{START}}", s.info["start_local"].as_str().unwrap_or(""))
+        .replace("{{DURATION}}", &s.info["duration_s"].as_f64().map(|d| d.to_string()).unwrap_or_default())
+        .replace("{{PROJECTS}}", &projects().join(", ")))
+}
+
+/// Dual Stage off: AI1 as a visible chat (scripts\ai1.ps1 in a new Terminal tab, as AI2's) that writes the recodoo,
+/// files it (`mindoo process --file`) and carries it out. Ok(where it runs).
+fn start_single(s: &Session) -> Result<String, String> {
+    let out = s.dir.join("recodoo");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let prompt = ai1_prompt(s, &out, true)?;
+    let prompt_file = s.dir.join("ai1-prompt.md");
+    std::fs::write(&prompt_file, &prompt).map_err(|e| e.to_string())?;
+    let acct = accounts::best_account();
+    let (model, effort) = (ai1_choice(&s.info, "ai1_model"), ai1_choice(&s.info, "ai1_effort"));
+    let chosen = s.info["name"].as_str().unwrap_or("").trim().to_string();
+    let t = util::local();
+    let name = if chosen.is_empty() { format!("recodoo {:04}-{:02}-{:02} {:02}-{:02}", t.y, t.mo, t.d, t.h, t.mi) } else { slug(&chosen) };
+    let cwd = config::setting("recodoo", "ai2_default_cwd");
+    let chat = json!({
+        "account": acct, "model": model, "effort": effort, "name": name, "prompt_file": prompt_file.display().to_string(),
+        "cwd": cwd, "out_dir": config::setting("recodoo", "out_dir"), "raw": s.dir.display().to_string(), "started": util::now_s(),
+    });
+    util::write_json(&s.dir.join("ai1-chat.json"), &chat).map_err(|e| e.to_string())?;
+    s.log(&format!("AI1 (single stage): {model} {effort} on account {acct} ({:.0} % left), a visible chat \"{name}\"", accounts::usage_left(&acct)));
+    let log = |w: &str| s.log(w);
+    let where_ = ai2::open_tab("AI1 (single stage)", &config::ai1_ps1(), &s.dir, &cwd, &log, true, false);
+    if where_.is_empty() { Err("its Windows Terminal tab did not open".into()) } else { Ok(where_) }
+}
+
+/// mindoo process --file <raw session folder>: the single-stage AI1 has written raw\<id>\recodoo\recodoo.md and
+/// .json; the recodoo folder is made as after a hidden AI1 (step 8). Prints the folder, the recodoo file and the
+/// folder to work in, and writes the same into raw\<id>\recodoo\filed.json.
+fn file_single(raw: &Path) -> i32 {
+    use std::io::Write;
+    let s = Session::new(raw);
+    let say = |t: &str| {
+        let _ = writeln!(std::io::stdout(), "{t}");
+        let _ = std::io::stdout().flush();
+    };
+    if !raw.join(r"recodoo\recodoo.md").exists() {
+        say(&format!("error: no recodoo.md in {}", raw.join("recodoo").display()));
+        return 1;
+    }
+    let chat = util::read_json(&raw.join("ai1-chat.json")).unwrap_or_else(|| json!({}));
+    let acct = chat["account"].as_str().unwrap_or("").to_string();
+    // The recodoo goes where the processing meant it to (its out_dir, a test's too: this runs from the chat's shell,
+    // without the processing's environment).
+    if let Some(out) = chat["out_dir"].as_str().filter(|o| !o.is_empty()) {
+        // SAFETY: one thread so far (nothing else reads the environment meanwhile).
+        unsafe { std::env::set_var("MINDOO_SET_RECODOO_OUT_DIR", out) };
+    }
+    match build_folder(&s, &acct) {
+        Ok(folder) => {
+            let meta = util::read_json(&folder.join("recodoo.json")).unwrap_or_else(|| json!({}));
+            let md = folder.join(meta["file"].as_str().unwrap_or(""));
+            let cwd = meta["cwd"].as_str().unwrap_or("").to_string();
+            let mut info = s.info.clone();
+            info["status"] = "processed".into();
+            info["recodoo"] = folder.display().to_string().into();
+            let _ = util::write_json(&raw.join("session.json"), &info);
+            let _ = util::write_json(
+                &raw.join(r"recodoo\filed.json"),
+                &json!({"folder": folder.display().to_string(), "recodoo": md.display().to_string(), "cwd": cwd}),
+            );
+            s.log(&format!("recodoo (single stage, filed by AI1): {}", folder.display()));
+            let num = meta["recodoo"].as_u64().unwrap_or(0);
+            notify(
+                &format!("Recodoo filed: {}", win::file_name(&folder)),
+                &format!("recodoo-{num:05}: {} — AI1 carries it out now", cut(meta["title"].as_str().unwrap_or(""), 120)),
+                Some(&folder),
+            );
+            say(&format!("folder: {}", folder.display()));
+            say(&format!("recodoo: {}", md.display()));
+            say(&format!("cwd: {cwd}"));
+            0
+        }
+        Err(why) => {
+            s.log(&format!("the recodoo folder failed: {why}"));
+            say(&format!("error: {why}"));
+            1
+        }
+    }
+}
+
 /// AI1: Ok(account) once it wrote recodoo.md, else Err(why).
 fn run_ai1(s: &Session) -> Result<String, String> {
     let out = s.dir.join("recodoo");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let acct = accounts::best_account();
-    let tpl = std::fs::read_to_string(config::prompts().join("recodoo-ai1.md")).map_err(|e| format!("no prompt: {e}"))?;
-    let prompt = tpl
-        .replace("{{RAW}}", &s.dir.display().to_string())
-        .replace("{{OUT}}", &out.display().to_string())
-        .replace("{{SESSION}}", &s.id())
-        .replace("{{START}}", s.info["start_local"].as_str().unwrap_or(""))
-        .replace("{{DURATION}}", &s.info["duration_s"].as_f64().map(|d| d.to_string()).unwrap_or_default())
-        .replace("{{PROJECTS}}", &projects().join(", "));
-    let (model, effort) = (config::setting("recodoo", "ai1_model"), config::setting("recodoo", "ai1_effort"));
+    let prompt = ai1_prompt(s, &out, false)?;
+    let (model, effort) = (ai1_choice(&s.info, "ai1_model"), ai1_choice(&s.info, "ai1_effort"));
     let mut c = Command::new(config::claude_exe());
     c.args(["-p", "--model", &model, "--effort", &effort, "--settings"])
         .arg(config::root().join("ai1-settings.json"))
@@ -1460,9 +1582,34 @@ pub fn start_ai2_cmd(n: u32, project: &str, name: &str, cwd: &str) -> String {
     )
 }
 
+/// AI1's recodoo.json; one with bare Windows paths (`"cwd": "C:\Users\Anon"`, seen 2026-12-02) is read with its
+/// backslashes doubled.
+fn read_meta(p: &Path) -> Value {
+    if let Some(v) = util::read_json(p) {
+        return v;
+    }
+    let text = std::fs::read_to_string(p).unwrap_or_default();
+    let mut fixed = String::new();
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.peek() {
+                Some('"') | Some('\\') => {
+                    fixed.push(c);
+                    fixed.push(it.next().unwrap());
+                }
+                _ => fixed.push_str("\\\\"),
+            }
+        } else {
+            fixed.push(c);
+        }
+    }
+    serde_json::from_str(&fixed).unwrap_or_else(|_| json!({}))
+}
+
 fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     let src = s.dir.join("recodoo");
-    let meta = util::read_json(&src.join("recodoo.json")).unwrap_or_else(|| json!({}));
+    let meta = read_meta(&src.join("recodoo.json"));
     let ps = projects();
     // The project and name chosen in Mindoo's menu win over AI1's.
     let chosen_p = s.info["project"].as_str().unwrap_or("").trim().to_uppercase();
@@ -1544,12 +1691,14 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     if !Path::new(&cwd).is_dir() {
         cwd = default_cwd;
     }
-    let pick = |k: &str| s.info[k].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| config::setting("recodoo", k));
+    let pick = |k: &str| ai1_choice(&s.info, k);
     let info = json!({
         "recodoo": n, "file": md_name, "project": project, "name": name, "title": meta["title"].as_str().unwrap_or(""),
         "summary": meta["summary"].as_str().unwrap_or(""), "cwd": cwd, "created": util::now_s(), "session": s.id(),
         "raw": s.dir.display().to_string(), "screenshots": used, "files": extra,
-        "ai1": {"account": acct, "model": config::setting("recodoo", "ai1_model"), "effort": config::setting("recodoo", "ai1_effort")},
+        "ai1": {"account": acct, "model": pick("ai1_model"), "effort": pick("ai1_effort")},
+        // Dual Stage off: AI1 carried the recodoo out itself (in a visible chat)
+        "dual_stage": dual_stage(&s.info),
         // AI2's model and effort chosen in the menu (session.json), else config.ini's
         "ai2_model": pick("ai2_model"), "ai2_effort": pick("ai2_effort"),
         "chosen": {"project": s.info["project"], "name": s.info["name"]},
@@ -1634,6 +1783,11 @@ pub fn main(args: &[String]) -> i32 {
     if args.first().is_some_and(|a| a == "--start-ai2") {
         return write_start_ai2(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "--file") {
+        let Some(raw) = args.get(1) else { return 2 };
+        win::dpi_aware();
+        return file_single(&std::path::absolute(raw).unwrap_or_else(|_| PathBuf::from(raw)));
+    }
     let Some(src) = args.first().map(PathBuf::from) else { return 2 };
     let no_ai1 = args.iter().any(|a| a == "--no-ai1");
     let again = args.iter().any(|a| a == "--again");
@@ -1656,6 +1810,29 @@ pub fn main(args: &[String]) -> i32 {
         if no_ai1 {
             notify("recodoo: session captured", &format!("{} (no AI1)", win::file_name(&dst)), Some(&dst));
             return 0;
+        }
+        if !dual_stage(&info) {
+            // Single stage: AI1 in a visible chat files the recodoo and carries it out (no AI2).
+            match start_single(&s) {
+                Ok(where_) => {
+                    info["status"] = "ai1-single".into();
+                    let _ = util::write_json(&dst.join("session.json"), &info);
+                    notify(
+                        "recodoo: AI1 is on it (single stage)",
+                        &format!("{} — AI1 writes and files the recodoo, then carries it out, in {where_}", win::file_name(&dst)),
+                        Some(&dst),
+                    );
+                    return 0;
+                }
+                Err(why) => {
+                    info["status"] = "ai1-failed".into();
+                    info["error"] = why.clone().into();
+                    let _ = util::write_json(&dst.join("session.json"), &info);
+                    s.log(&format!("AI1 (single stage) failed: {why}"));
+                    notify("recodoo: AI1 failed", &format!("{} — the raw session is kept", cut(&why, 200)), Some(&dst));
+                    return 1;
+                }
+            }
         }
         let acct = match run_ai1(&s) {
             Ok(a) => a,
@@ -1721,6 +1898,32 @@ pub fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai1_prompts_for_one_and_two_stages() {
+        let s = Session { dir: PathBuf::from(r"O:\raw\x"), info: json!({"id": "x", "start_local": "now", "duration_s": 9.5}), cap: json!({}), epoch0: 0.0, words: None, mouse: None };
+        let out = PathBuf::from(r"O:\raw\x\recodoo");
+        let dual = ai1_prompt(&s, &out, false).unwrap();
+        let single = ai1_prompt(&s, &out, true).unwrap();
+        for p in [&dual, &single] {
+            assert!(!p.contains("{{"), "a placeholder is left: {}", &p[p.find("{{").unwrap()..][..40]);
+            assert!(p.contains(r"in the folder O:\raw\x\recodoo (and nowhere else)"));
+        }
+        assert!(dual.contains("Do not carry out the task yourself") && dual.trim_end().ends_with("the title, and the project."));
+        assert!(single.contains("there is no AI2") && single.contains(r#"process --file "O:\raw\x""#) && !single.contains("Do not carry out"));
+        assert!(!single.contains("=== "));
+    }
+
+    #[test]
+    fn recodoo_json_with_bare_backslashes() {
+        let p = std::env::temp_dir().join("mindoo-read-meta-test.json");
+        std::fs::write(&p, r#"{"title":"T","cwd":"C:\Users\Anon","q":"a \"b\""}"#).unwrap();
+        let v = read_meta(&p);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(v["cwd"], r"C:\Users\Anon");
+        assert_eq!(v["title"], "T");
+        assert_eq!(v["q"], "a \"b\"");
+    }
 
     #[test]
     fn text_helpers() {

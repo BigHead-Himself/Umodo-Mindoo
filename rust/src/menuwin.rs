@@ -13,7 +13,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::menu::{self, Hit, Phase, Picture, Steps, View};
+use crate::menu::{self, Hit, Phase, Picture, Slot, Steps, View};
 use crate::meter::Meter;
 use crate::modes::{self, Choice, Mode};
 use crate::shared::{Action, MenuCmd, SharedRef};
@@ -45,6 +45,11 @@ pub enum Mouse {
 pub unsafe extern "system" fn menu_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
     let pt = || ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
     match msg {
+        W::WM_SETCURSOR if (lparam & 0xFFFF) as u32 == W::HTCLIENT && GRIP_HOVER.with(|g| g.get()) => {
+            // Over the bar on top: the four-way arrow (it moves the menu).
+            unsafe { W::SetCursor(W::LoadCursorW(null_mut(), W::IDC_SIZEALL)) };
+            return 1;
+        }
         W::WM_MOUSEACTIVATE => {
             let editing = EDITING.with(|e| e.get());
             return if editing { W::MA_ACTIVATE as F::LRESULT } else { W::MA_NOACTIVATE as F::LRESULT };
@@ -80,6 +85,8 @@ pub unsafe extern "system" fn tip_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARA
 
 thread_local! {
     static EDITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The pointer is over the bar on top (WM_SETCURSOR shows the move cursor).
+    static GRIP_HOVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn register(class: &str, proc_: W::WNDPROC) {
@@ -172,8 +179,13 @@ pub struct MenuWin {
     widget_pos: Option<(i32, i32)>,
     /// The mode chosen in the top row.
     mode: Mode,
+    /// The writer's (tidydoo, markodoo) or AI2's (recodoo) model and effort, per mode.
     model: [usize; 3],
     effort: [usize; 3],
+    /// recodoo's AI1, and the Dual Stage switch (kept in state\menu.json).
+    ai1_model: usize,
+    ai1_effort: usize,
+    dual: bool,
     project: usize,
     name: String,
     name_before: String,
@@ -215,6 +227,7 @@ impl MenuWin {
             Some("recodoo") => Mode::Reco,
             _ => Mode::Tidy,
         };
+        let dual = saved["dual"].as_bool().unwrap_or_else(modes::dual_default);
         let mut m = MenuWin {
             hwnd,
             tip_hwnd,
@@ -227,6 +240,9 @@ impl MenuWin {
             mode,
             model: [0; 3],
             effort: [0; 3],
+            ai1_model: 0,
+            ai1_effort: 0,
+            dual,
             project: 0,
             name: String::new(),
             name_before: String::new(),
@@ -254,6 +270,8 @@ impl MenuWin {
             m.model[md.index()] = m.steps_model(md).default;
             m.effort[md.index()] = m.steps_effort(md).default;
         }
+        m.ai1_model = m.steps(Slot::Ai1, true).default;
+        m.ai1_effort = m.steps(Slot::Ai1, false).default;
         m.publish();
         m
     }
@@ -274,18 +292,64 @@ impl MenuWin {
         Steps { labels, pos, default }
     }
 
+    /// A slider's steps: `slot` Main = the mode's own (the writer's, or recodoo's AI2), Ai1 = recodoo's AI1;
+    /// `model`: the model slider, else the effort one.
+    fn steps(&self, slot: Slot, model: bool) -> Steps {
+        match slot {
+            Slot::Main => self.steps_for(self.current_mode(), slot, model),
+            Slot::Ai1 => self.steps_for(Mode::Reco, slot, model),
+        }
+    }
+
+    /// The same for a given mode (no lock taken: for code that holds the shared state).
+    fn steps_for(&self, md: Mode, slot: Slot, model: bool) -> Steps {
+        match (slot, model) {
+            (Slot::Main, true) => self.steps_model(md),
+            (Slot::Main, false) => self.steps_effort(md),
+            (Slot::Ai1, true) => {
+                let (labels, default) = modes::steps("models", &modes::ai1_default_model());
+                Steps { pos: self.ai1_model.min(labels.len() - 1), labels, default }
+            }
+            (Slot::Ai1, false) => {
+                let (labels, default) = modes::steps("efforts", &modes::ai1_default_effort());
+                Steps { pos: self.ai1_effort.min(labels.len() - 1), labels, default }
+            }
+        }
+    }
+
+    /// Sets a slider's position (kept within its steps).
+    fn set_pos(&mut self, slot: Slot, model: bool, pos: usize) {
+        let n = self.steps(slot, model).labels.len();
+        let pos = pos.min(n.saturating_sub(1));
+        let i = self.current_mode().index();
+        let target = match (slot, model) {
+            (Slot::Main, true) => &mut self.model[i],
+            (Slot::Main, false) => &mut self.effort[i],
+            (Slot::Ai1, true) => &mut self.ai1_model,
+            (Slot::Ai1, false) => &mut self.ai1_effort,
+        };
+        if *target != pos {
+            *target = pos;
+            self.publish();
+        }
+    }
+
     /// The choices into the shared state (the controller reads them at Start and Send).
     fn publish(&mut self) {
         let projects = modes::projects();
         let mut ch: [Choice; 3] = Default::default();
+        let chosen = |st: &Steps| if st.pos == st.default { String::new() } else { st.label().to_string() };
+        let (a1m, a1e) = (chosen(&self.steps(Slot::Ai1, true)), chosen(&self.steps(Slot::Ai1, false)));
         for md in [Mode::Tidy, Mode::Marko, Mode::Reco] {
-            let m = self.steps_model(md);
-            let e = self.steps_effort(md);
+            let reco = md == Mode::Reco;
             ch[md.index()] = Choice {
-                model: if m.pos == m.default { String::new() } else { m.label().to_string() },
-                effort: if e.pos == e.default { String::new() } else { e.label().to_string() },
-                project: if md == Mode::Reco && self.project > 0 { projects.get(self.project).cloned().unwrap_or_default() } else { String::new() },
-                name: if md == Mode::Reco { self.name.trim().to_string() } else { String::new() },
+                model: chosen(&self.steps_model(md)),
+                effort: chosen(&self.steps_effort(md)),
+                project: if reco && self.project > 0 { projects.get(self.project).cloned().unwrap_or_default() } else { String::new() },
+                name: if reco { self.name.trim().to_string() } else { String::new() },
+                ai1_model: if reco { a1m.clone() } else { String::new() },
+                ai1_effort: if reco { a1e.clone() } else { String::new() },
+                dual: reco && self.dual,
             };
         }
         self.shared.lock().unwrap().choices = ch;
@@ -294,7 +358,7 @@ impl MenuWin {
     }
 
     fn save(&self) {
-        let mut j = serde_json::json!({"mode": self.mode.name()});
+        let mut j = serde_json::json!({"mode": self.mode.name(), "dual": self.dual});
         if let Some((x, y)) = self.widget_pos {
             j["widget"] = serde_json::json!([x, y]);
         }
@@ -425,6 +489,9 @@ impl MenuWin {
             phase: if running { run.phase } else { Phase::Idle },
             model: self.steps_model(mode),
             effort: self.steps_effort(mode),
+            ai1_model: self.steps(Slot::Ai1, true),
+            ai1_effort: self.steps(Slot::Ai1, false),
+            dual: self.dual,
             project: if self.project == 0 { String::new() } else { projects.get(self.project).cloned().unwrap_or_default() },
             projects,
             project_open: self.project_open,
@@ -460,7 +527,7 @@ impl MenuWin {
                 let sig = format!(
                     "{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}|{}|{}",
                     v.mode, v.phase, v.model.pos, v.effort.pos, v.project, v.hover, v.pressed, v.name, v.caret, v.project_hover, v.cancel_armed, v.timer, v.project_open, v.dot_on
-                ) + &format!("{}{}", v.caret_on && v.name_editing, v.auto_ai2);
+                ) + &format!("{}{}|{}|{}|{}", v.caret_on && v.name_editing, v.auto_ai2, v.dual, v.ai1_model.pos, v.ai1_effort.pos);
                 let live = matches!(v.phase, Phase::Recording | Phase::Starting);
                 if !force && !live && sig == self.last_sig && !self.dirty {
                     return;
@@ -539,21 +606,33 @@ impl MenuWin {
         let running = run.mode.is_some();
         let mode = run.mode.unwrap_or(self.mode);
         let phase = if running { run.phase } else { Phase::Idle };
-        let model = self.steps_model(mode);
-        let effort = self.steps_effort(mode);
-        let whose = match mode {
-            Mode::Reco => "AI2's",
+        let reco = mode == Mode::Reco;
+        let slot = match hit {
+            Hit::ModelSlider(s) | Hit::ModelReset(s) | Hit::EffortSlider(s) | Hit::EffortReset(s) => s,
+            _ => Slot::Main,
+        };
+        let model = self.steps_for(mode, slot, true);
+        let effort = self.steps_for(mode, slot, false);
+        let whose = match (mode, slot) {
+            (Mode::Reco, Slot::Ai1) if self.dual => "AI1's (it filters the session into the recodoo)",
+            (Mode::Reco, Slot::Ai1) => "AI1's (it files the recodoo, then carries it out)",
+            (Mode::Reco, Slot::Main) => "AI2's (it carries the recodoo out)",
             _ => "The writer's",
         };
         match hit {
             Hit::Mode(Mode::Tidy) => "tidydoo: a dictation, tidied up\n(CapsLock+LCtrl starts one at once)".into(),
             Hit::Mode(Mode::Marko) => "markodoo: a dictation, its main ideas in Markdown\n(CapsLock+LWin starts one at once)".into(),
             Hit::Mode(Mode::Reco) => "recodoo: voice, screen and actions, written up as a task for AI2\n(CapsLock+LAlt starts one at once)".into(),
+            Hit::Grip => "Drag to move the menu".into(),
             Hit::Eye => "Reduce to the widget\n(right-click it to come back; drag it to move it)".into(),
-            Hit::ModelSlider => format!("{whose} model: {}\n(drag, click or scroll)", model.label()),
-            Hit::ModelReset => format!("Back to the default model ({})", model.labels.get(model.default).cloned().unwrap_or_default()),
-            Hit::EffortSlider => format!("{whose} effort: {}\n(drag, click or scroll)", effort.label()),
-            Hit::EffortReset => format!("Back to the default effort ({})", effort.labels.get(effort.default).cloned().unwrap_or_default()),
+            Hit::DualStage if self.dual => {
+                "Dual Stage: on\nAI1 filters the session into a recodoo, AI2 (another chat) carries it out\nclick: off (AI1 does both, in a visible chat)".into()
+            }
+            Hit::DualStage => "Dual Stage: off\nAI1 files the recodoo, then carries it out itself in a visible chat\nclick: on (AI1 filters, AI2 carries out)".into(),
+            Hit::ModelSlider(_) => format!("{whose} model: {}\n(drag, click or scroll)", model.label()),
+            Hit::ModelReset(_) => format!("Back to the default model ({})", model.labels.get(model.default).cloned().unwrap_or_default()),
+            Hit::EffortSlider(_) => format!("{whose} effort: {}\n(drag, click or scroll)", effort.label()),
+            Hit::EffortReset(_) => format!("Back to the default effort ({})", effort.labels.get(effort.default).cloned().unwrap_or_default()),
             Hit::Project | Hit::ProjectItem(_) => "Project: AUTO = AI1 chooses\n(click or scroll)".into(),
             Hit::Name => "The recodoo's name (its folder, AI2's chat)\nempty: AI1 chooses · click to type, Enter to keep".into(),
             Hit::Timer => "Recording time".into(),
@@ -566,7 +645,8 @@ impl MenuWin {
                 Phase::Paused => "Continue".into(),
                 _ => "Pause: no voice or capture until Continue".into(),
             },
-            Hit::Send if mode == Mode::Reco => "Send to AI1 (Esc+Space)\nright-click: send, then AI2 starts by itself".into(),
+            Hit::Send if reco && self.dual => "Send to AI1 (Esc+Space)\nright-click: send, then AI2 starts by itself".into(),
+            Hit::Send if reco => "Send to AI1 (Esc+Space): it files the recodoo,\nthen carries it out in a visible chat (Dual Stage off)".into(),
             Hit::Send => "Send (Esc+Space)".into(),
             Hit::Widget => {
                 let what = if running { format!("{} {} · {}", mode.emoji(), mode.name(), util::mmss(run.elapsed().as_secs())) } else { "Mindoo".into() };
@@ -648,6 +728,7 @@ impl MenuWin {
                 }
                 if hit != self.hover {
                     self.hover = hit;
+                    GRIP_HOVER.with(|g| g.set(hit == Some(Hit::Grip)));
                     self.hide_tip();
                     self.tip_for = hit.filter(|h| *h != Hit::Panel).map(|h| (h, Instant::now()));
                     self.dirty = true;
@@ -657,6 +738,7 @@ impl MenuWin {
                 self.tracking = false;
                 if self.drag.is_none() && self.slider.is_none() {
                     self.hover = None;
+                    GRIP_HOVER.with(|g| g.set(false));
                     self.tip_for = None;
                     self.project_hover = None;
                     self.hide_tip();
@@ -679,11 +761,11 @@ impl MenuWin {
                 }
                 unsafe { K::SetCapture(self.hwnd) };
                 match hit {
-                    Some(h @ (Hit::Panel | Hit::Widget)) => {
+                    Some(h @ (Hit::Panel | Hit::Widget | Hit::Grip)) => {
                         self.drag = Some(Drag { hit: h, start: win::cursor(), win: self.pos, moved: false, right });
                         self.pressed = Some(h);
                     }
-                    Some(h @ (Hit::ModelSlider | Hit::EffortSlider)) if !right => {
+                    Some(h @ (Hit::ModelSlider(_) | Hit::EffortSlider(_))) if !right => {
                         self.slider = Some(h);
                         self.pressed = Some(h);
                         self.slide(h, x);
@@ -724,8 +806,8 @@ impl MenuWin {
             Mouse::Wheel(x, y, delta) => {
                 let step = if delta > 0 { -1 } else { 1 };
                 match self.pic.hit(x as f32, y as f32) {
-                    Some(Hit::ModelSlider | Hit::ModelReset) => self.step_model(-step),
-                    Some(Hit::EffortSlider | Hit::EffortReset) => self.step_effort(-step),
+                    Some(Hit::ModelSlider(sl) | Hit::ModelReset(sl)) => self.step(sl, true, -step),
+                    Some(Hit::EffortSlider(sl) | Hit::EffortReset(sl)) => self.step(sl, false, -step),
                     Some(Hit::Project | Hit::ProjectItem(_)) => {
                         let n = modes::projects().len() as i32;
                         self.project = (self.project as i32 + step).clamp(0, n - 1) as usize;
@@ -745,36 +827,26 @@ impl MenuWin {
         self.shared.lock().unwrap().run.mode.unwrap_or(self.mode)
     }
 
-    fn step_model(&mut self, d: i32) {
-        let md = self.current_mode();
-        let n = self.steps_model(md).labels.len() as i32;
-        let i = md.index();
-        self.model[i] = (self.model[i] as i32 + d).clamp(0, n - 1) as usize;
-        self.publish();
-    }
-
-    fn step_effort(&mut self, d: i32) {
-        let md = self.current_mode();
-        let n = self.steps_effort(md).labels.len() as i32;
-        let i = md.index();
-        self.effort[i] = (self.effort[i] as i32 + d).clamp(0, n - 1) as usize;
-        self.publish();
+    /// The wheel: one step up or down.
+    fn step(&mut self, slot: Slot, model: bool, d: i32) {
+        let st = self.steps(slot, model);
+        let pos = (st.pos as i32 + d).clamp(0, st.labels.len() as i32 - 1) as usize;
+        self.set_pos(slot, model, pos);
     }
 
     /// A slider follows the pointer: the nearest step.
     fn slide(&mut self, h: Hit, x: i32) {
         let Some(r) = self.pic.region(h) else { return };
+        let (slot, model) = match h {
+            Hit::ModelSlider(sl) => (sl, true),
+            Hit::EffortSlider(sl) => (sl, false),
+            _ => return,
+        };
         let s = win::scale_at(self.pos.0, self.pos.1);
         let (x0, x1) = (r[0] + 8.0 * s, r[0] + r[2] - 8.0 * s);
-        let md = self.current_mode();
-        let n = if h == Hit::ModelSlider { self.steps_model(md).labels.len() } else { self.steps_effort(md).labels.len() };
+        let n = self.steps(slot, model).labels.len();
         let f = ((x as f32 - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
-        let pos = (f * (n - 1) as f32).round() as usize;
-        let slot = if h == Hit::ModelSlider { &mut self.model[md.index()] } else { &mut self.effort[md.index()] };
-        if *slot != pos {
-            *slot = pos;
-            self.publish();
-        }
+        self.set_pos(slot, model, (f * (n - 1) as f32).round() as usize);
     }
 
     fn click(&mut self, hit: Hit, right: bool) {
@@ -792,15 +864,19 @@ impl MenuWin {
                 }
             }
             Hit::Eye => self.reduce(),
-            Hit::ModelReset => {
-                let md = self.current_mode();
-                self.model[md.index()] = self.steps_model(md).default;
-                self.publish();
+            Hit::ModelReset(sl) => {
+                let d = self.steps(sl, true).default;
+                self.set_pos(sl, true, d);
             }
-            Hit::EffortReset => {
-                let md = self.current_mode();
-                self.effort[md.index()] = self.steps_effort(md).default;
+            Hit::EffortReset(sl) => {
+                let d = self.steps(sl, false).default;
+                self.set_pos(sl, false, d);
+            }
+            Hit::DualStage => {
+                self.dual = !self.dual;
+                self.save();
                 self.publish();
+                self.tip_for = Some((Hit::DualStage, Instant::now()));
             }
             Hit::Project => self.project_open = !self.project_open,
             Hit::ProjectItem(i) => {
@@ -834,7 +910,7 @@ impl MenuWin {
                     let _ = self.tx.send(Action::Send { ai2: right && run_mode == Some(Mode::Reco) });
                 }
             }
-            Hit::Timer | Hit::Meter | Hit::Panel | Hit::Widget | Hit::ModelSlider | Hit::EffortSlider => {}
+            Hit::Timer | Hit::Meter | Hit::Panel | Hit::Grip | Hit::Widget | Hit::ModelSlider(_) | Hit::EffortSlider(_) => {}
         }
         self.dirty = true;
     }

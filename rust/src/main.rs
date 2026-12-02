@@ -117,7 +117,7 @@ fn daemon(args: &[String]) -> i32 {
 /// The menu's pictures for a look without a window: full (tidydoo idle, recodoo recording with the list open,
 /// paused, cancel armed) and the widget's states.
 fn shot(args: &[String]) -> i32 {
-    use menu::{Hit, Phase, Steps, View};
+    use menu::{Hit, Phase, Slot, Steps, View};
     use modes::Mode;
     let dir = std::path::PathBuf::from(args.first().cloned().unwrap_or_else(|| ".".into()));
     let _ = std::fs::create_dir_all(&dir);
@@ -145,7 +145,7 @@ fn shot(args: &[String]) -> i32 {
             timer: "1:07".into(),
             dot_on: true,
             model: Steps { pos: 2, ..models.clone() },
-            hover: Some(Hit::ModelSlider),
+            hover: Some(Hit::ModelSlider(Slot::Main)),
             ..base.clone()
         }),
     ));
@@ -157,10 +157,18 @@ fn shot(args: &[String]) -> i32 {
         dot_on: true,
         model: Steps { pos: 2, default: 2, ..models.clone() },
         effort: Steps { pos: 3, default: 3, ..efforts.clone() },
+        ai1_model: Steps { pos: 2, default: 2, ..models.clone() },
+        ai1_effort: Steps { pos: 4, default: 3, ..efforts.clone() },
+        dual: true,
         auto_ai2: true,
         ..base.clone()
     };
     shots.push(("full-recodoo-recording", menu::full(&reco)));
+    shots.push(("full-recodoo-grip-hover", menu::full(&View { hover: Some(Hit::Grip), ..reco.clone() })));
+    shots.push((
+        "full-recodoo-single-stage",
+        menu::full(&View { dual: false, auto_ai2: false, phase: Phase::Idle, running: false, hover: Some(Hit::DualStage), timer: "0:00".into(), ..reco.clone() }),
+    ));
     shots.push(("full-recodoo-project-list", menu::full(&View { project_open: true, project_hover: Some(2), project: "HPPY".into(), ..reco.clone() })));
     shots.push((
         "full-recodoo-paused-name",
