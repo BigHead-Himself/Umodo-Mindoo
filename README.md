@@ -17,15 +17,38 @@ folder keeps its first name, speech2text-claude, as do the skill and the `S2T_*`
 
 ## Keys
 
+**Since 2026-12-01 the daemon is Rust** (`bin\mindoo.exe`, code and plan in `rust\`, `rust\PLAN.md` = status; the
+recodoo capture and processing are still the Python scripts until their ports are done, `[recodoo] capture/process`).
+
 | Key | Does |
 | --- | --- |
-| **CapsLock & LCtrl** | Starts **tidydoo** (🎙) |
-| **CapsLock & LWin** | Starts **markodoo** (📝) |
-| **CapsLock & LAlt** | Starts **recodoo** (🧠) |
-| **CapsLock & RAlt** | Starts **recodoo**, auto-execute: once AI1 has written the recodoo, AI2 starts on it by itself, as a double-click on `start-ai2.cmd` would (🧠⚡) |
-| **CapsLock & vkC0** | While one runs: stop it and send it. A recodoo session goes on to AI1. |
+| **CapsLock & Space** | The **Mindoo menu** (again: closes it, or reduces it while something records) |
+| **CapsLock & LCtrl** | Starts **tidydoo** at once, with the reduced widget |
+| **CapsLock & LWin** | Starts **markodoo** at once, with the reduced widget |
+| **CapsLock & LAlt** | Starts **recodoo** at once, with the reduced widget |
+| **Esc & Space** | While one runs (or is paused): send it. A recodoo session goes on to AI1. (Was CapsLock & vkC0, which types # again.) |
 | **CapsLock & Delete** | While one runs: cancel. Nothing is sent and the Obsidian marker comes out. |
 | **CapsLock & Insert** | During recodoo: AI2 by itself on / off. A tooltip says which. |
+
+CapsLock & RAlt is gone: a **right-click on the menu's Send** during a recodoo sends it and starts AI2 right after AI1.
+
+**The selection is context.** Before a mode starts, what is selected in the window in front is copied (Ctrl+C, once the
+start keys are let go; in terminals it is read through UI Automation instead, because Ctrl+C would reach the program).
+If the clipboard changes, its content goes to the AI as context (tidydoo / markodoo: for names and what "this" means,
+never copied into the result; recodoo: `selection.txt` in the session for AI1). Nothing selected: nothing changes. VS
+Code and Obsidian copy the current line when nothing is selected; one copied line is taken as "nothing" and the
+clipboard is put back. `[selection]` in config.ini.
+
+**The menu** (icons only; hover for a tooltip), top to bottom:
+- tidydoo, markodoo, recodoo (choose the mode), and the eye: reduce to the **widget** (45 px; drag it to move it,
+  right-click it for the menu again; its border: mint recording, amber starting or paused).
+- Model and effort sliders (drag, click or scroll; the arrow button: back to the default): for tidydoo and markodoo
+  the model that writes the result, for recodoo **AI2's** (kept in recodoo.json). Defaults from config.ini.
+- recodoo only: the project (AUTO = AI1 chooses) and the name (empty = AI1 chooses; click, type, Enter).
+- The recording time and the microphone's level.
+- Quit (nothing records) / Cancel (two clicks), Start / Pause / Continue, Send (right-click: AI2 right after AI1).
+  Pause stops the voice (dictation: the part so far is kept and joined to what follows; recodoo: a voice chunk ends
+  and the session's `pause` file tells the capture, which the Python capture doesn't honour yet).
 
 - A start key while a mode runs only shows a tooltip saying what runs and how to stop it.
 - When nothing runs, CapsLock & vkC0 types #, as before.

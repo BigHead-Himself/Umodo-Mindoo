@@ -73,8 +73,25 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
 - Learned: `git init` in speech2text-claude made it a project of its own, and the hidden chats stopped at Claude
   Code's trust dialog (`.claude.json` had `C:/Users/Anon/speech2text-claude` with hasTrustDialogAccepted false in
   both accounts): no chat came up from 22:34 to 22:52. Fixed by setting it true in both accounts.
-- Next: live menu test (post 17 to `S2T_Daemon_Test`, mouse messages to the `Mindoo_Menu` window, a screenshot with
-  the capture exclusion off in --test), then phase 4 (recodoo session with the Python capture/process), then 5-7.
+- Live menu test passed (`tests-manual\menu_test.py`: command 17, posted clicks: mode, project list, eye -> widget,
+  right-click -> full, Quit). Holder check: the hidden chat's screen shows "listening…" (`hold_check.py`). Phase 4
+  passed (`recodoo_test.py`: start, voice chunk, pause file, continue = chunk 2, send, processing with --no-ai1,
+  session.json pauses/ai2 choices; test folders deleted).
+- **Switched over at 22:58** (phases 1-4 done, 7 partly): `bin\mindoo.exe` runs (install.ps1 stopped the Python
+  daemon), AHK edited (backups `Other AHK\![Discard Line]\* [2026-12-01] [22-58-13-115].ahk`; /iLib check exit 0;
+  Master reloaded): Master `CapsLock & Space::S2T_Key(17,"Space")`, start keys `S2T_Key(n, key, true)` (sends 18
+  after KeyWait key + CapsLock), `#If S2T_RecordingAny()` `Esc & Space::S2T_Key(16,"Space")`, RAlt and vkC0 lines
+  commented; Functions S2T_Send runs bin\mindoo.exe; Blender First `CapsLock & Space` + `Esc & Space` and Auxiliary
+  MediaMonkey + Excel `CapsLock & Space` commented out. README "Keys" section rewritten (the rest of README still
+  describes the Python internals: rewrite in phase 7).
+- **Next (phase 5)**: port `python\recodoo\capture.py` + `screen.py` + `uia.py` + `explorer.py` + `drawdoo.py` to
+  `mindoo capture <dir>` with the pause file honoured (input logging stops; ffmpeg screen + mic end and restart as
+  segments `screen-002.mkv` / `voice-002.flac`, each with its own `start:`), then set `[recodoo] capture=rust`.
+  Then phase 6 (process; keep reading `selection.txt`, session.json project/name/ai2_*; segments), then 7 (README
+  rewrite, Python except words.py to `.old`, memory).
+- Not done / known gaps: the Python capture ignores the pause file (a recodoo pause stops the voice only); the menu's
+  name field has no mouse selection (caret at the end, arrows/Home/End/Backspace/Delete, Ctrl+V); no keyboard
+  navigation of the menu.
 
 ## Notes for the next session
 
