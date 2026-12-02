@@ -86,15 +86,19 @@ DEFAULTS = {
 
 
 def setting(section: str, key: str) -> str:
-    cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=(';',))
-    try:
-        cp.read(ROOT / 'config.ini', encoding='utf-8')
-    except Exception:
-        pass
-    v = cp.get(section, key, fallback=None)
-    if v is None or v.strip() == '':
-        v = DEFAULTS.get(section, {}).get(key, '')
-    return v.strip()
+    # The user's own user.ini (%APPDATA%\Mindoo, outside Mindoo's folder; MINDOO_USER_INI overrides it) wins over
+    # config.ini, as in the Rust code (config.rs).
+    user_ini = os.environ.get('MINDOO_USER_INI') or os.path.join(os.environ.get('APPDATA', ''), 'Mindoo', 'user.ini')
+    for ini in (user_ini, ROOT / 'config.ini'):
+        cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=(';',))
+        try:
+            cp.read(ini, encoding='utf-8')
+        except Exception:
+            continue
+        v = cp.get(section, key, fallback=None)
+        if v is not None and v.strip() != '':
+            return v.strip()
+    return DEFAULTS.get(section, {}).get(key, '').strip()
 
 
 def setting_num(section: str, key: str) -> float:

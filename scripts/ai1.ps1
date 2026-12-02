@@ -25,6 +25,8 @@ $prompt = Get-Content -LiteralPath $j.prompt_file -Raw -Encoding utf8
 if ($prompt.Length -gt 24000) {
     $prompt = "You are AI1 of my recodoo workflow (Mindoo), with Dual Stage off. Your instructions are long: read $($j.prompt_file) first, then follow them."
 }
+# The user's own words for the end of the prompt (user.ini [recodoo] chat_words, e.g. a hook's trigger word)
+if ($j.chat_words) { $prompt = "$($prompt.TrimEnd())`n`n$($j.chat_words)" }
 
 if ($j.cwd -and (Test-Path -LiteralPath $j.cwd)) { Set-Location -LiteralPath $j.cwd }
 Write-Host "Recodoo (single stage): $Raw -> claude-$acc $($extra -join ' '), chat '$($j.name)'" -ForegroundColor DarkGray

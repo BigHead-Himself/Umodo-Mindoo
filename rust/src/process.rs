@@ -1341,6 +1341,75 @@ fn stage_text(all: &str, key: &str) -> Option<String> {
     })
 }
 
+/// One of the user's trigger words: a `[trigger <key>]` section of their user.ini (config::user_ini; config.ini may
+/// hold some too, but the user's own belong in user.ini, outside Mindoo's folder). `said`: the ways it is said (as
+/// speech recognition may write it); `means`: what it asks for (told to AI1); `command`: put in front of the prompt
+/// of the chat that carries the recodoo out (e.g. a skill's slash command).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trigger {
+    pub key: String,
+    pub said: Vec<String>,
+    pub means: String,
+    pub command: String,
+}
+
+pub fn triggers() -> Vec<Trigger> {
+    config::sections("trigger ")
+        .into_iter()
+        .map(|(key, kv)| {
+            let get = |k: &str| kv.iter().rev().find(|(x, _)| x == k).map(|(_, v)| v.clone()).unwrap_or_default();
+            let mut said: Vec<String> = get("said").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            if said.is_empty() {
+                said.push(key.clone());
+            }
+            Trigger { key: key.clone(), said, means: get("means"), command: get("command") }
+        })
+        .collect()
+}
+
+/// The part of AI1's prompt about the user's trigger words ("" when there are none).
+fn triggers_text(ts: &[Trigger]) -> String {
+    if ts.is_empty() {
+        return String::new();
+    }
+    let mut t = String::from(
+        "## The user's trigger words\n\n\
+         The user has set up these spoken trigger words (in their own settings). Speech recognition may write them a\n\
+         little differently (a space for a hyphen, a plural, a near-miss, other capitals): go by what the user means.\n\
+         When the user says one as an instruction about this task (not just mentioning the word), put its key in\n\
+         recodoo.json as `\"triggers\": [\"<key>\"]` (leave it out otherwise), write the requests so that they suit it,\n\
+         and say in recodoo.md's Notes that the trigger was said. Mindoo then starts the chat that carries the recodoo\n\
+         out with the trigger's command.\n\n",
+    );
+    for tr in ts {
+        let said = tr.said.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(", ");
+        t.push_str(&format!("- `{}` - said as {said}.", tr.key));
+        if !tr.means.is_empty() {
+            t.push_str(&format!(" It means: {}", tr.means.trim_end_matches('.')));
+            t.push('.');
+        }
+        if !tr.command.is_empty() {
+            t.push_str(&format!(" Command: `{}`.", tr.command));
+        }
+        t.push('\n');
+    }
+    t
+}
+
+/// The triggers AI1 listed in recodoo.json that the user has set up (by key, any case), in AI1's order.
+fn fired(meta: &Value, ts: &[Trigger]) -> Vec<Trigger> {
+    let mut out: Vec<Trigger> = Vec::new();
+    for k in meta["triggers"].as_array().map(|a| a.to_vec()).unwrap_or_default() {
+        let Some(k) = k.as_str() else { continue };
+        if let Some(t) = ts.iter().find(|t| t.key.eq_ignore_ascii_case(k.trim())) {
+            if !out.contains(t) {
+                out.push(t.clone());
+            }
+        }
+    }
+    out
+}
+
 /// AI1's prompt: prompts\recodoo-ai1.md with the session's values, and its role and ending for one stage or two.
 fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
     let tpl = std::fs::read_to_string(config::prompts().join("recodoo-ai1.md")).map_err(|e| format!("no prompt: {e}"))?;
@@ -1352,6 +1421,7 @@ fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
     Ok(tpl
         .replace("{{ROLE}}", &part("role")?)
         .replace("{{FINISH}}", &part("finish")?)
+        .replace("{{TRIGGERS}}", &triggers_text(&triggers()))
         .replace("{{MINDOO}}", &exe.display().to_string())
         .replace("{{RAW}}", &s.dir.display().to_string())
         .replace("{{OUT}}", &out.display().to_string())
@@ -1379,6 +1449,8 @@ fn start_single(s: &Session) -> Result<String, String> {
     let chat = json!({
         "account": acct, "model": model, "effort": effort, "name": name, "prompt_file": prompt_file.display().to_string(),
         "cwd": cwd, "out_dir": config::setting("recodoo", "out_dir"), "raw": s.dir.display().to_string(), "started": util::now_s(),
+        // the user's words for the end of the prompt (user.ini [recodoo] chat_words, e.g. a hook's word)
+        "chat_words": config::setting("recodoo", "chat_words"),
     });
     util::write_json(&s.dir.join("ai1-chat.json"), &chat).map_err(|e| e.to_string())?;
     s.log(&format!("AI1 (single stage): {model} {effort} on account {acct} ({:.0} % left), a visible chat \"{name}\"", accounts::usage_left(&acct)));
@@ -1432,6 +1504,11 @@ fn file_single(raw: &Path) -> i32 {
             say(&format!("folder: {}", folder.display()));
             say(&format!("recodoo: {}", md.display()));
             say(&format!("cwd: {cwd}"));
+            for c in meta["commands"].as_array().map(|a| a.to_vec()).unwrap_or_default() {
+                if let Some(c) = c.as_str() {
+                    say(&format!("command: {c}"));
+                }
+            }
             0
         }
         Err(why) => {
@@ -1703,6 +1780,13 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
         "ai2_model": pick("ai2_model"), "ai2_effort": pick("ai2_effort"),
         "chosen": {"project": s.info["project"], "name": s.info["name"]},
     });
+    let mut info = info;
+    // The user's trigger words AI1 heard (user.ini [trigger <key>]), their commands (AI2's prompt starts with the
+    // first), and the user's words for the end of the chat's prompt ([recodoo] chat_words).
+    let fired = fired(&meta, &triggers());
+    info["triggers"] = fired.iter().map(|t| t.key.clone()).collect::<Vec<_>>().into();
+    info["commands"] = fired.iter().filter(|t| !t.command.is_empty()).map(|t| t.command.clone()).collect::<Vec<_>>().into();
+    info["chat_words"] = config::setting("recodoo", "chat_words").into();
     let _ = util::write_json(&folder.join("recodoo.json"), &info);
     let _ = std::fs::write(folder.join("start-ai2.cmd"), start_ai2_cmd(n, &project, &name, &cwd));
     if !shortcut(&folder.join("raw stream.lnk"), &s.dir) {
@@ -1912,6 +1996,22 @@ mod tests {
         assert!(dual.contains("Do not carry out the task yourself") && dual.trim_end().ends_with("the title, and the project."));
         assert!(single.contains("there is no AI2") && single.contains(r#"process --file "O:\raw\x""#) && !single.contains("Do not carry out"));
         assert!(!single.contains("=== "));
+    }
+
+    #[test]
+    fn trigger_words() {
+        let ts = vec![
+            Trigger { key: "research-task".into(), said: vec!["research task".into(), "research-task".into()], means: "deep research.".into(), command: "/research-task".into() },
+            Trigger { key: "other".into(), said: vec!["other".into()], means: String::new(), command: String::new() },
+        ];
+        let t = triggers_text(&ts);
+        assert!(t.contains(r#"- `research-task` - said as "research task", "research-task". It means: deep research. Command: `/research-task`."#), "{t}");
+        assert!(t.contains(r#""triggers": ["<key>"]"#));
+        assert_eq!(triggers_text(&[]), "");
+        let f = fired(&json!({"triggers": ["Research-Task", "unknown", "research-task"]}), &ts);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].command, "/research-task");
+        assert!(fired(&json!({}), &ts).is_empty());
     }
 
     #[test]

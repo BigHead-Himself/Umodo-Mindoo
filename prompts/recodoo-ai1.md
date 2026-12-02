@@ -126,4 +126,6 @@ touches its topic. Words the speech recognition often gets wrong are in
 3. Optionally other files AI2 will need (e.g. a long copied text or error log in full, notes): put them in
    the same folder and mention them in recodoo.md by name.
 
+{{TRIGGERS}}
+
 {{FINISH}}

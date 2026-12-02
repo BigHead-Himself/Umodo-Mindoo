@@ -104,6 +104,16 @@ clipboard is put back. `[selection]` in config.ini.
   It writes recodoo.md / recodoo.json as the hidden AI1 does, files them with `bin\mindoo.exe process --file <raw>`
   (the same recodoo folder, number, screenshots and start-ai2.cmd; balloon `Recodoo filed`), and then carries the
   task out itself in that chat. Right-click on Send and CapsLock & Insert have nothing to do then.
+- **Your own words** (2026-12-02), in `%APPDATA%\Mindoo\user.ini`, outside Mindoo's folder so sharing Mindoo never
+  shares them (same format as config.ini, and any key there wins over config.ini's; the Rust code, Whisper's Python
+  and the .ps1 launchers all read it first):
+  - `[trigger <key>]` sections (`said`, `means`, `command`): spoken **trigger words**. AI1's prompt lists them
+    (`{{TRIGGERS}}` in recodoo-ai1.md); when one is said as an instruction, AI1 puts its key in recodoo.json
+    `triggers`, the recodoo folder's recodoo.json gets `triggers` + `commands`, and the chat that carries it out
+    starts with the command: AI2's prompt begins with it (`/research-task This is recodoo …`: a slash command takes
+    the rest as its arguments); with Dual Stage off, `process --file` prints `command:` lines and AI1 runs them.
+  - `[recodoo] chat_words`: words put at the end of that chat's prompt, every time (recodoo.json / ai1-chat.json
+    `chat_words`), e.g. a word your own hooks react to.
 - The folder: `O:\Mindoos\<PROJECT>__<name>\recodoo-#####.md` is the task written by AI1, with screenshots.
   - Numbers rise across all the folders and are never used twice.
   - PROJECT is one of `[recodoo] projects`: UMOD, META, HPPY, POLO, BIGH, OPNX, or UNKW when uncertain.
@@ -149,6 +159,7 @@ All in `config.ini` (read at each use; models: haiku, sonnet, opus, fable or a f
 | tidydoo (the hidden chats themselves) | `[tidydoo]` `model`, `effort` | haiku, low |
 | markodoo | `[markodoo]` `model`, `effort` | sonnet, medium |
 | recodoo AI1 | `[recodoo]` `ai1_model`, `ai1_effort` (the menu's AI1 sliders start here) | opus, xhigh |
+| Your own settings, trigger words | `%APPDATA%\Mindoo\user.ini` (`MINDOO_USER_INI`): any key; `[trigger <key>]`; `[recodoo] chat_words` | none |
 | recodoo Dual Stage | `[recodoo]` `dual_stage` (the switch's first position; then `state\menu.json`) | on |
 | recodoo AI2 | `[recodoo]` `ai2_model`, `ai2_effort` | empty: the account's own default (config.ini: opus, xhigh since 2026-12-01) |
 | recodoo projects | `[recodoo]` `projects` (+ a line about a new one in `prompts\recodoo-ai1.md`) | UMOD, META, HPPY, POLO, BIGH, OPNX, UNKW |

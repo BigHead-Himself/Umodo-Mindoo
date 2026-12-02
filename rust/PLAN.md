@@ -123,6 +123,14 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   (layout, prompts for both stages, lenient recodoo.json), menu_test.py PASS (heights, switch kept in menu.json),
   single stage end to end on a synthetic session (sonnet/low into a scratch out_dir: filed recodoo-00001, task done,
   13 s). Installed live 09:56.
+- 2026-12-02 ~11:45 (user's request): user settings in `%APPDATA%\Mindoo\user.ini` (config::user_ini, wins over
+  config.ini in Rust, Python and ai2.ps1); `[trigger <key>]` sections = spoken trigger words for recodoos (AI1 prompt
+  `{{TRIGGERS}}`, recodoo.json triggers/commands, AI2's prompt starts with the command, single stage: `command:`
+  lines); `[recodoo] chat_words` appended to the carrying-out chat's prompt. The user's file: research-task trigger
+  + chat_words=persist-m. Tests: cargo test 8/8; hidden AI1 (sonnet/low) on a synthetic "research task" session
+  listed the trigger, recodoo.json got commands ["/research-task"] + chat_words; ai2.ps1 dry run (fake claude-b):
+  prompt "/research-task This is recodoo …" ending "persist-m" (the persist hook's parseWords: persist-m on).
+  Not tested live: AI2 actually opened with a slash-command prompt.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

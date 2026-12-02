@@ -138,13 +138,20 @@ fn default(section: &str, key: &str) -> &'static str {
     }
 }
 
-/// config.ini: `[section]`, `key=value`, `;` comments (also after a value), read whole at each call. An
-/// environment variable MINDOO_SET_<SECTION>_<KEY> wins (tests: a --test daemon with another setting).
-pub fn setting(section: &str, key: &str) -> String {
-    if let Ok(v) = std::env::var(format!("MINDOO_SET_{}_{}", section.to_uppercase(), key.to_uppercase())) {
-        return v;
+/// The user's own settings, kept outside Mindoo's folder so that sharing Mindoo never shares them:
+/// `%APPDATA%\Mindoo\user.ini` (`MINDOO_USER_INI` overrides the path). Same format as config.ini; any key there wins
+/// over config.ini's, and it holds what is only the user's (their trigger words, words added to recodoo prompts).
+pub fn user_ini() -> PathBuf {
+    if let Some(p) = std::env::var_os("MINDOO_USER_INI") {
+        return PathBuf::from(p);
     }
-    let text = std::fs::read_to_string(root().join("config.ini")).unwrap_or_default();
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join(r"AppData\Roaming")).join(r"Mindoo\user.ini")
+}
+
+/// An ini file as (section, key, value) lines, in order (`;` / `#` comments, also after a value; empty values kept).
+fn ini_entries(path: &Path) -> Vec<(String, String, String)> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut out = Vec::new();
     let mut sec = String::new();
     for line in text.lines() {
         let l = line.trim().trim_start_matches('\u{feff}');
@@ -155,19 +162,48 @@ pub fn setting(section: &str, key: &str) -> String {
             sec = l[1..l.len() - 1].trim().to_string();
             continue;
         }
-        if sec != section {
-            continue;
-        }
         if let Some((k, v)) = l.split_once('=') {
-            if k.trim() == key {
-                let v = v.split(" ;").next().unwrap_or("").split("\t;").next().unwrap_or("").trim();
-                if !v.is_empty() {
-                    return v.to_string();
-                }
-            }
+            let v = v.split(" ;").next().unwrap_or("").split("\t;").next().unwrap_or("").trim();
+            out.push((sec.clone(), k.trim().to_string(), v.to_string()));
+        }
+    }
+    out
+}
+
+/// A setting: the environment variable MINDOO_SET_<SECTION>_<KEY> (tests: a --test daemon with another setting),
+/// else the user's user.ini, else config.ini (`[section]`, `key=value`, `;` comments), else the built-in default;
+/// read at each call. An empty value counts as not set.
+pub fn setting(section: &str, key: &str) -> String {
+    if let Ok(v) = std::env::var(format!("MINDOO_SET_{}_{}", section.to_uppercase(), key.to_uppercase())) {
+        return v;
+    }
+    for file in [user_ini(), root().join("config.ini")] {
+        if let Some((_, _, v)) = ini_entries(&file).into_iter().find(|(s, k, v)| s == section && k == key && !v.is_empty()) {
+            return v;
         }
     }
     default(section, key).to_string()
+}
+
+/// The sections whose name starts with `prefix` (e.g. "trigger "), user.ini's first, then config.ini's not already
+/// there: (the rest of the name, its keys and values).
+pub fn sections(prefix: &str) -> Vec<(String, Vec<(String, String)>)> {
+    let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for (i, file) in [user_ini(), root().join("config.ini")].iter().enumerate() {
+        let mut mine: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        for (s, k, v) in ini_entries(file) {
+            let Some(name) = s.strip_prefix(prefix).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) else { continue };
+            if i > 0 && out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            match mine.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, kv)) => kv.push((k, v)),
+                None => mine.push((name, vec![(k, v)])),
+            }
+        }
+        out.extend(mine);
+    }
+    out
 }
 
 pub fn setting_num(section: &str, key: &str) -> f64 {

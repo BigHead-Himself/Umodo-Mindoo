@@ -29,11 +29,14 @@ $acc = if ((Get-UsageLeft 'b') -gt (Get-UsageLeft 'c')) { 'b' } else { 'c' }
 
 # [recodoo] ai2_model / ai2_effort in config.ini (one folder up; empty: the account's own default model and effort)
 function Get-RecodooSetting([string]$Key) {
-    $ini = Join-Path (Split-Path $PSScriptRoot) 'config.ini'
-    $sec = ''
-    foreach ($l in (Get-Content -LiteralPath $ini -Encoding utf8 -ErrorAction SilentlyContinue)) {
-        if ($l -match '^\s*\[(.+?)\]\s*$') { $sec = $Matches[1]; continue }
-        if ($sec -eq 'recodoo' -and $l -match "^\s*$Key\s*=\s*([^;]*?)\s*(;.*)?$") { return $Matches[1] }
+    # the user's own user.ini first (%APPDATA%\Mindoo, outside Mindoo's folder), then config.ini
+    $userIni = if ($env:MINDOO_USER_INI) { $env:MINDOO_USER_INI } else { Join-Path $env:APPDATA 'Mindoo\user.ini' }
+    foreach ($ini in @($userIni, (Join-Path (Split-Path $PSScriptRoot) 'config.ini'))) {
+        $sec = ''
+        foreach ($l in (Get-Content -LiteralPath $ini -Encoding utf8 -ErrorAction SilentlyContinue)) {
+            if ($l -match '^\s*\[(.+?)\]\s*$') { $sec = $Matches[1]; continue }
+            if ($sec -eq 'recodoo' -and $l -match "^\s*$Key\s*=\s*([^;]*?)\s*(;.*)?$" -and $Matches[1]) { return $Matches[1] }
+        }
     }
     return ''
 }
@@ -53,6 +56,13 @@ $prompt = "$header`n`n$text"
 if ($prompt.Length -gt 24000) {
     $prompt = "$header`n`nThe recodoo is long: read $md first, then carry it out."
 }
+# The user's trigger words AI1 heard (user.ini [trigger <key>]): the prompt starts with the first one's command (a
+# slash command takes the rest of the prompt as its arguments); any others are named in it.
+$commands = @($j.commands | Where-Object { $_ })
+if ($commands.Count -gt 1) { $prompt = "$($prompt.TrimEnd())`n`nAlso said for this task: $(($commands | Select-Object -Skip 1) -join ', ')" }
+if ($commands.Count -gt 0) { $prompt = "$($commands[0]) $prompt" }
+# The user's own words for the end of the prompt (user.ini [recodoo] chat_words, e.g. a hook's trigger word)
+if ($j.chat_words) { $prompt = "$($prompt.TrimEnd())`n`n$($j.chat_words)" }
 
 if ($j.cwd -and (Test-Path -LiteralPath $j.cwd)) { Set-Location -LiteralPath $j.cwd }
 Write-Host "Recodoo $('{0:d5}' -f [int]$j.recodoo): $($j.title) -> claude-$acc $($extra -join ' '), chat '$($j.name)'" -ForegroundColor DarkGray
