@@ -128,8 +128,12 @@ fn default(section: &str, key: &str) -> &'static str {
     }
 }
 
-/// config.ini: `[section]`, `key=value`, `;` comments (also after a value), read whole at each call.
+/// config.ini: `[section]`, `key=value`, `;` comments (also after a value), read whole at each call. An
+/// environment variable MINDOO_SET_<SECTION>_<KEY> wins (tests: a --test daemon with another setting).
 pub fn setting(section: &str, key: &str) -> String {
+    if let Ok(v) = std::env::var(format!("MINDOO_SET_{}_{}", section.to_uppercase(), key.to_uppercase())) {
+        return v;
+    }
     let text = std::fs::read_to_string(root().join("config.ini")).unwrap_or_default();
     let mut sec = String::new();
     for line in text.lines() {

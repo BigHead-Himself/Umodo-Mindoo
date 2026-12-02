@@ -2,8 +2,11 @@ r"""Manual test of a recodoo session in a --test daemon (phase 4: the Rust sessi
 processes): start (13 + 18), the voice chat records (a transcript handed in through .submit), pause and continue
 (19), send (16); then the session folder: session.json (pauses, choices), voice\, the processing (--no-ai1 in a
 test instance). The raw folder it makes is deleted at the end (it holds a screen recording and key presses).
-C:\Anaconda\envs\py312\python.exe recodoo_test.py [mindoo.exe]
+C:\Anaconda\envs\py312\python.exe recodoo_test.py [mindoo.exe] [--capture=rust|python] [--process=rust|python] [--keep]
+(--capture / --process: the daemon's [recodoo] capture / process for this run only, through MINDOO_SET_*; --keep: the
+folders stay, to look at)
 """
+import os
 import ctypes
 import json
 import shutil
@@ -14,7 +17,9 @@ from pathlib import Path
 
 ROOT = Path(r'C:\Users\Anon\speech2text-claude')
 STATE = ROOT / 'state-test'
-EXE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'rust' / 'target' / 'debug' / 'mindoo.exe'
+ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
+OPTS = dict((a[2:].split('=', 1) + [''])[:2] for a in sys.argv[1:] if a.startswith('--'))
+EXE = Path(ARGS[0]) if ARGS else ROOT / 'rust' / 'target' / 'debug' / 'mindoo.exe'
 u = ctypes.windll.user32
 u.FindWindowW.restype = ctypes.c_void_p
 u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
@@ -59,7 +64,11 @@ def main():
     staging = Path(r'C:\Users\Anon\AppData\Local\Mindoo\raw')
     before = set(staging.glob('*')) if staging.exists() else set()
     t_start = time.strftime('%Y-%m-%d %H:%M:%S')
-    p = subprocess.Popen([str(EXE), '--test'])
+    env = dict(os.environ)
+    for k in ('capture', 'process'):
+        if OPTS.get(k):
+            env[f'MINDOO_SET_RECODOO_{k.upper()}'] = OPTS[k]
+    p = subprocess.Popen([str(EXE), '--test'], env=env)
     ok = True
     sess = None
     try:
@@ -92,6 +101,15 @@ def main():
         print('voice files:', sorted(x.name for x in (raw / 'voice').iterdir()))
         ok &= len(info.get('pauses') or []) == 1 and 'end' in info['pauses'][0]
         ok &= info.get('ai2_model') == 'opus'
+        cap = json.loads((raw / 'capture.json').read_text(encoding='utf-8'))
+        print('capture.json:', {k: cap.get(k) for k in ('capture', 'screen', 'voice', 'counts', 'errors', 'pauses')})
+        print('segments:', cap.get('segments'))
+        print('raw files:', sorted(x.name for x in raw.iterdir()))
+        if OPTS.get('capture') == 'rust':
+            ok &= cap.get('capture') == 'rust' and len(cap.get('segments') or []) == 2
+            ok &= not any((raw / f).exists() for f in ('screen-1.mkv', 'screen-2.mkv', 'voice-1.flac', 'voice-2.flac'))
+        if (raw / 'process.log').exists():
+            print('process.log:', (raw / 'process.log').read_text(encoding='utf-8')[-1500:])
     except Exception as e:
         ok = False
         print('FAILED:', e)
@@ -105,7 +123,7 @@ def main():
             if pid:
                 subprocess.run(['taskkill', '/T', '/F', '/PID', pid], capture_output=True)
     print('\n'.join(log_lines(t_start)[-30:]))
-    if sess is not None:
+    if sess is not None and 'keep' not in OPTS:
         for d in (sess, Path(r'O:\Mindoos\raw') / sess.name):
             if d.exists():
                 shutil.rmtree(d, ignore_errors=True)

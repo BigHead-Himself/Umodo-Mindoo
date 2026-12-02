@@ -103,6 +103,27 @@ pub fn window_rect(hwnd: isize) -> [i32; 4] {
     [r.left, r.top, r.right, r.bottom]
 }
 
+/// The top-level window under a point.
+pub fn window_at(x: i32, y: i32) -> isize {
+    unsafe {
+        let w = W::WindowFromPoint(F::POINT { x, y });
+        if w.is_null() { 0 } else { W::GetAncestor(w, W::GA_ROOT) as isize }
+    }
+}
+
+/// The thread that made the window.
+pub fn window_thread(hwnd: isize) -> u32 {
+    unsafe { W::GetWindowThreadProcessId(h(hwnd), null_mut()) }
+}
+
+pub fn is_minimized(hwnd: isize) -> bool {
+    unsafe { W::IsIconic(h(hwnd)) != 0 }
+}
+
+pub fn is_maximized(hwnd: isize) -> bool {
+    unsafe { W::IsZoomed(h(hwnd)) != 0 }
+}
+
 pub fn find_window(class: &str) -> isize {
     let c = wide(class);
     unsafe { W::FindWindowW(c.as_ptr(), null()) as isize }
@@ -276,10 +297,10 @@ pub fn clipboard_sequence() -> u32 {
 }
 
 /// Opens the clipboard, retrying for about a second while another program has it open.
-struct Clip;
+pub struct Clip;
 
 impl Clip {
-    fn open(owner: isize) -> Option<Clip> {
+    pub fn open(owner: isize) -> Option<Clip> {
         for _ in 0..40 {
             if unsafe { DE::OpenClipboard(h(owner)) } != 0 {
                 return Some(Clip);
@@ -296,7 +317,7 @@ impl Drop for Clip {
     }
 }
 
-unsafe fn global_bytes(hmem: F::HANDLE) -> Option<Vec<u8>> {
+pub unsafe fn global_bytes(hmem: F::HANDLE) -> Option<Vec<u8>> {
     if hmem.is_null() {
         return None;
     }

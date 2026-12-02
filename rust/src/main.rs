@@ -4,14 +4,18 @@
 //!                                                                     hands its command to the first)
 //! mindoo.exe hold <pid> <stop file> [max s]                           holds Space in a chat's console
 //! mindoo.exe shot <folder>                                            the menu's pictures as PNGs (to check)
+//! mindoo.exe capture <session folder>                                 a recodoo session's capture (until <folder>\stop)
 
 #![windows_subsystem = "windows"]
 
 mod accounts;
+mod capture;
 mod chats;
 mod config;
 mod controller;
 mod deliver;
+mod drawdoo;
+mod explorer;
 mod hold;
 mod menu;
 mod menuwin;
@@ -19,9 +23,11 @@ mod meter;
 mod modes;
 mod obsidian;
 mod recodoo;
+mod screen;
 mod selection;
 mod shared;
 mod tooltip;
+mod uia;
 mod ui;
 mod util;
 mod win;
@@ -37,6 +43,7 @@ fn main() {
     let code = match args.first().map(|s| s.as_str()) {
         Some("hold") => hold::main(&args[1..]),
         Some("shot") => shot(&args[1..]),
+        Some("capture") => capture::main(&args[1..]),
         _ => daemon(&args),
     };
     std::process::exit(code);
