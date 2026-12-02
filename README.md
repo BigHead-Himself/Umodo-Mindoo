@@ -9,16 +9,15 @@ text or a task. Its modes:
   task, a *recodoo* (`recodoo-#####.md`), for AI2.
 - (teledoo: when Neuralink succeeds.)
 
-AutoHotkey only has the hotkeys; a Python daemon does the rest. Built 2026-11-27 (an AutoHotkey version first,
-then this one), renamed 2026-11-28 (tidy, synthesize and mindoo became tidydoo, markodoo and recodoo; the task
-file mindoo-#####.md became recodoo-#####.md). The
-Python code is meant to grow into Umodo's Mindoo app (`C:\WORKSPACE\N-ALL\UMOD\Planning.md`, "Mindoos"). The
-folder keeps its first name, speech2text-claude, as do the skill and the `S2T_*` / `s2t` code names.
+AutoHotkey only has the hotkeys; `bin\mindoo.exe` (Rust) does the rest. Built 2026-11-27 (an AutoHotkey version
+first, then Python), renamed 2026-11-28 (tidy, synthesize and mindoo became tidydoo, markodoo and recodoo; the task
+file mindoo-#####.md became recodoo-#####.md), ported to Rust 2026-12-01/02 with the menu (code and plan in
+`rust\`, `rust\PLAN.md`). Only Whisper's word times are still Python (`python\recodoo_words.pyw`); the old Python is in
+`.old\2026-12-02 python before rust process\`. The Rust code is meant to become Umodo's Mindoo app
+(`C:\WORKSPACE\N-ALL\UMOD\Planning.md`, "Mindoos"). The folder keeps its first name, speech2text-claude, as do the
+skill and the `S2T_*` / `s2t` code names.
 
 ## Keys
-
-**Since 2026-12-01 the daemon is Rust** (`bin\mindoo.exe`, code and plan in `rust\`, `rust\PLAN.md` = status; the
-recodoo capture and processing are still the Python scripts until their ports are done, `[recodoo] capture/process`).
 
 | Key | Does |
 | --- | --- |
@@ -48,15 +47,16 @@ clipboard is put back. `[selection]` in config.ini.
 - The recording time and the microphone's level.
 - Quit (nothing records) / Cancel (two clicks), Start / Pause / Continue, Send (right-click: AI2 right after AI1).
   Pause stops the voice (dictation: the part so far is kept and joined to what follows; recodoo: a voice chunk ends
-  and the session's `pause` file tells the capture, which the Python capture doesn't honour yet).
+  and the session's `pause` file pauses the capture: no input, windows or clipboard logged, and the screen and
+  microphone recordings stop; they start again as new segments, merged at the end with the paused time left out
+  of the video and silent in the sound).
 
 - A start key while a mode runs only shows a tooltip saying what runs and how to stop it.
-- When nothing runs, CapsLock & vkC0 types #, as before.
+- CapsLock & vkC0 types # again (always; Mindoo no longer uses it).
 - Blender's own CapsLock & LCtrl / LWin / LAlt / Insert / Delete and ManicTime's CapsLock & LAlt are
-  commented out (2026-11-28). DAZ Studio still has its own CapsLock & LWin, and Blender and Premiere a
-  CapsLock & vkC0; Mindoo's vkC0, Delete and Insert win over those while a mode runs.
+  commented out (2026-11-28), as are the other uses of CapsLock & Space and Esc & Space (2026-12-01). DAZ Studio
+  still has its own CapsLock & LWin; Mindoo's Delete and Insert win over others while a mode runs.
 - CapsLock & Esc stays always-on-top.
-- CapsLock & Space (the dictation key from 2026-11-27 to 2026-11-28) is free now.
 - **Drawdoo** (2026-11-29, `C:\WORKSPACE\UMOD\crates\drawdoo\README.md`): CapsLock & d on / off, CapsLock & f hide /
   show (while on: hidden while held), CapsLock & g on with a new file. Draw circles, rectangles, arrows, lines and
   free-hand lines over the screen during a recodoo to point at things: they end up in the recodoo (see below).
@@ -67,7 +67,7 @@ clipboard is put back. `[selection]` in config.ini.
 **tidydoo / markodoo**
 - Recording starts in a hidden chat. A tooltip follows the mouse with the mode and the time. Keyboard and
   mouse work as usual. Speak.
-- CapsLock & vkC0: sent. A few seconds later the result is on the clipboard, and a tooltip by the mouse
+- Esc & Space (or the menu's Send): sent. A few seconds later the result is on the clipboard, and a tooltip by the mouse
   shows its first 200 characters for 3 s. After `max_minutes` (10) a forgotten dictation is sent by itself.
 - **tidydoo**: misspellings, punctuation, repeated and taken-back sentences fixed (the skill
   `speech2text-claude`).
@@ -84,8 +84,9 @@ clipboard is put back. `[selection]` in config.ini.
 **recodoo**
 - `🧠 recodoo m:ss 🎙` (🧠⚡ with AI2 by itself) sits in the bottom right corner, kept out of the recording.
   Work and talk as usual: say what you want done, show it.
-- Stop with CapsLock & vkC0. A few minutes later a balloon says `Recodoo ready: <PROJECT>__<name>` (a click opens
-  the folder).
+- Send with Esc & Space (or the menu's Send). A few minutes later a balloon says `Recodoo ready: <PROJECT>__<name>`
+  (a click opens the folder). The project and name chosen in the menu win over AI1's; AI2's model and effort come
+  from the menu's sliders.
 - The folder: `O:\Mindoos\<PROJECT>__<name>\recodoo-#####.md` is the task written by AI1, with screenshots.
   - Numbers rise across all the folders and are never used twice.
   - PROJECT is one of `[recodoo] projects`: UMOD, META, HPPY, POLO, BIGH, OPNX, or UNKW when uncertain.
@@ -93,7 +94,7 @@ clipboard is put back. `[selection]` in config.ini.
   - **Double-click `start-ai2.cmd`** there to hand the task to AI2: a new, visible Claude Code chat named
     `<name>`, in a new tab of the Terminal window with the most tabs, brought to the front (a second or two
     after the double-click: the .cmd's own window closes first).
-  - Or, after CapsLock & RAlt (or CapsLock & Insert during the session), AI2 starts by itself. It opens in a
+  - Or, after a right-click on the menu's Send (or CapsLock & Insert during the session), AI2 starts by itself. It opens in a
     new tab of the Terminal window with the most tabs. The window comes up for a moment, after 1.5 s without
     a key press; the focus goes back where it was, and the tab selected there before stays selected.
 - Captured: voice (hidden chats, as dictation: the polished text), the microphone itself (`voice.flac`, every
@@ -102,14 +103,14 @@ clipboard is put back. `[selection]` in config.ini.
   selected files (the active tab), the clipboard (text, files, images), and **drawings** made with Drawdoo.
 - **Drawdoo during a session**: the drawings are in the screen recording (Drawdoo's points and menus are not), always
   as plain strokes: asking Drawdoo's state with command 20 tells it a recodoo records, so its artistic looks (F5
-  glitch pixels, F6 scribbles) are off while it does (`capture.py` waits for that before the recorder starts, and
-  sends 21 when it has stopped). The timeline says when the user switched a look on.
-  `capture.py` asks Drawdoo for its state 5 times a second (`drawdoo.jsonl`); clicks while it is on are drawing
-  gestures ("dd": 1, no UI Automation lookup), and its keys never reach the capture. Afterwards `process.py` takes
+  glitch pixels, F6 scribbles) are off while it does (the capture waits for that before the recorder starts, and
+  sends 21 when it has stopped or paused). The timeline says when the user switched a look on.
+  The capture asks Drawdoo for its state 5 times a second (`drawdoo.jsonl`); clicks while it is on are drawing
+  gestures ("dd": 1, no UI Automation lookup), and its keys never reach the capture. Afterwards the processing takes
   Drawdoo's operations from the session (`drawdoo-ops.jsonl`), each file as it was when the session ended
   (`drawdoos\`, made by `drawdoo.exe --describe`), and writes `drawdoos.md`: every drawing (circle-4, arrow-7...), what
   it looks like and what it points at (the window and UI element under it). The timeline gets ✏️ lines, a frame is
-  taken as each shape is finished, and the drawing clicks are left out (`python\recodoo\drawdoo.py`).
+  taken as each shape is finished, and the drawing clicks are left out (`rust\src\drawdoo.rs`).
   "✏️ active: circle-4" lines (and a list in `drawdoos.md`) say which drawing had the active point when, from
   Drawdoo's `selection` events (the last one before the session too), so AI1 knows what "this shape" meant: the
   point marks are not in the recording.
@@ -134,73 +135,100 @@ All in `config.ini` (read at each use; models: haiku, sonnet, opus, fable or a f
 | recodoo AI2 | `[recodoo]` `ai2_model`, `ai2_effort` | empty: the account's own default (config.ini: opus, xhigh since 2026-12-01) |
 | recodoo projects | `[recodoo]` `projects` (+ a line about a new one in `prompts\recodoo-ai1.md`) | UMOD, META, HPPY, POLO, BIGH, OPNX, UNKW |
 
-The defaults when a key is missing are in `python\s2t\common.py` (`DEFAULTS`). The account is always the one
-with the most usage left.
+The defaults when a key is missing are in `rust\src\config.rs` (`default`). The account is always the one
+with the most usage left. A setting can be overridden for one process with the environment variable
+`MINDOO_SET_<SECTION>_<KEY>` (tests).
 
 ## How it works
 
-- **The daemon** (`python\s2t_daemon.pyw`, `C:\Anaconda\envs\py312\pythonw.exe`, one instance: mutex
-  `Local\S2T_Daemon`).
-  - Master AHK starts it (`S2T_Send(0)` in its auto-execute section) and posts each hotkey to its hidden window
-    (class `S2T_Daemon`, message 0x8531, lParam = Master's window). The commands: 0 hello, 11 tidydoo,
-    12 markodoo, 13 recodoo, 14 recodoo + AI2 (they only start one), 16 stop and send, 2 cancel, 15 AI2 by
-    itself on / off, 9 quit (1 and 3, the old
-    CapsLock & Space and RAlt, still mean 11 and 13).
-  - The daemon posts its state back (0x8532: bits 1 dictation recording, 2 recodoo on, 4 waiting for a chat),
-    which Master's `#If S2T_RecordingAny()` / `S2T_RecodooOn()` read.
-  - No window: S2T_Send starts it with the command.
-  - Main thread: the window, tooltips (the same control as AutoHotkey's ToolTip, click-through, excluded from
-    screen capture) and a tray balloon. A controller thread does the work (`s2t\daemon.py`).
-- **The chats** (`s2t\chats.py`) each run in `conhost.exe --headless`: no window anywhere, so starting one never
+One program, `bin\mindoo.exe` (Rust, `rust\src\`; build and install: `pwsh -File rust\install.ps1`), with
+subcommands for the processes a recodoo session needs:
+
+| Command | Does (source) |
+| --- | --- |
+| `mindoo.exe [--test] [--ahk <hwnd>] [--cmd <n>]` | The daemon (`main.rs`; one instance, mutex `Local\S2T_Daemon`; a second start hands its command to the first) |
+| `mindoo.exe hold <pid> <stop file> [max s]` | Holds Space in a chat's console (`hold.rs`) |
+| `mindoo.exe capture <session>` / `capture --probe [out.json]` | A recodoo session's capture, until `<session>\stop` (`capture.rs`) |
+| `mindoo.exe process <session> [--no-ai1] [--again]` | Processing, AI1, the recodoo folder (`process.rs`) |
+| `mindoo.exe process --start-ai2 <folder>...` | `start-ai2.cmd` written again from `recodoo.json` |
+| `mindoo.exe ai2 <folder> [--script x.ps1] [--no-focus]` / `ai2 --probe` | AI2 on a recodoo: what `start-ai2.cmd` runs (`ai2.rs`) |
+| `mindoo.exe shot <dir> [scale]` | The menu's pictures as PNGs, to check its look |
+
+- **The daemon**: two threads.
+  - The UI thread (`ui.rs`) owns the hidden window AutoHotkey posts to (class `S2T_Daemon`, message 0x8531,
+    lParam = Master's window), the menu (`menu.rs` draws it with Skia, `menuwin.rs` is its layered window: always
+    on top, never takes the focus except while the name is typed, kept out of screen recordings), the tooltips
+    (`tooltip.rs`: AutoHotkey's ToolTip control, click-through, kept out of recordings) and a tray balloon.
+  - The controller thread (`controller.rs`) owns what runs. Commands: 0 hello, 11 tidydoo, 12 markodoo, 13 recodoo
+    (they only start one, with the reduced widget), 14 recodoo + AI2, 16 send, 2 cancel, 15 AI2 by itself on / off,
+    17 the menu, 18 the start key let go (the selection is copied then), 19 pause / continue, 9 quit (1 and 3, old,
+    mean 11 and 13). It posts its state back (0x8532: bits 1 a dictation records or is paused, 2 a recodoo
+    session is on, 4 a mode is starting), which Master's `#If S2T_RecordingAny()` / `S2T_RecodooOn()` read.
+  - Master AHK starts it (`S2T_Send(0)` in its auto-execute section; no window: `S2T_Send` starts it with the
+    command). Command-line `--test`: a second instance beside the real one (class `S2T_Daemon_Test`,
+    `state-test\`, `out-test\`).
+- **The selection** (`selection.rs`): Ctrl+C once the start key is let go, or UI Automation in terminals; the
+  clipboard is watched up to `[selection] wait_ms`.
+- **The chats** (`chats.rs`) each run in `conhost.exe --headless`: no window anywhere, so starting one never
   shows or activates anything; ready in ~2 s.
-  - Claude Code with `[tidydoo]` model and effort, on the account with the most usage left (100 minus the
-    higher of the 5-hour and 7-day figures in `~\.claude-<c|b>\usage\latest.json`).
+  - Claude Code with `[tidydoo]` `chat_model` / `chat_effort`, on the account with the most usage left
+    (`accounts.rs`: 100 minus the higher of the 5-hour and 7-day figures in `~\.claude-<c|b>\usage\latest.json`).
   - Settings: `settings.json` here (voice hold-to-talk with autoSubmit, notifications off, only the mod in
     `mod\`), `--strict-mcp-config`, and `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`, so there is no transcript: not
     in /resume, no prompt history.
-  - One ready chat is kept (two during recodoo), replaced after 30 min; stuck ones are ended.
-- **Recording**: `s2t\hold.py` (a pythonw of its own, standard library only) attaches to the chat's console and
-  writes a Space key event into its input every 30 ms until `state\<id>.stop` ("cancel": Esc first). Voice
-  mode needs key repeats within 120 ms to start and 200 ms to go on. Nothing goes through Windows' keyboard
-  input.
+  - One ready chat is kept (two during recodoo), replaced after `chat_max_age_minutes`; stuck ones are ended.
+- **Recording**: `mindoo hold` attaches to the chat's console and writes a Space key event into its input every
+  30 ms until `state\<id>.stop` ("cancel": Esc first). Voice mode needs key repeats within 120 ms to start and
+  200 ms to go on. Nothing goes through Windows' keyboard input. The menu's level meter is Windows' own peak meter
+  of the microphone (`meter.rs`).
 - **The mod** (`mod\hooks\register.tsx`, plugin `s2t-window`) does what `state\<id>.role` says with the
-  transcript (the old role names tidy / synthesize / mindoo still work):
-  - **tidydoo**: drops the prompt and runs `/speech2text-claude <text>`. The skill
-    `~\.claude-c\skills\speech2text-claude` tidies it and Writes `out\clip-<id>.txt`.
-  - **markodoo**: one `$.model.complete` (`[markodoo]` model and effort) with `prompts\markodoo.md` (+ the
-    misspellings memory) as its system prompt, written to `out\clip-<id>.txt`.
+  transcript:
+  - **tidydoo**: the transcript (and the selection, as context) goes to one `$.model.complete` with the menu's model
+    and effort (`[tidydoo] model` / `effort`) and `prompts\tidydoo.md`, written to `out\clip-<id>.txt` (until
+    2026-12-01 the chat ran the skill `speech2text-claude`).
+  - **markodoo**: one `$.model.complete` (the menu's model and effort, `[markodoo]`) with `prompts\markodoo.md` (+
+    the misspellings memory) as its system prompt, written to `out\clip-<id>.txt`.
   - **recodoo**: sends nothing; it logs the box as it grows (interim text, as prefix deltas) and the final
     text into `<session>\voice\<id>.jsonl`.
-  - Then `/exit`. It allows only the skill, Read, the skill's `cat` and Write into `out\`.
-- **Delivery** (`s2t\deliver.py`, every 250 ms): `out\*.txt` to the clipboard with the tooltip, or to AdHoc's
-  queue (`s2t\obsidian.py`: `obsidian://adhoc-s2t-mark?...&kind=tidydoo|markodoo`, queue `s2t-replace`).
-- **recodoo, recording** (`python\recodoo\`):
-  - `session.py` (in the daemon) makes the session folder in the staging dir on C:, writes
-    `session.json` (`auto_ai2`, which CapsLock & Insert flips), and starts `recodoo_capture.pyw` and the voice.
-    The voice is a ready chat with role recodoo, one per `voice_chunk_minutes` chunk; the next one starts at
-    a pause a second before the last one stops.
-  - `capture.py`: Raw Input for keys and mouse buttons (delivered to its own window, so it never slows input
-    down), pointer polling (30 Hz), the window in front (5 Hz), UI Automation (`uia.py`) for the element
-    under each click and the browser's address bar, `explorer.py` for Explorer, and a clipboard listener.
-  - `screen.py`: two ffmpeg processes, the screen (ddagrab + h264_nvenc, fallback gdigrab + libx264) to
+  - Then `/exit`.
+- **Delivery** (`deliver.rs`, every 250 ms): `out\*.txt` to the clipboard with the tooltip, or into Obsidian
+  (`obsidian.rs`: `obsidian://adhoc-s2t-mark?...&kind=tidydoo|markodoo`, AdHoc's queue `s2t-replace`).
+- **recodoo, recording**:
+  - `recodoo.rs` (in the daemon) makes the session folder in the staging dir on C:, writes `session.json` (the
+    menu's project, name, AI2 model and effort, `auto_ai2`, pauses), the selection (`selection.txt`), and starts
+    `mindoo capture` and the voice. The voice is a ready chat with role recodoo, one per `voice_chunk_minutes`
+    chunk; the next one starts at a pause a second before the last one stops. Pause: the chunk ends and
+    `<session>\pause` appears; Continue: a new chunk, the file goes. Its helpers get `S2T_STATE` (balloons to
+    the right instance).
+  - `capture.rs`: Raw Input for keys and mouse buttons (delivered to its own window, so it never slows input
+    down) and the clipboard listener on one thread; pointer polling (30 Hz), the window in front and Drawdoo
+    (5 Hz) on another; UI Automation (`uia.rs`: the element under each click, the browser's address bar) and
+    File Explorer's active tab and selection (`explorer.rs`) on a COM thread of their own.
+  - `screen.rs`: two ffmpeg processes, the screen (ddagrab + h264_nvenc, fallback gdigrab + libx264) to
     `screen.mkv` and the default microphone (DirectShow, matched by its endpoint GUID) to `voice.flac`
     (16 kHz mono). In one process ffmpeg lost about half of the microphone's samples (measured: 2.2-3.2 s kept
-    of 5.7 s); alone it keeps them all.
+    of 5.7 s); alone it keeps them all. A pause stops both ('q' on stdin); Continue starts segment 2, 3...
+    (`screen-2.mkv`, `voice-2.flac` with their logs). At the end the segments are joined on the session clock
+    (ffmpeg's concat demuxer: the video copied with a time gap, the sound filled with silence), the length
+    checked with ffprobe, and the parts deleted. `capture.json` lists the segments and pauses.
   - Each log's `start:` (wall clock) puts the video and the sound on the session clock. Every stream is JSON
     lines with `t` = ms since the session clock (`capture.json` epoch0).
-- **recodoo, processing**: on stop, `recodoo_process.pyw` (`process.py`, a process of its own) runs these steps
-  in order:
-  1. **Whisper** (`recodoo_words.pyw`, `words.py`, a process of its own): faster-whisper `small` with its VAD
-     and word timestamps on `voice.flac`. It runs on the GPU with the memory free that is least busy
-     (`nvidia-smi`, then `CUDA_VISIBLE_DEVICES`; the CPU if neither has 2.5 GB free). A word that starts in a
-     silence is moved onto the speech onset. Output: `words.jsonl`, `words.md`, `words.json` (~6 s for 40 s
-     of speech; on TTS speech with known times: median error 35 ms, 90 % within 82 ms, worst 155 ms).
-  2. `transcript.md`: each polished sentence matched to Whisper's words, from its first word's start to its
-     last one's end (`[~time]` when nothing matched: the live time).
-  3. `timeline.md` (everything in one list, ✏️ the drawings), `drawdoos.md` + `drawdoo-ops.jsonl` + `drawdoos\` (when
-     Drawdoo was used), and `frames\` + `frames.md`: screenshots from the video at clicks, finished drawings,
-     window changes, the words this / these / those / here, sentences and every 20 s. When several fall
-     within 1.5 s, the most exact moment is kept; clicks and those words also get crops around the pointer.
+- **recodoo, processing**: once the last voice chat has handed in its transcript, `mindoo process` (`process.rs`, a
+  process of its own) runs these steps in order:
+  1. **Whisper** (`python\recodoo_words.pyw`, `python\recodoo\words.py`, the one Python part, a process of its
+     own): faster-whisper `small` with its VAD and word timestamps on `voice.flac`. It runs on the GPU with the
+     memory free that is least busy (`nvidia-smi`, then `CUDA_VISIBLE_DEVICES`; the CPU if neither has 2.5 GB
+     free). A word that starts in a silence is moved onto the speech onset. Output: `words.jsonl`, `words.md`,
+     `words.json` (~6 s for 40 s of speech; on TTS speech with known times: median error 35 ms, 90 % within
+     82 ms, worst 155 ms).
+  2. `transcript.md`: each polished sentence matched to Whisper's words (`words.rs`: difflib's matching, ported),
+     from its first word's start to its last one's end (`[~time]` when nothing matched: the live time).
+  3. `timeline.md` (everything in one list: ✏️ the drawings, ⏸ ▶ the pauses), `drawdoos.md` + `drawdoo-ops.jsonl`
+     + `drawdoos\` (when Drawdoo was used), and `frames\` + `frames.md`: screenshots from the video at clicks,
+     finished drawings, window changes, the words this / these / those / here, sentences and every 20 s (none
+     while paused). When several fall within 1.5 s, the most exact moment is kept; clicks and those words also
+     get crops around the pointer. The frames come out of one ffmpeg pass (only the frames wanted, as pixels)
+     and are written as JPEGs with Skia.
   4. `voice.flac` into `screen.mkv` as its sound track (video copied, so frame times keep their meaning), then
      the move to `O:\Mindoos\raw\<session>`.
   5. **AI1**: `claude -p --model <ai1_model> --effort <ai1_effort> --no-session-persistence --settings
@@ -209,24 +237,24 @@ with the most usage left.
   6. The recodoo folder:
      - `recodoo-#####.md`: one more than the highest number ever given across all of `O:\Mindoos`, kept in
        `O:\Mindoos\.last-recodoo-number`.
-     - `screenshots\` (the frames AI1 embedded), AI1's other files, `recodoo.json`, `start-ai2.cmd`,
-       `raw stream.lnk`.
-  7. If `session.json` says `auto_ai2` (auto-execute), AI2 starts on the recodoo (`recodoo\ai2.py`, running the same
-     `ai2.ps1` as `start-ai2.cmd`). If AI1 failed, there is no recodoo and AI2 doesn't start.
-- **AI2**: `recodoo\ai2.ps1` runs in a new tab of the busiest Terminal window, opened by `recodoo\ai2.py`: from
-  `start-ai2.cmd` through `python\recodoo_ai2.pyw` (the tab left in front; log `state\ai2.log`), or by itself
-  after auto-execute (the focus given back).
+     - `screenshots\` (the frames AI1 embedded), AI1's other files, `recodoo.json` (with AI2's model and
+       effort), `start-ai2.cmd`, `raw stream.lnk`.
+  7. If `session.json` says `auto_ai2`, AI2 starts on the recodoo (`ai2.rs`, running the same `scripts\ai2.ps1`
+     as `start-ai2.cmd`). If AI1 failed, there is no recodoo and AI2 doesn't start.
+- **AI2**: `scripts\ai2.ps1` runs in a new tab of the busiest Terminal window, opened by `ai2.rs`: from
+  `start-ai2.cmd` through `bin\mindoo.exe ai2 <folder>` (the tab left in front; log `state\ai2.log`), or by itself
+  after auto-execute (the focus given back, the tab selected before selected again).
   - `start-ai2.cmd` used to run `wt -w 0 nt` itself. On 2026-11-28 that crashed Windows Terminal, closing
     every tab: a double-clicked .cmd's own console opens in a Terminal window of its own ("Let Windows
-    decide"), which was then "the window used last", closing as the .cmd ended. The .cmd now only starts the
-    pyw, which waits for that window to be gone before it opens the tab (tested by a double-click, with a
-    dummy AI2). Without the Python, the .cmd opens a new Terminal window instead (`-w new`, no such race).
-  - It runs in a profile-loaded pwsh: `claude-<c|b> [--model / --effort from ai2_model / ai2_effort] --name
-    <name> "<the recodoo>"`.
-  - Its folder is trusted first in both accounts' `.claude.json` (`recodoo\trust.py`: the entry the trust
-    dialog writes, unless the folder or one above it is trusted already), so no "Is this a project you trust?"
-    dialog stops it (2026-12-01: AI2 in C:\WORKSPACE\UMOD under claude-c). ai2_model / ai2_effort are set
-    because the account's default follows the last /model or model hotkey in any chat (that day: Sonnet).
+    decide"), which was then "the window used last", closing as the .cmd ended. The .cmd now only starts
+    `mindoo ai2`, which waits for that window to be gone before it opens the tab. Without `bin\mindoo.exe`, the
+    .cmd opens a new Terminal window instead (`-w new`, no such race).
+  - It runs in a profile-loaded pwsh: `claude-<c|b> [--model / --effort from recodoo.json, else ai2_model /
+    ai2_effort] --name <name> "<the recodoo>"`.
+  - Its folder is trusted first in both accounts' `.claude.json` (`trust.rs`: the entry the trust dialog writes,
+    unless the folder or one above it is trusted already), so no "Is this a project you trust?" dialog stops it
+    (2026-12-01: AI2 in C:\WORKSPACE\UMOD under claude-c). ai2_model / ai2_effort are set because the account's
+    default follows the last /model or model hotkey in any chat (that day: Sonnet).
   - The account is the one with the most usage left. Screenshot links are made absolute; a recodoo too long for
     a command line is passed as a pointer to the file.
 - **Explorer's active tab**: each Explorer tab is a shell window of its own with the window's HWND. The tab
@@ -237,40 +265,46 @@ with the most usage left.
 
 | Path | What |
 | --- | --- |
-| `python\s2t_daemon.pyw`, `python\s2t\` | The daemon: `daemon.py` (window, tooltips, controller), `chats.py`, `hold.py`, `deliver.py`, `obsidian.py`, `win.py`, `common.py` |
-| `python\recodoo_capture.pyw`, `python\recodoo_process.pyw`, `python\recodoo_words.pyw`, `python\recodoo_ai2.pyw` (start-ai2.cmd), `python\recodoo\` | recodoo: `session.py`, `capture.py`, `screen.py`, `uia.py`, `explorer.py`, `words.py` (Whisper), `process.py`, `ai2.py` (AI2 by itself), `ai2.ps1`, `drawdoo.py` (what Drawdoo drew) |
+| `bin\mindoo.exe` | The program (installed by `rust\install.ps1`, which asks the running daemon to quit and starts the new one) |
+| `rust\src\` | Its code: `main.rs`, `controller.rs`, `ui.rs`, `menu.rs`, `menuwin.rs`, `tooltip.rs`, `meter.rs`, `selection.rs`, `chats.rs`, `hold.rs`, `deliver.rs`, `obsidian.rs`, `accounts.rs`, `config.rs`, `modes.rs`, `shared.rs`, `util.rs`, `win.rs`; recodoo: `recodoo.rs`, `capture.rs`, `screen.rs`, `uia.rs`, `explorer.rs`, `drawdoo.rs`, `process.rs`, `words.rs`, `ai2.rs`, `trust.rs` |
+| `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`recodoo_test.py`, `capture_test.py`) |
+| `python\recodoo_words.pyw`, `python\recodoo\words.py`, `python\s2t\common.py` | Whisper's word times, the one Python part (`C:\Anaconda\envs\py312`) |
+| `scripts\ai2.ps1` | AI2's chat (account, model, effort, name, prompt) |
 | `config.ini` | Settings, read at each use (all modes) |
 | `settings.json` | The chats' `--settings` (voice, notifications, `CLAUDE_CODE_PLUGIN_DIRS` = `mod\`) |
 | `ai1-settings.json` | AI1's `--settings` (no hooks or mods, no auto memory) |
-| `prompts\markodoo.md`, `prompts\recodoo-ai1.md` | markodoo's instructions; AI1's instructions (`{{PROJECTS}}` from config.ini) |
+| `prompts\` | `markodoo.md`, `tidydoo.md`; `recodoo-ai1.md`: AI1's instructions (`{{PROJECTS}}` from config.ini) |
 | `mod\hooks\register.tsx` | The chats' mod; check with `claude plugin validate mod` |
 | `state\<id>.tab / .txt / .role / .stop / .release / .target / .submit` | Per chat: conhost pid; the mod's status and claude pid; tidydoo / markodoo / recodoo; the holder's stop; released; Obsidian marker; a test text the mod takes as if dictated |
-| `state\daemon.log`, `state\mod.log`, `state\notify-*.json` | Logs; balloons from the recodoo processing |
+| `state\daemon.log`, `state\mod.log`, `state\ai2.log`, `state\notify-*.json` | Logs; balloons from the recodoo processing |
 | `out\` | Results, picked up and deleted by the daemon |
-| `.old\2026-11-27 AHK version\`, `.old\2026-11-28 before tidydoo-markodoo-recodoo\` | The AutoHotkey version; the Python version before the renames |
+| `.old\` | Earlier versions: `2026-11-27 AHK version`, `2026-11-28 before tidydoo-markodoo-recodoo`, `2026-12-01 before rust port`, `2026-12-02 python before rust process` (the Python daemon, capture, processing and AI2) |
 
 Elsewhere:
 - The skill: `~\.claude-c\skills\speech2text-claude\SKILL.md` (reads the memory
   `voice-transcription-misspellings.md`).
-- AutoHotkey: `S2T_*` in `Functions AHK V1.ahk` (section "Mindoo (speech2text-claude): hotkeys to the Python
+- AutoHotkey: `S2T_*` in `Functions AHK V1.ahk` (section "Mindoo (speech2text-claude): hotkeys to the Rust
   daemon"; the AHK version below it in a `/* AHK VERSION */` block), and the hotkeys + `OnMessage(0x8532)` +
   `S2T_Send(0)` in Master.
 - AdHoc 0.12.0 (`🎙️N` / `📝N`).
+- Drawdoo: `C:\WORKSPACE\UMOD\crates\drawdoo` (`%LOCALAPPDATA%\Umodo\Drawdoo\drawdoo.exe`).
 - Sessions: `C:\Users\Anon\AppData\Local\Mindoo\raw` while recording, then `O:\Mindoos\raw`.
 - Mindoos: `O:\Mindoos`.
 
 ## Notes
 
-- Reprocess a session (e.g. after AI1 failed): `pythonw python\recodoo_process.pyw <raw session folder>`
-  (`--again` redoes Whisper, timeline and frames, `--no-ai1` stops before AI1). Whisper alone:
-  `python python\recodoo_words.pyw <session folder> [--device cpu|cuda:0|cuda:1]`.
+- Reprocess a session (e.g. after AI1 failed): `bin\mindoo.exe process <raw session folder>` (`--again` redoes
+  Whisper, timeline and frames, `--no-ai1` stops before AI1; log `process.log` in the session). Whisper alone:
+  `C:\Anaconda\envs\py312\python.exe python\recodoo_words.pyw <session folder> [--device cpu|cuda:0|cuda:1]`.
 - Whisper's settings are in `config.ini` `[recodoo]`:
   - `whisper_model`: `large-v3` is on disk too, slower and better with names.
   - `whisper_language`: `auto` for other languages.
   - `whisper_align=on`: WhisperX's wav2vec2 alignment instead of Whisper's own word times: steadier, but
     0.1 s late in the test.
-- Restart the daemon: post command 9 (or end its pythonw); the next hotkey starts it again. A chat left over
-  from a daemon that died is reused, but end the leftover chats after changing the mod (they run the old one).
+- Restart the daemon: `pwsh -File rust\install.ps1 -NoBuild` (or post command 9; the next hotkey starts it again).
+  A chat left over from a daemon that died is reused, but end the leftover chats after changing the mod (they run
+  the old one).
 - `disableAllHooks` in a chat's settings would also turn the mod off (tested); AI1 uses it on purpose.
-- Tests without speech: post the commands to the daemon's window, and write `state\<id>.submit` while a chat
-  records (it is taken as the transcript). Save and restore every clipboard format around it.
+- Tests without speech: the test daemon (`mindoo.exe --test`), the commands posted to its window, and
+  `state-test\<id>.submit` while a chat records (it is taken as the transcript); `rust\tests-manual\recodoo_test.py
+  [--keep]` does a whole recodoo session that way (AI1 left out). Save and restore every clipboard format around it.

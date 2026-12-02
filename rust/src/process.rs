@@ -1607,7 +1607,33 @@ pub fn notify(title: &str, text: &str, open: Option<&Path>) {
     );
 }
 
+/// mindoo process --start-ai2 <recodoo folder>...: start-ai2.cmd written again from recodoo.json (after a move of
+/// Mindoo's files; 2026-12-02: the old ones called the Python launcher).
+fn write_start_ai2(folders: &[String]) -> i32 {
+    let mut bad = 0;
+    for f in folders {
+        let folder = PathBuf::from(f);
+        let Some(j) = util::read_json(&folder.join("recodoo.json")) else {
+            bad += 1;
+            continue;
+        };
+        let cmd = start_ai2_cmd(
+            j["recodoo"].as_u64().unwrap_or(0) as u32,
+            j["project"].as_str().unwrap_or("UNKW"),
+            j["name"].as_str().unwrap_or(""),
+            j["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(&config::setting("recodoo", "ai2_default_cwd")),
+        );
+        if std::fs::write(folder.join("start-ai2.cmd"), cmd).is_err() {
+            bad += 1;
+        }
+    }
+    bad
+}
+
 pub fn main(args: &[String]) -> i32 {
+    if args.first().is_some_and(|a| a == "--start-ai2") {
+        return write_start_ai2(&args[1..]);
+    }
     let Some(src) = args.first().map(PathBuf::from) else { return 2 };
     let no_ai1 = args.iter().any(|a| a == "--no-ai1");
     let again = args.iter().any(|a| a == "--again");

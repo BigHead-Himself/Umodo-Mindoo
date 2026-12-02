@@ -52,15 +52,15 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
 
 ## Phases (tick when done; commit after each)
 
-- [ ] 1. Skeleton: config, log, accounts, win helpers, tooltips (manifest: comctl6 + DPI), IPC window, chats pool,
+- [x] 1. Skeleton: config, log, accounts, win helpers, tooltips (manifest: comctl6 + DPI), IPC window, chats pool,
       holder (`mindoo hold`), delivery, Obsidian markers. tidydoo / markodoo end to end in `--test`.
-- [ ] 2. Menu: full + reduced form, Skia drawing, hit tests, tooltips, sliders, dropdown, name edit (a small
+- [x] 2. Menu: full + reduced form, Skia drawing, hit tests, tooltips, sliders, dropdown, name edit (a small
       native edit box over the field), timer, meter; `mindoo shot` renders PNGs for checking.
-- [ ] 3. Selection context; pause/continue for dictation (mod parts).
-- [ ] 4. recodoo session (daemon side) in Rust, first with the Python capture/process processes.
+- [x] 3. Selection context; pause/continue for dictation (mod parts).
+- [x] 4. recodoo session (daemon side) in Rust, first with the Python capture/process processes.
 - [x] 5. capture in Rust (`mindoo capture`), with pause segments.
-- [ ] 6. process in Rust (`mindoo process`), AI1, recodoo folder, AI2 (`mindoo ai2`), trust; Whisper via Python.
-- [ ] 7. Switch-over: AHK (Master/Functions/Blender First/Auxiliary), install to `bin\`, README, memory, Python to
+- [x] 6. process in Rust (`mindoo process`), AI1, recodoo folder, AI2 (`mindoo ai2`), trust; Whisper via Python.
+- [x] 7. Switch-over: AHK (Master/Functions/Blender First/Auxiliary), install to `bin\`, README, memory, Python to
       `.old`.
 
 ## Status
@@ -105,7 +105,18 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   `recodoo_test.py --capture=rust --process=rust` PASS; Python vs Rust processing on the 3 real raw sessions
   (scratch copies): timeline/transcript/frames/drawdoos identical except the new pause wording; frames pixel-equal;
   AI1 (haiku low via MINDOO_SET_*) + build_folder into a scratch out_dir OK.
-- **Next**: ai2 launch check (non-intrusive), then `[recodoo] process=rust` + install + commit; then phase 7.
+  AI2: `mindoo ai2 --probe` counts Terminal tabs right (UIA); `mindoo ai2 <folder> --script <self-closing .ps1>
+  --no-focus` opened the tab in the 5-tab window with the right folder and cwd, reselected the old tab, focus back.
+  **Switched live: `[recodoo] process=rust`**, installed, committed dcdf0f6.
+- 2026-12-02 00:40 — **phase 7 done**: Python moved to `.old\2026-12-02 python before rust process\python` except
+  Whisper (`python\recodoo_words.pyw`, `recodoo\words.py` (voice_start inlined, no screen.py), `s2t\common.py`);
+  `recodoo.rs` uses Rust when `[recodoo] capture/process` = python but the .pyw is gone; start-ai2.cmd rewritten in
+  the 3 existing recodoo folders (`mindoo process --start-ai2 <folders>`); README rewritten for the Rust internals;
+  config.ini / mod / AHK (Functions, comments only, backup in Other AHK\![Discard Line]) comments updated;
+  `recodoo_test.py bin\mindoo.exe` PASS after the move. **The port is complete.**
+- Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
+  Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
+  only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).
 - (old) **Next (phase 5)**: port `python\recodoo\capture.py` + `screen.py` + `uia.py` + `explorer.py` + `drawdoo.py` to
   `mindoo capture <dir>` with the pause file honoured (input logging stops; ffmpeg screen + mic end and restart as
   segments `screen-002.mkv` / `voice-002.flac`, each with its own `start:`), then set `[recodoo] capture=rust`.

@@ -2,7 +2,7 @@ import type { Register } from 'claude-code'
 
 // speech2text-claude: the mod of the hidden dictation chats (C:\Users\Anon\speech2text-claude, README.md there).
 // Loaded only in those chats: their session settings (settings.json there) set CLAUDE_CODE_PLUGIN_DIRS to
-// this folder, and the daemon (python\s2t\chats.py) sets S2T_ID, the chat's id. Without S2T_ID the mod does
+// this folder, and the daemon (rust\src\chats.rs, bin\mindoo.exe) sets S2T_ID, the chat's id. Without S2T_ID the mod does
 // nothing.
 //
 // One chat, one recording. Each chat runs in a headless console (no window); the daemon holds Space in it
@@ -13,11 +13,10 @@ import type { Register } from 'claude-code'
 // 3. Recording ends: the daemon writes state\<id>.release. Claude Code sends the transcript by itself
 //    (voice.autoSubmit, 3 words or more); a shorter one is taken from the box once it has been quiet 3 s.
 // 4. The transcript, by role:
-//    - tidydoo: sent as "/speech2text-claude <transcript>" (the prompt from the box is dropped and sent again that
-//      way, so Claude Code loads the skill itself; Haiku asked with the plain word took the dictation for a
-//      request to carry out in 3 tries of 5). The skill tidies it and Writes it into out\.
-//    - markodoo: one completion ($.model.complete, [markodoo] model / effort in config.ini: Sonnet, medium;
-//      prompts\markodoo.md as its system prompt), written into out\clip-<id>.txt.
+//    - tidydoo / markodoo: one completion (compose: $.model.complete with the menu's model / effort, else [tidydoo]
+//      / [markodoo] in config.ini; prompts\tidydoo.md / markodoo.md as its system prompt; the selection as context),
+//      written into out\clip-<id>.txt. (Until 2026-12-01 tidydoo was sent as "/speech2text-claude <transcript>" for
+//      the skill.)
 //    - recodoo: nothing is sent; the transcript as it grew in the box (interim) and the final one go into
 //      <session>\voice\<id>.jsonl, which the recodoo processing reads.
 //    The daemon picks up out\ files (clipboard, or the Obsidian marker).

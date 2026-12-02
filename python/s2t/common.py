@@ -1,6 +1,8 @@
 """Shared paths, settings, logging and account choice for Mindoo (tidydoo, markodoo, recodoo).
 
-Everything here is plain Python (no Win32), so the recodoo capture and processing scripts can import it too.
+Everything here is plain Python (no Win32). Since 2026-12-02 Mindoo is Rust (rust\\, bin\\mindoo.exe) except
+Whisper's word times (recodoo\\words.py, recodoo_words.pyw), the one user of this file; the rest of the old Python
+is in .old\\2026-12-02 python before rust process.
 """
 from __future__ import annotations
 

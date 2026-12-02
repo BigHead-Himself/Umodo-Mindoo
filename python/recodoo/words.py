@@ -2,7 +2,8 @@
 
     python recodoo_words.pyw <session folder> [--device auto|cpu|cuda:<n>] [--why <why that device>]
 
-The processing (process.py, Session.run_words) starts it after every session, on the least burdened of the
+The processing (mindoo.exe process: rust/src/process.rs, run_words; since 2026-12-02 everything else of Mindoo is
+Rust, the old Python in .old) starts it after every session, on the least burdened of the
 GPUs (pick_device: nvidia-smi; the GPU is chosen by CUDA_VISIBLE_DEVICES in PCI bus order) or on the CPU when
 no GPU has the memory free. The voice chats (Claude Code's voice mode) give the better text but no word
 times; this gives every word a time on the session clock: faster-whisper ([recodoo] whisper_model, default
@@ -30,6 +31,20 @@ import traceback
 from pathlib import Path
 
 from s2t.common import log as common_log, read_json, setting, write_json, write_text
+
+AUDIO_BUFFER_MS = 50  # DirectShow delivers the microphone in packets this long; a packet's time stamp is its end
+
+
+def voice_start(folder: Path) -> float | None:
+    """The epoch time of voice.flac's first sample: the first packet's arrival (the "start: <epoch>" of the last
+    ffmpeg run in voice.log) minus its length (as rust/src/screen.rs voice_start; capture.json has it too)."""
+    try:
+        text = (Path(folder) / 'voice.log').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    starts = re.findall(r'Input #0,.*?\n\s*Duration: [^,]+, start: ([0-9.]+)', text)
+    return round(float(starts[-1]) - AUDIO_BUFFER_MS / 1000, 4) if starts else None
+
 
 CREATE_NO_WINDOW = 0x08000000
 SR = 16000
@@ -267,11 +282,10 @@ def main(argv: list[str]) -> int:
         os.environ['CUDA_VISIBLE_DEVICES'] = dev.split(':', 1)[1]
     info = {'model': model_name, 'device': dev, 'why': why, 'language': language or 'auto', 'started': t0}
     try:
-        from recodoo import screen
         cap = read_json(folder / 'capture.json', {}) or {}
         sess = read_json(folder / 'session.json', {}) or {}
         epoch0 = float(cap.get('epoch0') or sess.get('start') or 0)
-        astart = (cap.get('voice') or {}).get('start') or screen.voice_start(folder)
+        astart = (cap.get('voice') or {}).get('start') or voice_start(folder)
         voice = folder / 'voice.flac'
         if not voice.exists() or not astart or not epoch0:
             raise RuntimeError(f'no voice.flac, or no time for it (voice start {astart}, session start {epoch0})')

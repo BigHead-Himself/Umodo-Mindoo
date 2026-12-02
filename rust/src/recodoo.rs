@@ -89,16 +89,17 @@ fn update_json(s: &Session, f: impl FnOnce(&mut serde_json::Map<String, serde_js
     let _ = util::write_json(&session_json(s), &serde_json::Value::Object(info));
 }
 
-/// The capture and the processing: the Python scripts until their Rust ports are switched on
-/// (`[recodoo] capture` / `process` = rust).
+/// The capture and the processing: `mindoo capture` / `mindoo process`. The old Python scripts only when
+/// `[recodoo] capture` / `process` = python and they are back in python\ (they went to .old on 2026-12-02).
 fn helper_command(what: &str, dir: &std::path::Path) -> Command {
-    let mut c = if config::setting("recodoo", what) == "rust" {
+    let pyw = config::python_dir().join(format!("recodoo_{what}.pyw"));
+    let mut c = if config::setting("recodoo", what) != "python" || !pyw.exists() {
         let mut c = Command::new(std::env::current_exe().unwrap_or_else(|_| "mindoo.exe".into()));
         c.arg(what).arg(dir);
         c
     } else {
         let mut c = Command::new(config::PYTHONW);
-        c.args(["-X", "utf8"]).arg(config::python_dir().join(format!("recodoo_{what}.pyw"))).arg(dir).current_dir(config::python_dir());
+        c.args(["-X", "utf8"]).arg(pyw).arg(dir).current_dir(config::python_dir());
         c
     };
     // the balloons (notify-*.json) and logs go to this instance's state folder (state-test in a test instance)
