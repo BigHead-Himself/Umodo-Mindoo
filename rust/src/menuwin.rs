@@ -109,7 +109,10 @@ fn layered(class: &str, click_through: bool) -> F::HWND {
         ex |= W::WS_EX_TRANSPARENT;
     }
     let hwnd = unsafe { W::CreateWindowExW(ex, c.as_ptr(), t.as_ptr(), W::WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
-    unsafe { W::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+    // Out of screen recordings (recodoo's), except in a test instance (its screenshots check the menu).
+    if !config::test() {
+        unsafe { W::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+    }
     hwnd
 }
 
@@ -463,7 +466,17 @@ impl MenuWin {
                     return;
                 }
                 self.last_sig = sig;
+                let old_h = self.pic.height;
                 self.pic = menu::full(&v);
+                // Grown (the recodoo rows): still inside the screen.
+                if self.pic.height != old_h && self.drag.is_none() {
+                    let m = menu::margin(s) as i32;
+                    let [l, t, r, b] = win::work_area(self.pos.0 + m, self.pos.1 + m, false);
+                    let (pw, ph) = (self.pic.width - 2 * m, self.pic.height - 2 * m);
+                    let px = (self.pos.0 + m).clamp(l + 4, (r - pw - 4).max(l));
+                    let py = (self.pos.1 + m).clamp(t + 4, (b - ph - 4).max(t));
+                    self.pos = (px - m, py - m);
+                }
             }
             Form::Reduced => {
                 let pos = self.widget_pos.unwrap_or_else(|| self.widget_default());

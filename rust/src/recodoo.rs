@@ -441,6 +441,9 @@ impl Recodoo {
             j.insert("paused_s".into(), ((s.paused_total.as_secs_f64() * 10.0).round() / 10.0).into());
         });
         let mut cmd = helper_command("process", &s.dir);
+        if config::test() {
+            cmd.arg("--no-ai1"); // a test instance stops before AI1 (no recodoo, no usage)
+        }
         match win::spawn(&mut cmd, false) {
             Ok(p) => {
                 util::log(&format!("recodoo {}: processing (pid {})", s.id, p.id()));

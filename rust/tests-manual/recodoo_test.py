@@ -1,0 +1,116 @@
+r"""Manual test of a recodoo session in a --test daemon (phase 4: the Rust session with the capture and processing
+processes): start (13 + 18), the voice chat records (a transcript handed in through .submit), pause and continue
+(19), send (16); then the session folder: session.json (pauses, choices), voice\, the processing (--no-ai1 in a
+test instance). The raw folder it makes is deleted at the end (it holds a screen recording and key presses).
+C:\Anaconda\envs\py312\python.exe recodoo_test.py [mindoo.exe]
+"""
+import ctypes
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(r'C:\Users\Anon\speech2text-claude')
+STATE = ROOT / 'state-test'
+EXE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'rust' / 'target' / 'debug' / 'mindoo.exe'
+u = ctypes.windll.user32
+u.FindWindowW.restype = ctypes.c_void_p
+u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+u.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+
+
+def post(cmd):
+    u.PostMessageW(u.FindWindowW('S2T_Daemon_Test', None), 0x8531, cmd, 0)
+
+
+def fields(p):
+    try:
+        return dict(l.split('=', 1) for l in p.read_text(encoding='utf-8').splitlines() if '=' in l)
+    except OSError:
+        return {}
+
+
+def wait(cond, secs, what):
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        r = cond()
+        if r:
+            return r
+        time.sleep(0.2)
+    raise TimeoutError(what)
+
+
+def voice_chats(session):
+    out = []
+    for p in STATE.glob('*.role'):
+        r = fields(p)
+        if r.get('role') == 'recodoo' and r.get('session', '').endswith(session):
+            out.append((int(r.get('chunk', 0)), p.stem))
+    return [c for _, c in sorted(out)]
+
+
+def log_lines(since):
+    return [l for l in (STATE / 'daemon.log').read_text(encoding='utf-8').splitlines() if l[:23] >= since]
+
+
+def main():
+    staging = Path(r'C:\Users\Anon\AppData\Local\Mindoo\raw')
+    before = set(staging.glob('*')) if staging.exists() else set()
+    t_start = time.strftime('%Y-%m-%d %H:%M:%S')
+    p = subprocess.Popen([str(EXE), '--test'])
+    ok = True
+    sess = None
+    try:
+        wait(lambda: u.FindWindowW('S2T_Daemon_Test', None), 10, 'daemon')
+        wait(lambda: any(fields(t).get('status') == 'ready' for t in STATE.glob('*.txt') if t.stem.isdigit()), 90, 'ready chat')
+        time.sleep(1.6)
+        post(13)
+        time.sleep(0.2)
+        post(18)
+        sess = wait(lambda: next((d for d in staging.glob('*') if d not in before), None), 20, 'session folder')
+        print('session', sess.name)
+        a = wait(lambda: (voice_chats(sess.name) or [None])[0], 30, 'voice chunk 1')
+        print('voice chunk 1 in', a)
+        (STATE / f'{a}.submit').write_text('this is a test of the recodoo pause, nothing to do', encoding='utf-8')
+        time.sleep(3)
+        post(19)  # pause
+        wait(lambda: (sess / 'pause').exists(), 5, 'pause file')
+        print('paused; pause file there')
+        time.sleep(2)
+        post(19)  # continue
+        b = wait(lambda: next((c for c in voice_chats(sess.name) if c != a), None), 40, 'voice chunk 2')
+        print('voice chunk 2 in', b, '; pause file gone:', not (sess / 'pause').exists())
+        (STATE / f'{b}.submit').write_text('second chunk after the pause', encoding='utf-8')
+        time.sleep(3)
+        post(16)  # send
+        raw = Path(r'O:\Mindoos\raw') / sess.name
+        wait(lambda: raw.exists() and (raw / 'session.json').exists(), 240, 'processing moved the session to O:')
+        info = json.loads((raw / 'session.json').read_text(encoding='utf-8'))
+        print('session.json:', {k: info.get(k) for k in ('status', 'pauses', 'project', 'name', 'ai2_model', 'ai2_effort', 'paused_s', 'duration_s', 'daemon')})
+        print('voice files:', sorted(x.name for x in (raw / 'voice').iterdir()))
+        ok &= len(info.get('pauses') or []) == 1 and 'end' in info['pauses'][0]
+        ok &= info.get('ai2_model') == 'opus'
+    except Exception as e:
+        ok = False
+        print('FAILED:', e)
+    finally:
+        post(9)
+        time.sleep(1)
+        if p.poll() is None:
+            p.kill()
+        for t in STATE.glob('*.tab'):
+            pid = fields(t).get('conhost')
+            if pid:
+                subprocess.run(['taskkill', '/T', '/F', '/PID', pid], capture_output=True)
+    print('\n'.join(log_lines(t_start)[-30:]))
+    if sess is not None:
+        for d in (sess, Path(r'O:\Mindoos\raw') / sess.name):
+            if d.exists():
+                shutil.rmtree(d, ignore_errors=True)
+                print('deleted', d)
+    print('PASS' if ok else 'FAIL')
+
+
+main()
