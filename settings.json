@@ -1,0 +1,9 @@
+{
+  "voice": { "enabled": true, "mode": "hold", "autoSubmit": true },
+  "preferredNotifChannel": "notifications_disabled",
+  "autoMemoryEnabled": false,
+  "spinnerTipsEnabled": false,
+  "env": {
+    "CLAUDE_CODE_PLUGIN_DIRS": "C:\\Users\\Anon\\speech2text-claude\\mod"
+  }
+}

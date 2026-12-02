@@ -1,0 +1,58 @@
+# Mindoo AI2: opens a recodoo (the task file) in a new, visible Claude Code chat named after it.
+#
+# ai2.py runs this in a new tab of the Windows Terminal window with the most tabs: for start-ai2.cmd in each
+# recodoo folder (O:\Mindoos\<PROJECT>__<name>, through recodoo_ai2.pyw), and by itself after a recodoo session
+# started with CapsLock & RAlt:
+#   wt -w 0 nt -p "PowerShell 7" -d <cwd from recodoo.json> pwsh -NoExit -File ai2.ps1 <recodoo folder>
+# It loads the PowerShell profile (claude-c / claude-b, ~\.claude-accounts.ps1), so the chat is an ordinary one
+# of the user's: a C<N>/B<N> tab, in /resume, named <name> (--name). The account: the one with the most usage
+# left (as the hidden chats choose it). The prompt: the recodoo itself (front matter off, screenshot links made
+# absolute), or a pointer to it when it is too long for a command line.
+param([Parameter(Mandatory)][string]$Folder)
+
+$Folder = (Resolve-Path -LiteralPath $Folder).Path
+$j = Get-Content -LiteralPath (Join-Path $Folder 'recodoo.json') -Raw | ConvertFrom-Json
+$md = Join-Path $Folder $j.file
+
+function Get-UsageLeft([string]$Account) {
+    try { $u = Get-Content (Join-Path $HOME ".claude-$Account\usage\latest.json") -Raw -ErrorAction Stop | ConvertFrom-Json }
+    catch { return -1 }
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $used = 0.0
+    foreach ($w in 'five_hour', 'seven_day') {
+        $x = $u.$w
+        if ($x -and $null -ne $x.used_percentage -and [double]$x.resets_at -gt $now) { $used = [Math]::Max($used, [double]$x.used_percentage) }
+    }
+    return 100 - $used
+}
+$acc = if ((Get-UsageLeft 'b') -gt (Get-UsageLeft 'c')) { 'b' } else { 'c' }
+
+# [recodoo] ai2_model / ai2_effort in config.ini (empty: the account's own default model and effort)
+function Get-RecodooSetting([string]$Key) {
+    $ini = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'config.ini'
+    $sec = ''
+    foreach ($l in (Get-Content -LiteralPath $ini -Encoding utf8 -ErrorAction SilentlyContinue)) {
+        if ($l -match '^\s*\[(.+?)\]\s*$') { $sec = $Matches[1]; continue }
+        if ($sec -eq 'recodoo' -and $l -match "^\s*$Key\s*=\s*([^;]*?)\s*(;.*)?$") { return $Matches[1] }
+    }
+    return ''
+}
+$extra = @()
+$m = Get-RecodooSetting 'ai2_model'; if ($m) { $extra += '--model', $m }
+$e = Get-RecodooSetting 'ai2_effort'; if ($e) { $extra += '--effort', $e }
+
+$text = Get-Content -LiteralPath $md -Raw
+$text = $text -replace '(?s)\A---\r?\n.*?\r?\n---\r?\n\s*', ''
+$shots = (Join-Path $Folder 'screenshots') -replace '\\', '/'
+$text = $text.Replace('](screenshots/', "]($shots/")
+$header = "This is recodoo $('{0:d5}' -f [int]$j.recodoo) ($md): a task I recorded with Mindoo (my voice, screen and actions), " +
+          "written up by another AI (AI1). Please carry it out. Its screenshots are in $($Folder)\screenshots (the links below " +
+          "point there; open the ones that matter with Read). The raw recording ($($j.raw)) has timeline.md and transcript.md if you need more context."
+$prompt = "$header`n`n$text"
+if ($prompt.Length -gt 24000) {
+    $prompt = "$header`n`nThe recodoo is long: read $md first, then carry it out."
+}
+
+if ($j.cwd -and (Test-Path -LiteralPath $j.cwd)) { Set-Location -LiteralPath $j.cwd }
+Write-Host "Recodoo $('{0:d5}' -f [int]$j.recodoo): $($j.title) -> claude-$acc $($extra -join ' '), chat '$($j.name)'" -ForegroundColor DarkGray
+& "claude-$acc" @extra --name $j.name $prompt

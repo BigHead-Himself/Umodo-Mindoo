@@ -1,0 +1,7 @@
+state/
+out/
+.old/
+bin/
+rust/target/
+__pycache__/
+*.pyc

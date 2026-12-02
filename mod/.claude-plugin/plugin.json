@@ -1,0 +1,5 @@
+{
+  "name": "s2t-window",
+  "version": "0.1.0",
+  "description": "Chats of the hidden speech2text-claude dictation window: puts speech2text-claude on top of each prompt, sends short dictations, reports to AutoHotkey through state files, exits once answered, and allows only the tools the skill needs."
+}
