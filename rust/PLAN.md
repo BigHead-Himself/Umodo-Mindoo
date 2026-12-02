@@ -89,7 +89,9 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   segments `screen-002.mkv` / `voice-002.flac`, each with its own `start:`), then set `[recodoo] capture=rust`.
   Then phase 6 (process; keep reading `selection.txt`, session.json project/name/ai2_*; segments), then 7 (README
   rewrite, Python except words.py to `.old`, memory).
-- Not done / known gaps: the Python capture ignores the pause file (a recodoo pause stops the voice only); the menu's
+- Not done / known gaps: the Python capture honours the pause file only for its streams (input, mouse, windows,
+  browser, Explorer, clipboard, drawdoo: nothing written; "pause"/"continue" in input.jsonl); its ffmpeg screen and
+  microphone recordings go on (Whisper hears the paused part) until the Rust capture; the menu's
   name field has no mouse selection (caret at the end, arrows/Home/End/Backspace/Delete, Ctrl+V); no keyboard
   navigation of the menu.
 

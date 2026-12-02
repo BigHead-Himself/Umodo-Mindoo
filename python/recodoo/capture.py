@@ -93,15 +93,21 @@ class Clock:
         return round((time.perf_counter() - self.p0) * 1000, 1)
 
 
+PAUSED = threading.Event()  # the session's pause file (Mindoo's menu, 2026-12-01): no input, windows, clipboard...
+
+
 class Stream:
-    """One JSON-lines file, written from any thread, flushed every second by the main loop."""
+    """One JSON-lines file, written from any thread, flushed every second by the main loop. Nothing is written
+    while PAUSED (the screen and microphone recordings go on until the Rust capture, which pauses them too)."""
 
     def __init__(self, path: Path):
         self.f = open(path, 'a', encoding='utf-8', buffering=1 << 16)
         self.lock = threading.Lock()
         self.count = 0
 
-    def write(self, rec) -> None:
+    def write(self, rec, force: bool = False) -> None:
+        if PAUSED.is_set() and not force:
+            return
         line = json.dumps(rec, ensure_ascii=False, separators=(',', ':')) + '\n'
         with self.lock:
             self.f.write(line)
@@ -505,8 +511,18 @@ class Capture:
         stop_file = self.dir / 'stop'
         max_s = float(setting('recodoo', 'max_minutes') or 60) * 60
         voice_ok = self.recorder.aproc is not None
+        pause_file = self.dir / 'pause'
         while not stop_file.exists() and time.perf_counter() - self.clock.p0 < max_s + 30:
             time.sleep(0.25)
+            if pause_file.exists() != PAUSED.is_set():
+                ev = 'pause' if pause_file.exists() else 'continue'
+                if ev == 'pause':
+                    self.s['input'].write({'t': self.clock.t(), 'ev': ev}, force=True)
+                    PAUSED.set()
+                else:
+                    PAUSED.clear()
+                    self.s['input'].write({'t': self.clock.t(), 'ev': ev}, force=True)
+                self.log(f'{ev} (pause file)')
             if int(time.perf_counter() * 4) % 4 == 0:
                 for s in self.s.values():
                     s.flush()
