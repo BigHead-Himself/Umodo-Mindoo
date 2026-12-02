@@ -40,6 +40,7 @@ fn cmd_name(cmd: u32) -> &'static str {
         16 => "send (Esc & Space)",
         17 => "menu (CapsLock & Space)",
         18 => "start key let go",
+        19 => "pause / continue",
         1 => "old CapsLock & Space (tidydoo)",
         3 => "old CapsLock & RAlt (recodoo)",
         _ => "?",
@@ -213,6 +214,7 @@ impl Controller {
                     self.flash("AI2 by itself: only during a recodoo session", 2.0);
                 }
             }
+            19 => self.pause_continue(),
             18 => {
                 if let Some(p) = &mut self.pending {
                     p.released = true;

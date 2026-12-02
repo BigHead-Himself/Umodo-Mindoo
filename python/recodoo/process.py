@@ -826,6 +826,9 @@ def build_folder(s: Session, acct: str) -> Path:
             'summary': meta.get('summary', ''), 'cwd': cwd, 'created': time.time(), 'session': s.info.get('id', s.dir.name),
             'raw': str(s.dir), 'screenshots': used, 'files': extra, 'ai1': {'account': acct, 'model': setting('recodoo', 'ai1_model'),
                                                                                'effort': setting('recodoo', 'ai1_effort')}}
+    # AI2's model and effort chosen in the Rust daemon's menu (session.json), else config.ini's (2026-12-01)
+    info['ai2_model'] = s.info.get('ai2_model') or setting('recodoo', 'ai2_model')
+    info['ai2_effort'] = s.info.get('ai2_effort') or setting('recodoo', 'ai2_effort')
     write_json(folder / 'recodoo.json', info)
     (folder / 'start-ai2.cmd').write_text(start_ai2_cmd(n, project, name, cwd), encoding='utf-8', newline='')
     try:

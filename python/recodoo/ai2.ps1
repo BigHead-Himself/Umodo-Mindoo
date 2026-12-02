@@ -38,8 +38,9 @@ function Get-RecodooSetting([string]$Key) {
     return ''
 }
 $extra = @()
-$m = Get-RecodooSetting 'ai2_model'; if ($m) { $extra += '--model', $m }
-$e = Get-RecodooSetting 'ai2_effort'; if ($e) { $extra += '--effort', $e }
+# recodoo.json's ai2_model / ai2_effort first (the menu's choice for this recodoo, 2026-12-01)
+$m = if ($j.ai2_model) { $j.ai2_model } else { Get-RecodooSetting 'ai2_model' }; if ($m) { $extra += '--model', $m }
+$e = if ($j.ai2_effort) { $j.ai2_effort } else { Get-RecodooSetting 'ai2_effort' }; if ($e) { $extra += '--effort', $e }
 
 $text = Get-Content -LiteralPath $md -Raw
 $text = $text -replace '(?s)\A---\r?\n.*?\r?\n---\r?\n\s*', ''

@@ -34,6 +34,11 @@ Session {{SESSION}}, started {{START}}, {{DURATION}} s long.
 - `input.jsonl`, `mouse.jsonl` (`[t, x, y]` of the pointer while it moves), `windows.jsonl`, `browser.jsonl`,
   `explorer.jsonl`, `clipboard.jsonl` (+ `clipboard\`), `words.jsonl` - the raw streams (t = milliseconds
   from the start), only if you need more detail.
+- `selection.txt` (+ `selection.png`; only when there is one) - what the user had selected (copied) in the
+  window in front when they started the session: often what "this" means at the start. `session.json` says
+  where it came from (`selection`).
+- `session.json` - `project` and `name`, when not empty, were chosen by the user in Mindoo's menu: use them as the
+  recodoo's project and name. `pauses` lists the times the user paused the recording (nothing was captured then).
 - `screen.mkv` (the recording, with the voice as its sound track) and `voice.flac` (the microphone) - you
   can't watch or hear them; the frames and words come from them.
 

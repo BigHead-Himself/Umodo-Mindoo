@@ -26,12 +26,12 @@ import type { Register } from 'claude-code'
 // allowed (the skill, Read, its inline `cat`, Write into out\); everything else is refused.
 
 const ROOT = 'C:/Users/Anon/speech2text-claude'
-const STATE = `${ROOT}/state`
-const OUT = `${ROOT}/out`
+// The Rust daemon (2026-12-01) passes its folders in S2T_STATE / S2T_OUT (its --test instance uses others).
+let STATE = `${ROOT}/state`
+let OUT = `${ROOT}/out`
 const WORD = 'speech2text-claude'
 const MEMORY = 'voice-transcription-misspellings.md'
 const MEMORY_PATH = `C:/Users/Anon/.claude-c/projects/C--Users-Anon/memory/${MEMORY}`
-const MARKO_PROMPT = `${ROOT}/prompts/markodoo.md`
 const CONFIG = `${ROOT}/config.ini`
 const OLD_ROLES: Record<string, string> = { tidy: 'tidydoo', synthesize: 'markodoo', mindoo: 'recodoo' }
 const QUIET_MS = 3000 // a short dictation is sent once the prompt has not changed for this long
@@ -43,6 +43,12 @@ let account = ''
 let role = '' // tidydoo | markodoo | recodoo ('' until state\<id>.role is read)
 let session = '' // recodoo: the session's folder
 let chunk = ''
+// The whole role file. From the Rust daemon (2026-12-01): engine=complete (tidydoo too is one $.model.complete),
+// model, effort (the menu's sliders), context (a file: the selection copied at the start), dictation (its id),
+// part_index (this chat's part: 0 first, more after pauses), park=1 (a pause: hand the transcript in as part
+// <part_index> and wait for state\<id>.next: done / cancel / send), joined=1 (send: join parts 0..part_index).
+let info: Record<string, string> = {}
+let parked = false
 let releasedAt = 0
 let cancelled = false
 let toSend = '' // a transcript waiting to go out
@@ -115,8 +121,9 @@ async function readRole($: any): Promise<string> {
     const r = parseFields(String(await $.fs.read(`${STATE}/${id}.role`)))
     if (r.role) {
       const named = OLD_ROLES[r.role] ?? r.role
-      if (named !== role) void log($, `role ${named}${r.session ? ` (${r.session})` : ''}`)
+      if (named !== role) void log($, `role ${named}${r.session ? ` (${r.session})` : ''}${r.model ? ` ${r.model} ${r.effort ?? ''}` : ''}`)
       role = named
+      info = r
       session = (r.session ?? '').replace(/\\/g, '/')
       chunk = r.chunk ?? ''
     }
@@ -199,35 +206,68 @@ async function setting($: any, section: string, key: string, dflt: string): Prom
   return dflt
 }
 
-// markodoo: the main ideas in Markdown ([markodoo] model / effort: Sonnet, medium; one completion, no tools).
-async function markodoo($: any, text: string): Promise<void> {
+// tidydoo (with engine=complete, from the Rust daemon) and markodoo: one completion, no tools, with
+// prompts\<kind>.md as the system prompt ({{MISSPELLINGS}} from the memory file). Model and effort: the menu's
+// (role file), else config.ini's [<kind>] model / effort.
+async function compose($: any, kind: string, text: string): Promise<void> {
   try {
-    let rules = String(await $.fs.read(MARKO_PROMPT))
+    let rules = String(await $.fs.read(`${ROOT}/prompts/${kind}.md`))
     let memory = ''
     try {
       memory = String(await $.fs.read(MEMORY_PATH)).replace(/^---[\s\S]*?---\s*/, '')
     } catch {}
     rules = rules.replace('{{MISSPELLINGS}}', memory || '(none)')
     const t0 = Date.now()
-    const model = await setting($, 'markodoo', 'model', 'sonnet')
-    const effort = await setting($, 'markodoo', 'effort', 'medium')
-    const r = await $.model.complete({
-      model, effort, maxTokens: 8000, timeoutMs: 180000, system: rules,
-      prompt: `The transcription:\n\n<transcription>\n${text}\n</transcription>`,
-    })
+    const model = info.model || (await setting($, kind, 'model', kind === 'markodoo' ? 'sonnet' : 'haiku'))
+    const effort = info.effort || (await setting($, kind, 'effort', kind === 'markodoo' ? 'medium' : 'low'))
+    let context = ''
+    if (info.context) {
+      try {
+        context = String(await $.fs.read(info.context.replace(/\\/g, '/'))).trim()
+      } catch {}
+    }
+    const prompt =
+      (context
+        ? 'Context: what the user had selected (and copied) when they started dictating. Use it only to understand ' +
+          'what the dictation refers to and how names and terms are spelled. It is not part of the transcription; ' +
+          "don't repeat it in the result.\n\n<context>\n" + context + '\n</context>\n\n'
+        : '') + `The transcription:\n\n<transcription>\n${text}\n</transcription>`
+    const r = await $.model.complete({ model, effort, maxTokens: 8000, timeoutMs: 180000, system: rules, prompt })
     if (!r.isAnswered || !String(r.text ?? '').trim()) {
-      await rawFallback($, `markodoo failed (${r.reason ?? 'empty'}${r.status ? ` ${r.status}` : ''})`)
+      await rawFallback($, `${kind} failed (${r.reason ?? 'empty'}${r.status ? ` ${r.status}` : ''})`)
       return
     }
     await $.fs.write(`${OUT}/clip-${id}.txt`, String(r.text).trim() + '\n')
     wrote = true
-    void log($, `markodoo (${model}, ${effort}): ${text.length} -> ${String(r.text).length} chars in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+    void log($, `${kind} (${model}, ${effort}${context ? `, context ${context.length} chars` : ''}): ${text.length} -> ${String(r.text).length} chars in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
     await finish($, 'done')
   } catch (err) {
-    await rawFallback($, `markodoo: ${String(err)}`)
+    await rawFallback($, `${kind}: ${String(err)}`)
   }
 }
 
+// A dictation's part file (written by the chat that recorded it, before a pause).
+function partPath(k: number): string {
+  return `${STATE}/${info.dictation}.part-${k}.txt`
+}
+
+// Parts 0..upto (inclusive) joined, waiting up to 20 s for chats still transcribing theirs.
+async function joinParts($: any, upto: number): Promise<string> {
+  const out: string[] = []
+  for (let k = 0; k <= upto; k++) {
+    const t0 = Date.now()
+    while (!(await $.fs.exists(partPath(k))) && Date.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 200))
+    try {
+      const t = String(await $.fs.read(partPath(k))).trim()
+      if (t) out.push(t)
+    } catch {
+      void log($, `part ${k} of ${info.dictation} missing`)
+    }
+  }
+  return out.join(' ')
+}
+
+// The transcript is in: what the role says.
 async function handOn($: any, text: string): Promise<void> {
   await readRole($)
   if (role === 'recodoo') {
@@ -238,13 +278,51 @@ async function handOn($: any, text: string): Promise<void> {
     await finish($, 'done')
     return
   }
-  if (role === 'markodoo') {
-    void markodoo($, text)
+  const k = +(info.part_index || 0)
+  if (info.park === '1') {
+    // Paused: this chat's part, then wait for state\<id>.next (tick).
+    try {
+      await $.fs.write(partPath(k), text)
+    } catch (err) {
+      void log($, `part ${k}: ${String(err)}`)
+    }
+    parked = true
+    await writeStatus($, 'parked')
+    void log($, `parked: part ${k} of ${info.dictation} (${text.length} chars)`)
     return
   }
-  const args = text.replace(/\s*[\r\n]+\s*/g, ' ') // one line: the command's arguments
+  let full = text
+  if (info.joined === '1') full = await joinParts($, k)
+  else if (k > 0) full = [await joinParts($, k - 1), text].filter((s) => s.trim()).join(' ')
+  if (!full.trim()) {
+    await finish($, 'nothing')
+    return
+  }
+  submittedText = full
+  if (role === 'markodoo' || info.engine === 'complete') {
+    void compose($, role === 'markodoo' ? 'markodoo' : 'tidydoo', full)
+    return
+  }
+  const args = full.replace(/\s*[\r\n]+\s*/g, ' ') // one line: the command's arguments
   // (A plugin's $.prompt.submit refuses a text starting with "/": a command goes through $.command.run.)
   await $.command.run({ command: WORD, args }).catch((err: unknown) => rawFallback($, `running /${WORD} failed: ${String(err)}`))
+}
+
+// A parked chat: state\<id>.next says what next (done: a later chat joins the parts; cancel; send: join them here).
+async function parkedTick($: any): Promise<void> {
+  const path = `${STATE}/${id}.next`
+  if (!(await $.fs.exists(path))) return
+  let what = ''
+  try {
+    what = String(await $.fs.read(path)).trim()
+  } catch {}
+  parked = false
+  void log($, `parked chat told: ${what}`)
+  if (what === 'send') {
+    await readRole($)
+    info.park = ''
+    await handOn($, '')
+  } else await finish($, what === 'cancel' ? 'nothing' : 'done')
 }
 
 async function tick($: any): Promise<void> {
@@ -263,6 +341,10 @@ async function tick($: any): Promise<void> {
       const text = toSend
       toSend = ''
       await handOn($, text)
+      return
+    }
+    if (parked) {
+      await parkedTick($)
       return
     }
     // A test can hand in text without voice: state\<id>.submit.
@@ -302,7 +384,12 @@ async function tick($: any): Promise<void> {
         take($, text, 'short dictation')
       }
     } else if (now - releasedAt >= NOTHING_MS) {
-      await finish($, 'nothing')
+      // Nothing dictated. A pause still hands in its (empty) part; a last chat still joins the parts before it.
+      await readRole($)
+      if (role !== 'recodoo' && (info.park === '1' || +(info.part_index || 0) > 0)) {
+        submitted = true
+        await handOn($, '')
+      } else await finish($, 'nothing')
     }
   } catch (err) {
     void log($, `tick: ${String(err)}`)
@@ -315,6 +402,10 @@ export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     id = ((await $.env.get('S2T_ID')) ?? '').trim()
+    const st = ((await $.env.get('S2T_STATE')) ?? '').trim()
+    if (st) STATE = st.replace(/\\/g, '/')
+    const ou = ((await $.env.get('S2T_OUT')) ?? '').trim()
+    if (ou) OUT = ou.replace(/\\/g, '/')
     if (!/^[A-Za-z0-9_-]+$/.test(id) || !e.isInteractive) {
       id = ''
       return r

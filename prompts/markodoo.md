@@ -24,6 +24,9 @@ Rules:
 - A short dictation (a sentence or two with one idea) stays a sentence or two: don't force a list.
 - Keep the user's language (English, Portuguese, Spanish, ...). Fix misspellings and mis-heard words, using
   the list below and the context.
+- When a context (what the user had selected when they started) is given, use it to understand what the
+  dictation refers to ("this error", "the text I selected") and to spell names and terms; don't copy it into the
+  result.
 - No preamble, no closing remark, no quotes or code fence around the whole result.
 
 Words the speech recognition often gets wrong (from the user's memory file). Write the intended word
