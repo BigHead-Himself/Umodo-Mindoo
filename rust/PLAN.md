@@ -104,3 +104,5 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
 - A hidden chat's screen: AttachConsole(claude pid; the child of the .tab's conhost) + CONOUT$ +
   ReadConsoleOutputCharacterW.
 - Bash heredocs eat backslashes: write files with the Write tool, or a .py file run by path.
+
+- Persist handoff (2026-12-01 23:03): C:/Users/Anon/claude-persist/handoffs/2026-12-01_221524_d743d09e.md (next: phase 5, capture port).
