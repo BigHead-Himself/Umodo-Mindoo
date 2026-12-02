@@ -1,0 +1,467 @@
+//! Win32 helpers: windows, processes, the clipboard, keys.
+
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command};
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::Graphics::Gdi as G;
+use windows_sys::Win32::System::DataExchange as DE;
+use windows_sys::Win32::System::Diagnostics::ToolHelp as TH;
+use windows_sys::Win32::System::Memory as M;
+use windows_sys::Win32::System::Threading as T;
+use windows_sys::Win32::UI::HiDpi as D;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
+use windows_sys::Win32::UI::WindowsAndMessaging as W;
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn wide_os(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub fn from_wide(buf: &[u16]) -> String {
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..n])
+}
+
+pub fn h(hwnd: isize) -> F::HWND {
+    hwnd as F::HWND
+}
+
+/// Physical pixels everywhere (cursor, windows, the screen recording).
+pub fn dpi_aware() {
+    unsafe { D::SetProcessDpiAwarenessContext(D::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+// --- windows and processes ----------------------------------------------------------------------------------
+
+pub fn foreground() -> isize {
+    unsafe { W::GetForegroundWindow() as isize }
+}
+
+/// The window's title without sending it a message (a hung window can't stall us).
+pub fn title(hwnd: isize) -> String {
+    let mut buf = [0u16; 1024];
+    let n = unsafe { W::InternalGetWindowText(h(hwnd), buf.as_mut_ptr(), 1024) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+pub fn class_name(hwnd: isize) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { W::GetClassNameW(h(hwnd), buf.as_mut_ptr(), 256) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+pub fn window_pid(hwnd: isize) -> u32 {
+    let mut pid = 0u32;
+    unsafe { W::GetWindowThreadProcessId(h(hwnd), &mut pid) };
+    pid
+}
+
+/// The full path of a process's program ("" when it can't be read).
+pub fn exe_path(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    unsafe {
+        let p = T::OpenProcess(T::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = T::QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut n);
+        F::CloseHandle(p);
+        if ok == 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
+pub fn exe_name(pid: u32) -> String {
+    let p = exe_path(pid);
+    p.rsplit('\\').next().unwrap_or("").to_string()
+}
+
+pub fn window_exe(hwnd: isize) -> String {
+    if hwnd == 0 { String::new() } else { exe_name(window_pid(hwnd)) }
+}
+
+pub fn is_window(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { W::IsWindow(h(hwnd)) } != 0
+}
+
+pub fn window_rect(hwnd: isize) -> [i32; 4] {
+    let mut r = F::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { W::GetWindowRect(h(hwnd), &mut r) };
+    [r.left, r.top, r.right, r.bottom]
+}
+
+pub fn find_window(class: &str) -> isize {
+    let c = wide(class);
+    unsafe { W::FindWindowW(c.as_ptr(), null()) as isize }
+}
+
+pub fn post(hwnd: isize, msg: u32, w: usize, l: isize) -> bool {
+    unsafe { W::PostMessageW(h(hwnd), msg, w, l) != 0 }
+}
+
+pub fn cursor() -> (i32, i32) {
+    let mut p = F::POINT { x: 0, y: 0 };
+    unsafe { W::GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
+fn monitor_info(mon: G::HMONITOR) -> G::MONITORINFO {
+    let mut mi: G::MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = std::mem::size_of::<G::MONITORINFO>() as u32;
+    unsafe { G::GetMonitorInfoW(mon, &mut mi) };
+    mi
+}
+
+/// The work area (left, top, right, bottom) of the screen at a point, or of the primary screen.
+pub fn work_area(x: i32, y: i32, primary: bool) -> [i32; 4] {
+    let p = if primary { F::POINT { x: 0, y: 0 } } else { F::POINT { x, y } };
+    let mi = monitor_info(unsafe { G::MonitorFromPoint(p, G::MONITOR_DEFAULTTONEAREST) });
+    let r = mi.rcWork;
+    [r.left, r.top, r.right, r.bottom]
+}
+
+/// Pixels per point on the screen at this point (1.5 at 150 %).
+pub fn scale_at(x: i32, y: i32) -> f32 {
+    unsafe {
+        let mon = G::MonitorFromPoint(F::POINT { x, y }, G::MONITOR_DEFAULTTONEAREST);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        D::GetDpiForMonitor(mon, D::MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        dx as f32 / 96.0
+    }
+}
+
+/// Every screen: rect, work area, primary, dpi (session.json).
+pub fn monitors() -> serde_json::Value {
+    unsafe extern "system" fn cb(mon: G::HMONITOR, _: G::HDC, _: *mut F::RECT, lp: F::LPARAM) -> windows_sys::core::BOOL {
+        let out = unsafe { &mut *(lp as *mut Vec<serde_json::Value>) };
+        let mi = monitor_info(mon);
+        let (mut dx, mut dy) = (96u32, 96u32);
+        unsafe { D::GetDpiForMonitor(mon, D::MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+        let (m, w) = (mi.rcMonitor, mi.rcWork);
+        out.push(serde_json::json!({
+            "rect": [m.left, m.top, m.right, m.bottom], "work": [w.left, w.top, w.right, w.bottom],
+            "primary": mi.dwFlags & 1 != 0, "dpi": dx,
+        }));
+        1
+    }
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    unsafe { G::EnumDisplayMonitors(null_mut(), null(), Some(cb), &mut out as *mut _ as F::LPARAM) };
+    serde_json::Value::Array(out)
+}
+
+/// Milliseconds since the last keyboard or mouse input anywhere.
+pub fn idle_ms() -> u32 {
+    let mut li = K::LASTINPUTINFO { cbSize: std::mem::size_of::<K::LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe { K::GetLastInputInfo(&mut li) };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(li.dwTime)
+}
+
+pub fn alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let p = T::OpenProcess(T::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            // Access denied still means it exists.
+            return F::GetLastError() == F::ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let ok = T::GetExitCodeProcess(p, &mut code);
+        F::CloseHandle(p);
+        ok != 0 && code == F::STILL_ACTIVE as u32
+    }
+}
+
+/// Every process with its parent (pid, parent pid, exe name).
+pub fn processes() -> Vec<(u32, u32, String)> {
+    let mut out = Vec::new();
+    unsafe {
+        let snap = TH::CreateToolhelp32Snapshot(TH::TH32CS_SNAPPROCESS, 0);
+        if snap == F::INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut e: TH::PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<TH::PROCESSENTRY32W>() as u32;
+        if TH::Process32FirstW(snap, &mut e) != 0 {
+            loop {
+                out.push((e.th32ProcessID, e.th32ParentProcessID, from_wide(&e.szExeFile)));
+                if TH::Process32NextW(snap, &mut e) == 0 {
+                    break;
+                }
+            }
+        }
+        F::CloseHandle(snap);
+    }
+    out
+}
+
+pub fn process_running(exe: &str) -> bool {
+    processes().iter().any(|(_, _, n)| n.eq_ignore_ascii_case(exe))
+}
+
+pub fn kill(pid: u32) {
+    unsafe {
+        let p = T::OpenProcess(T::PROCESS_TERMINATE, 0, pid);
+        if !p.is_null() {
+            T::TerminateProcess(p, 1);
+            F::CloseHandle(p);
+        }
+    }
+}
+
+/// The process and all its descendants.
+pub fn kill_tree(pid: u32) {
+    let procs = processes();
+    let mut todo = vec![pid];
+    let mut all = Vec::new();
+    while let Some(p) = todo.pop() {
+        all.push(p);
+        for (c, parent, _) in &procs {
+            if *parent == p && !all.contains(c) && *c != p {
+                todo.push(*c);
+            }
+        }
+    }
+    for p in all.iter().rev() {
+        kill(*p);
+    }
+}
+
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const DETACHED_PROCESS: u32 = 0x0000_0008;
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+/// A process of our own, outside any job, with no window. `console`: a hidden console of its own
+/// (CREATE_NO_WINDOW) instead of none at all (DETACHED_PROCESS).
+pub fn spawn(cmd: &mut Command, console: bool) -> std::io::Result<Child> {
+    let flags = (if console { CREATE_NO_WINDOW } else { DETACHED_PROCESS }) | CREATE_NEW_PROCESS_GROUP;
+    match cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
+        Ok(c) => Ok(c),
+        Err(_) => cmd.creation_flags(flags).spawn(), // a job that doesn't allow breaking away
+    }
+}
+
+/// Opens a file, folder or URI as a double-click would.
+pub fn open(what: &str) -> bool {
+    let w = wide(what);
+    let op = wide("open");
+    let r = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), op.as_ptr(), w.as_ptr(), null(), null(), W::SW_SHOWNORMAL) };
+    r as isize > 32
+}
+
+// --- the clipboard ------------------------------------------------------------------------------------------
+
+pub const CF_UNICODETEXT: u32 = 13;
+pub const CF_HDROP: u32 = 15;
+pub const CF_DIB: u32 = 8;
+pub const CF_DIBV5: u32 = 17;
+
+pub fn clipboard_sequence() -> u32 {
+    unsafe { DE::GetClipboardSequenceNumber() }
+}
+
+/// Opens the clipboard, retrying for about a second while another program has it open.
+struct Clip;
+
+impl Clip {
+    fn open(owner: isize) -> Option<Clip> {
+        for _ in 0..40 {
+            if unsafe { DE::OpenClipboard(h(owner)) } != 0 {
+                return Some(Clip);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        None
+    }
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        unsafe { DE::CloseClipboard() };
+    }
+}
+
+unsafe fn global_bytes(hmem: F::HANDLE) -> Option<Vec<u8>> {
+    if hmem.is_null() {
+        return None;
+    }
+    unsafe {
+        let size = M::GlobalSize(hmem as F::HGLOBAL);
+        let p = M::GlobalLock(hmem as F::HGLOBAL) as *const u8;
+        if p.is_null() {
+            return None;
+        }
+        let v = std::slice::from_raw_parts(p, size).to_vec();
+        M::GlobalUnlock(hmem as F::HGLOBAL);
+        Some(v)
+    }
+}
+
+unsafe fn global_from(bytes: &[u8]) -> F::HANDLE {
+    unsafe {
+        let hmem = M::GlobalAlloc(M::GMEM_MOVEABLE, bytes.len().max(1));
+        if hmem.is_null() {
+            return null_mut();
+        }
+        let p = M::GlobalLock(hmem) as *mut u8;
+        if p.is_null() {
+            F::GlobalFree(hmem);
+            return null_mut();
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        M::GlobalUnlock(hmem);
+        hmem as F::HANDLE
+    }
+}
+
+pub fn set_clipboard(text: &str) -> bool {
+    let Some(_c) = Clip::open(0) else { return false };
+    unsafe {
+        DE::EmptyClipboard();
+        let w: Vec<u16> = wide(text);
+        let bytes = std::slice::from_raw_parts(w.as_ptr() as *const u8, w.len() * 2);
+        let hmem = global_from(bytes);
+        !hmem.is_null() && !DE::SetClipboardData(CF_UNICODETEXT, hmem).is_null()
+    }
+}
+
+pub fn clipboard_text() -> Option<String> {
+    let _c = Clip::open(0)?;
+    unsafe {
+        if DE::IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            return None;
+        }
+        let bytes = global_bytes(DE::GetClipboardData(CF_UNICODETEXT))?;
+        let w: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        Some(from_wide(&w))
+    }
+}
+
+/// The files on the clipboard (copied in File Explorer).
+pub fn clipboard_files() -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(_c) = Clip::open(0) else { return out };
+    unsafe {
+        if DE::IsClipboardFormatAvailable(CF_HDROP) == 0 {
+            return out;
+        }
+        let hdrop = DE::GetClipboardData(CF_HDROP);
+        if hdrop.is_null() {
+            return out;
+        }
+        use windows_sys::Win32::UI::Shell::DragQueryFileW;
+        let n = DragQueryFileW(hdrop as _, 0xFFFF_FFFF, null_mut(), 0);
+        for i in 0..n {
+            let mut buf = [0u16; 1024];
+            let len = DragQueryFileW(hdrop as _, i, buf.as_mut_ptr(), 1024);
+            out.push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+    }
+    out
+}
+
+/// The clipboard's picture as a DIB (header + pixels), when it holds one.
+pub fn clipboard_dib() -> Option<Vec<u8>> {
+    let _c = Clip::open(0)?;
+    unsafe {
+        if DE::IsClipboardFormatAvailable(CF_DIB) == 0 {
+            return None;
+        }
+        global_bytes(DE::GetClipboardData(CF_DIB))
+    }
+}
+
+/// Every format the clipboard holds as memory (all but bitmaps, palettes and metafiles, which Windows makes
+/// again from the DIB and text): to put it back as it was.
+pub struct ClipSnapshot(Vec<(u32, Vec<u8>)>);
+
+pub fn clipboard_snapshot() -> Option<ClipSnapshot> {
+    let _c = Clip::open(0)?;
+    let mut out = Vec::new();
+    unsafe {
+        let mut f = DE::EnumClipboardFormats(0);
+        while f != 0 {
+            // CF_BITMAP 2, CF_METAFILEPICT 3, CF_PALETTE 9, CF_ENHMETAFILE 14 are GDI handles; the private
+            // and GDI-object ranges too.
+            let skip = matches!(f, 2 | 3 | 9 | 14) || (0x0200..=0x02FF).contains(&f) || (0x0300..=0x03FF).contains(&f);
+            if !skip {
+                if let Some(b) = global_bytes(DE::GetClipboardData(f)) {
+                    out.push((f, b));
+                }
+            }
+            f = DE::EnumClipboardFormats(f);
+        }
+    }
+    Some(ClipSnapshot(out))
+}
+
+pub fn clipboard_restore(snap: &ClipSnapshot) -> bool {
+    let Some(_c) = Clip::open(0) else { return false };
+    unsafe {
+        DE::EmptyClipboard();
+        for (f, b) in &snap.0 {
+            let hmem = global_from(b);
+            if !hmem.is_null() && DE::SetClipboardData(*f, hmem).is_null() {
+                F::GlobalFree(hmem as F::HGLOBAL);
+            }
+        }
+    }
+    true
+}
+
+// --- keys ---------------------------------------------------------------------------------------------------
+
+/// Marks the keys Mindoo sends itself (dwExtraInfo).
+pub const OURS: usize = 0x4D44_4F4F; // "MDOO"
+
+fn key_input(vk: u16, up: bool) -> K::INPUT {
+    let mut i: K::INPUT = unsafe { std::mem::zeroed() };
+    i.r#type = K::INPUT_KEYBOARD;
+    i.Anonymous.ki = K::KEYBDINPUT {
+        wVk: vk,
+        wScan: unsafe { K::MapVirtualKeyW(vk as u32, K::MAPVK_VK_TO_VSC) } as u16,
+        dwFlags: if up { K::KEYEVENTF_KEYUP } else { 0 },
+        time: 0,
+        dwExtraInfo: OURS,
+    };
+    i
+}
+
+/// Ctrl+C to the window in front.
+pub fn send_ctrl_c() -> u32 {
+    let inputs = [
+        key_input(K::VK_CONTROL, false),
+        key_input(b'C' as u16, false),
+        key_input(b'C' as u16, true),
+        key_input(K::VK_CONTROL, true),
+    ];
+    unsafe { K::SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<K::INPUT>() as i32) }
+}
+
+/// Whether a key is down as Windows sees it (keys a hook swallowed are not).
+pub fn key_down(vk: u16) -> bool {
+    (unsafe { K::GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
+}
+
+pub fn set_foreground(hwnd: isize) -> bool {
+    unsafe { W::SetForegroundWindow(h(hwnd)) != 0 }
+}
+
+pub fn file_name(p: &Path) -> String {
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}

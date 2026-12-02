@@ -1,0 +1,742 @@
+//! The Mindoo menu, drawn with Skia on the processor into a picture that a layered window shows (as Umodo's own
+//! floating menus are). Two forms: the full menu (CapsLock & Space) and the reduced widget (45 x 45 px). This
+//! module only lays out and draws; `menuwin` owns the window and the input. Sizes are pixels at 100 % scaling.
+//!
+//! Colours: Umodo Web's Dark Umodo theme (umodo_web\src\common.css), a first, generic look until Umodo's flexible
+//! UI and its theme take over.
+
+use skia_safe::{
+    BlurStyle, Color, Font, FontMgr, FontStyle, ImageInfo, MaskFilter, Paint, PaintStyle, Point, RRect, Rect, TileMode, Typeface, font::Edging,
+    gradient_shader, surfaces,
+};
+
+use crate::modes::Mode;
+
+// --- theme --------------------------------------------------------------------------------------------------
+
+const fn rgb(c: u32) -> Color {
+    Color::new(0xFF00_0000 | c)
+}
+const fn argb(a: u8, c: u32) -> Color {
+    Color::new(((a as u32) << 24) | c)
+}
+
+pub const PANEL: Color = argb(0xF5, 0x12151b);
+pub const RAISED: Color = rgb(0x181c24);
+pub const HOVER: Color = rgb(0x232937);
+pub const PRESS: Color = rgb(0x2b3244);
+pub const INSET: Color = rgb(0x0f1217);
+pub const BORDER: Color = rgb(0x232832);
+pub const BORDER_STRONG: Color = rgb(0x2f3542);
+pub const TEXT: Color = rgb(0xe7e9ee);
+pub const TEXT2: Color = rgb(0xb9bfcb);
+pub const MUTED: Color = rgb(0x858d9e);
+pub const FAINT: Color = rgb(0x5a6273);
+pub const ACCENT: Color = rgb(0x8b9cff);
+pub const ACCENT_LIGHT: Color = rgb(0xc7d0ff);
+pub const MINOR: Color = rgb(0x42dbad);
+pub const DANGER: Color = rgb(0xff6b7a);
+pub const STAR: Color = rgb(0xffc857);
+
+pub fn mode_color(m: Mode) -> Color {
+    match m {
+        Mode::Tidy => rgb(0x8b9cff),
+        Mode::Marko => rgb(0xb08bff),
+        Mode::Reco => rgb(0x42dbad),
+    }
+}
+
+fn soft(c: Color, a: u8) -> Color {
+    Color::from_argb(a, c.r(), c.g(), c.b())
+}
+
+// Segoe Fluent Icons (Windows 11) / Segoe MDL2 Assets (Windows 10) code points.
+pub mod icon {
+    pub const MIC: char = '\u{E720}';
+    pub const LIST: char = '\u{E8FD}';
+    pub const VIDEO: char = '\u{E714}';
+    pub const EYE: char = '\u{E890}';
+    pub const UNDO: char = '\u{E7A7}';
+    pub const FOLDER: char = '\u{E8B7}';
+    pub const RENAME: char = '\u{E8AC}';
+    pub const DOWN: char = '\u{E70D}';
+    pub const CLOSE: char = '\u{E8BB}';
+    pub const DELETE: char = '\u{E74D}';
+    pub const PAUSE: char = '\u{E769}';
+    pub const PLAY: char = '\u{E768}';
+    pub const SEND: char = '\u{E724}';
+    pub const BOLT: char = '\u{E945}';
+    pub const WARN: char = '\u{E7BA}';
+}
+
+pub fn mode_icon(m: Mode) -> char {
+    match m {
+        Mode::Tidy => icon::MIC,
+        Mode::Marko => icon::LIST,
+        Mode::Reco => icon::VIDEO,
+    }
+}
+
+// --- what is drawn ------------------------------------------------------------------------------------------
+
+/// Where a control is: what the pointer is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    Mode(Mode),
+    Eye,
+    ModelSlider,
+    ModelReset,
+    EffortSlider,
+    EffortReset,
+    Project,
+    ProjectItem(usize),
+    Name,
+    Timer,
+    Meter,
+    Cancel,
+    Middle,
+    Send,
+    /// The panel itself, between controls (drag moves the menu).
+    Panel,
+    /// The reduced widget's button.
+    Widget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Phase {
+    /// Nothing runs: Start.
+    #[default]
+    Idle,
+    /// Copying the selection, or waiting for a chat: recording comes next.
+    Starting,
+    Recording,
+    Paused,
+}
+
+/// One step slider's state.
+#[derive(Clone, Debug, Default)]
+pub struct Steps {
+    pub labels: Vec<String>,
+    pub pos: usize,
+    pub default: usize,
+}
+
+impl Steps {
+    pub fn label(&self) -> &str {
+        self.labels.get(self.pos).map(|s| s.as_str()).unwrap_or("")
+    }
+}
+
+/// Everything the full menu shows at one moment.
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub scale: f32,
+    /// The mode chosen in the top row (the running one while one runs).
+    pub mode: Option<Mode>,
+    pub running: bool,
+    pub phase: Phase,
+    pub model: Steps,
+    pub effort: Steps,
+    pub project: String,
+    pub projects: Vec<String>,
+    /// The project list is open; the item under the pointer.
+    pub project_open: bool,
+    pub project_hover: Option<usize>,
+    pub name: String,
+    pub name_editing: bool,
+    /// The caret, in characters.
+    pub caret: usize,
+    pub caret_on: bool,
+    pub timer: String,
+    pub dot_on: bool,
+    /// Microphone levels, 0..1, the newest last.
+    pub levels: Vec<f32>,
+    pub hover: Option<Hit>,
+    pub pressed: Option<Hit>,
+    pub cancel_armed: bool,
+    pub auto_ai2: bool,
+}
+
+impl View {
+    pub fn reco_rows(&self) -> bool {
+        self.mode == Some(Mode::Reco)
+    }
+}
+
+/// A drawn picture: premultiplied BGRA pixels (what UpdateLayeredWindow wants), and where each control is.
+#[derive(Clone, Debug, Default)]
+pub struct Picture {
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Vec<u8>,
+    pub regions: Vec<(Hit, [f32; 4])>,
+    /// The panel inside the picture (after the shadow's margin): x, y, w, h.
+    pub panel: [f32; 4],
+}
+
+impl Picture {
+    /// The control at a point of the picture (the last region drawn wins: the open list is on top).
+    pub fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        self.regions.iter().rev().find(|(_, r)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]).map(|(h, _)| *h)
+    }
+
+    pub fn region(&self, hit: Hit) -> Option<[f32; 4]> {
+        self.regions.iter().find(|(h, _)| *h == hit).map(|(_, r)| *r)
+    }
+
+    pub fn png(&self) -> Option<Vec<u8>> {
+        let info = ImageInfo::new_n32_premul((self.width, self.height), None);
+        let mut pixels = self.pixels.clone();
+        let pixmap = skia_safe::Pixmap::new(&info, &mut pixels, self.width as usize * 4)?;
+        let mut out = Vec::new();
+        skia_safe::png_encoder::encode(&pixmap, &mut out, &skia_safe::png_encoder::Options::default()).then_some(out)
+    }
+}
+
+// --- fonts --------------------------------------------------------------------------------------------------
+
+thread_local! {
+    static FACES: std::cell::RefCell<Vec<(String, Typeface)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn typeface(families: &[&str], style: FontStyle) -> Typeface {
+    let key = format!("{}|{:?}", families.join(","), style);
+    FACES.with(|faces| {
+        if let Some((_, tf)) = faces.borrow().iter().find(|(f, _)| *f == key) {
+            return tf.clone();
+        }
+        let mgr = FontMgr::new();
+        let tf = families
+            .iter()
+            .find_map(|f| mgr.match_family_style(f, style))
+            .or_else(|| mgr.legacy_make_typeface(None, style))
+            .expect("the system has a font");
+        faces.borrow_mut().push((key, tf.clone()));
+        tf
+    })
+}
+
+fn font(families: &[&str], style: FontStyle, size: f32) -> Font {
+    let mut f = Font::from_typeface(typeface(families, style), size);
+    f.set_edging(Edging::AntiAlias);
+    f.set_subpixel(true);
+    f
+}
+
+fn ui_font(size: f32) -> Font {
+    font(&["Segoe UI Variable Text", "Segoe UI"], FontStyle::normal(), size)
+}
+
+fn icon_font(size: f32) -> Font {
+    font(&["Segoe Fluent Icons", "Segoe MDL2 Assets"], FontStyle::normal(), size)
+}
+
+fn mono_font(size: f32) -> Font {
+    font(&["Cascadia Mono", "Consolas"], FontStyle::normal(), size)
+}
+
+fn paint(c: Color) -> Paint {
+    let mut p = Paint::default();
+    p.set_color(c);
+    p.set_anti_alias(true);
+    p
+}
+
+fn stroke(c: Color, w: f32) -> Paint {
+    let mut p = paint(c);
+    p.set_style(PaintStyle::Stroke);
+    p.set_stroke_width(w);
+    p
+}
+
+fn rect(r: [f32; 4]) -> Rect {
+    Rect::from_xywh(r[0], r[1], r[2], r[3])
+}
+
+/// Text centred vertically in a box, from its left edge.
+fn text_left(c: &skia_safe::Canvas, s: &str, f: &Font, col: Color, x: f32, r: [f32; 4]) {
+    let (_, m) = f.metrics();
+    let y = r[1] + r[3] / 2.0 - (m.ascent + m.descent) / 2.0;
+    c.draw_str(s, (x, y), f, &paint(col));
+}
+
+/// A glyph or text centred in a box (by its ink).
+fn centred(c: &skia_safe::Canvas, s: &str, f: &Font, col: Color, r: [f32; 4]) {
+    let (_, b) = f.measure_str(s, None);
+    let x = r[0] + r[2] / 2.0 - (b.left + b.right) / 2.0;
+    let y = r[1] + r[3] / 2.0 - (b.top + b.bottom) / 2.0;
+    c.draw_str(s, (x, y), f, &paint(col));
+}
+
+/// Text cut to fit `width`, with an ellipsis where it was cut.
+fn fit(f: &Font, text: &str, width: f32) -> String {
+    if f.measure_str(text, None).0 <= width {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let s: String = chars.iter().collect::<String>() + "…";
+        if f.measure_str(&s, None).0 <= width {
+            return s;
+        }
+    }
+    String::new()
+}
+
+// --- the full menu ------------------------------------------------------------------------------------------
+
+pub const PANEL_W: f32 = 224.0;
+const MARGIN: f32 = 14.0;
+const PAD: f32 = 8.0;
+const GAP: f32 = 5.0;
+const TOP_H: f32 = 32.0;
+const ROW_H: f32 = 24.0;
+const BTN_H: f32 = 32.0;
+const LABEL_W: f32 = 52.0;
+
+/// The panel's height at 100 % (230 with the recodoo rows, 172 without).
+pub fn panel_h(reco_rows: bool) -> f32 {
+    let rows = if reco_rows { 5.0 } else { 3.0 };
+    PAD + TOP_H + GAP + rows * (ROW_H + GAP) + BTN_H + PAD
+}
+
+pub fn margin(scale: f32) -> f32 {
+    MARGIN * scale
+}
+
+struct Ctx<'a> {
+    c: &'a skia_safe::Canvas,
+    v: &'a View,
+    s: f32,
+    regions: Vec<(Hit, [f32; 4])>,
+}
+
+impl Ctx<'_> {
+    fn state(&self, hit: Hit) -> (bool, bool) {
+        (self.v.hover == Some(hit), self.v.pressed == Some(hit))
+    }
+
+    /// A raised icon button. `on`: chosen (tinted with `tint`); `enabled` false: dim.
+    fn button(&mut self, hit: Hit, r: [f32; 4], glyph: char, tint: Color, on: bool, enabled: bool) {
+        let (hover, press) = self.state(hit);
+        let s = self.s;
+        let rr = RRect::new_rect_xy(rect(r), 7.0 * s, 7.0 * s);
+        let back = if on {
+            soft(tint, if press { 0x48 } else if hover { 0x38 } else { 0x26 })
+        } else if press && enabled {
+            PRESS
+        } else if hover && enabled {
+            HOVER
+        } else {
+            RAISED
+        };
+        self.c.draw_rrect(rr, &paint(back));
+        let edge = if on { soft(tint, 0xC0) } else if hover && enabled { BORDER_STRONG } else { BORDER };
+        self.c.draw_rrect(RRect::new_rect_xy(rect(r).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(edge, s));
+        let col = if !enabled { FAINT } else if on { tint } else if hover { TEXT } else { TEXT2 };
+        centred(self.c, &glyph.to_string(), &icon_font(15.0 * s), col, r);
+        self.regions.push((hit, r));
+    }
+
+    fn slider(&mut self, hit: Hit, reset: Hit, r: [f32; 4], st: &Steps, tint: Color) {
+        let s = self.s;
+        // The value at the left.
+        let label_r = [r[0], r[1], LABEL_W * s, r[3]];
+        let f = ui_font(12.5 * s);
+        text_left(self.c, &fit(&f, &capital(st.label()), LABEL_W * s), &f, TEXT, r[0] + 2.0 * s, label_r);
+        // The reset button at the right.
+        let rb = [r[0] + r[2] - ROW_H * s, r[1], ROW_H * s, r[3]];
+        let at_default = st.pos == st.default;
+        self.button(reset, rb, icon::UNDO, tint, false, !at_default);
+        // The track between them.
+        let tx0 = r[0] + LABEL_W * s + 8.0 * s;
+        let tx1 = rb[0] - 10.0 * s;
+        let cy = r[1] + r[3] / 2.0;
+        let n = st.labels.len().max(2);
+        let x_of = |i: usize| tx0 + (tx1 - tx0) * i as f32 / (n - 1) as f32;
+        let (hover, press) = self.state(hit);
+        self.c.draw_rrect(RRect::new_rect_xy(Rect::from_ltrb(tx0 - 2.0 * s, cy - 2.0 * s, tx1 + 2.0 * s, cy + 2.0 * s), 2.0 * s, 2.0 * s), &paint(INSET));
+        self.c.draw_rrect(
+            RRect::new_rect_xy(Rect::from_ltrb(tx0 - 2.0 * s, cy - 2.0 * s, tx1 + 2.0 * s, cy + 2.0 * s), 2.0 * s, 2.0 * s),
+            &stroke(BORDER_STRONG, 0.8 * s),
+        );
+        let kx = x_of(st.pos.min(n - 1));
+        self.c.draw_rrect(RRect::new_rect_xy(Rect::from_ltrb(tx0 - 2.0 * s, cy - 2.0 * s, kx, cy + 2.0 * s), 2.0 * s, 2.0 * s), &paint(soft(tint, 0xB0)));
+        for i in 0..n {
+            let col = if i == st.default { MUTED } else { BORDER_STRONG };
+            self.c.draw_circle((x_of(i), cy + 7.0 * s), if i == st.default { 1.6 * s } else { 1.2 * s }, &paint(col));
+        }
+        let kr = if press { 7.0 } else if hover { 6.5 } else { 5.5 } * s;
+        self.c.draw_circle((kx, cy), kr + 1.0 * s, &paint(soft(Color::BLACK, 0x70)));
+        self.c.draw_circle((kx, cy), kr, &paint(if hover || press { ACCENT_LIGHT } else { TEXT2 }));
+        self.c.draw_circle((kx, cy), kr * 0.45, &paint(tint));
+        self.regions.push((hit, [tx0 - 8.0 * s, r[1], tx1 - tx0 + 16.0 * s, r[3]]));
+    }
+
+    /// A sunken field (the project list's box, the name).
+    fn field(&mut self, hit: Hit, r: [f32; 4], glyph: char, text: &str, placeholder: bool, editing: bool, tint: Color) {
+        let s = self.s;
+        let (hover, _) = self.state(hit);
+        let rr = RRect::new_rect_xy(rect(r), 6.0 * s, 6.0 * s);
+        self.c.draw_rrect(rr, &paint(INSET));
+        let edge = if editing { tint } else if hover { BORDER_STRONG } else { BORDER };
+        self.c.draw_rrect(RRect::new_rect_xy(rect(r).with_inset((0.5 * s, 0.5 * s)), 6.0 * s, 6.0 * s), &stroke(edge, if editing { 1.3 * s } else { s }));
+        let ir = [r[0] + 2.0 * s, r[1], r[3], r[3]];
+        centred(self.c, &glyph.to_string(), &icon_font(11.5 * s), if editing { tint } else { FAINT }, ir);
+        let f = ui_font(12.5 * s);
+        let x = r[0] + r[3] + 4.0 * s;
+        let w = r[2] - r[3] - 8.0 * s - if hit == Hit::Project { 16.0 * s } else { 0.0 };
+        let shown = fit(&f, text, w);
+        text_left(self.c, &shown, &f, if placeholder { MUTED } else { TEXT }, x, r);
+        if editing && self.v.caret_on {
+            let before: String = text.chars().take(self.v.caret).collect();
+            let cx = x + if placeholder { 0.0 } else { f.measure_str(&before, None).0 } + 0.5 * s;
+            self.c.draw_line((cx, r[1] + 5.0 * s), (cx, r[1] + r[3] - 5.0 * s), &stroke(TEXT, 1.2 * s));
+        }
+        if hit == Hit::Project {
+            let cr = [r[0] + r[2] - 20.0 * s, r[1], 16.0 * s, r[3]];
+            centred(self.c, &icon::DOWN.to_string(), &icon_font(9.5 * s), if hover { TEXT } else { MUTED }, cr);
+        }
+        self.regions.push((hit, r));
+    }
+}
+
+fn capital(s: &str) -> String {
+    if s == "xhigh" {
+        return "xHigh".into();
+    }
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) if s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && s.len() > 3 && !s.contains('-') => {
+            f.to_uppercase().collect::<String>() + c.as_str()
+        }
+        _ => s.to_string(),
+    }
+}
+
+fn read_pixels(surface: &mut skia_safe::Surface, w: i32, h: i32) -> Vec<u8> {
+    let info = ImageInfo::new_n32_premul((w, h), None);
+    let row = w as usize * 4;
+    let mut pixels = vec![0u8; row * h as usize];
+    assert!(surface.read_pixels(&info, &mut pixels, row, (0, 0)), "the picture can be read");
+    pixels
+}
+
+/// Lays the full menu out and draws it.
+pub fn full(v: &View) -> Picture {
+    let s = v.scale.max(0.5);
+    let reco = v.reco_rows();
+    let (pw, ph, m) = (PANEL_W * s, panel_h(reco) * s, MARGIN * s);
+    let (w, h) = ((pw + 2.0 * m).ceil() as i32, (ph + 2.0 * m).ceil() as i32);
+    let mut surface = surfaces::raster_n32_premul((w, h)).expect("a picture of this size can be made");
+    let c = surface.canvas();
+    c.clear(Color::TRANSPARENT);
+    let panel = Rect::from_xywh(m, m, pw, ph);
+    let round = 10.0 * s;
+    // A soft shadow below, then the panel.
+    let mut sh = paint(argb(0x80, 0x000000));
+    sh.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 5.0 * s, None));
+    c.draw_rrect(RRect::new_rect_xy(panel.with_offset((0.0, 4.0 * s)).with_inset((2.0 * s, 0.0)), round, round), &sh);
+    let mut sh2 = paint(argb(0x50, 0x000000));
+    sh2.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 1.5 * s, None));
+    c.draw_rrect(RRect::new_rect_xy(panel.with_offset((0.0, 1.0 * s)), round, round), &sh2);
+    c.draw_rrect(RRect::new_rect_xy(panel, round, round), &paint(PANEL));
+    c.draw_rrect(RRect::new_rect_xy(panel.with_inset((0.5 * s, 0.5 * s)), round, round), &stroke(BORDER_STRONG, s));
+
+    let mut x = Ctx { c, v, s, regions: vec![(Hit::Panel, [m, m, pw, ph])] };
+    let tint = v.mode.map(mode_color).unwrap_or(ACCENT);
+    let inner_x = m + PAD * s;
+    let inner_w = pw - 2.0 * PAD * s;
+    let mut y = m + PAD * s;
+
+    // Top row: the three modes and the eye.
+    let bw = (inner_w - 3.0 * GAP * s) / 4.0;
+    for (i, mode) in [Mode::Tidy, Mode::Marko, Mode::Reco].into_iter().enumerate() {
+        let r = [inner_x + i as f32 * (bw + GAP * s), y, bw, TOP_H * s];
+        let on = v.mode == Some(mode);
+        let enabled = !v.running || on;
+        x.button(Hit::Mode(mode), r, mode_icon(mode), mode_color(mode), on, enabled);
+    }
+    let er = [inner_x + 3.0 * (bw + GAP * s), y, bw, TOP_H * s];
+    x.button(Hit::Eye, er, icon::EYE, ACCENT, false, true);
+    y += (TOP_H + GAP) * s;
+    // A thin line under the top row.
+    x.c.draw_line((inner_x, y - GAP * s / 2.0), (inner_x + inner_w, y - GAP * s / 2.0), &stroke(BORDER, s));
+
+    // Model and effort.
+    let row = |y: f32| [inner_x, y, inner_w, ROW_H * s];
+    let model = v.model.clone();
+    x.slider(Hit::ModelSlider, Hit::ModelReset, row(y), &model, tint);
+    y += (ROW_H + GAP) * s;
+    let effort = v.effort.clone();
+    x.slider(Hit::EffortSlider, Hit::EffortReset, row(y), &effort, tint);
+    y += (ROW_H + GAP) * s;
+
+    // recodoo: the project and the name.
+    let mut project_box = None;
+    if reco {
+        let pr = row(y);
+        let auto = v.project.is_empty() || v.project == "AUTO";
+        x.field(Hit::Project, pr, icon::FOLDER, if auto { "AUTO" } else { &v.project }, auto, v.project_open, tint);
+        project_box = Some(pr);
+        y += (ROW_H + GAP) * s;
+        let nr = row(y);
+        let empty = v.name.is_empty();
+        let shown = if empty && !v.name_editing { "AI will choose".to_string() } else { v.name.clone() };
+        x.field(Hit::Name, nr, icon::RENAME, &shown, empty && !v.name_editing, v.name_editing, tint);
+        y += (ROW_H + GAP) * s;
+    }
+
+    // The timer and the microphone's level.
+    let tr = row(y);
+    let dot = match v.phase {
+        Phase::Recording if v.dot_on => DANGER,
+        Phase::Recording => soft(DANGER, 0x60),
+        Phase::Paused => STAR,
+        Phase::Starting => soft(STAR, if v.dot_on { 0xFF } else { 0x60 }),
+        Phase::Idle => FAINT,
+    };
+    x.c.draw_circle((tr[0] + 7.0 * s, tr[1] + tr[3] / 2.0), 4.0 * s, &paint(dot));
+    let tf = mono_font(14.0 * s);
+    let time_col = if v.phase == Phase::Idle { MUTED } else { TEXT };
+    text_left(x.c, &v.timer, &tf, time_col, tr[0] + 16.0 * s, tr);
+    let timer_w = 62.0 * s;
+    x.regions.push((Hit::Timer, [tr[0], tr[1], timer_w, tr[3]]));
+    let mr = [tr[0] + timer_w + 4.0 * s, tr[1] + 2.0 * s, tr[2] - timer_w - 4.0 * s, tr[3] - 4.0 * s];
+    x.c.draw_rrect(RRect::new_rect_xy(rect(mr), 5.0 * s, 5.0 * s), &paint(INSET));
+    let bar_w = 2.0 * s;
+    let step = 3.5 * s;
+    let n = ((mr[2] - 6.0 * s) / step).floor().max(1.0) as usize;
+    let cy = mr[1] + mr[3] / 2.0;
+    let live = matches!(v.phase, Phase::Recording | Phase::Starting);
+    for i in 0..n {
+        let lv = v.levels.len().checked_sub(n - i).and_then(|k| v.levels.get(k)).copied().unwrap_or(0.0);
+        let hh = ((mr[3] - 6.0 * s) * lv.clamp(0.0, 1.0)).max(1.2 * s) / 2.0;
+        let bx = mr[0] + 3.0 * s + i as f32 * step;
+        let col = if live { soft(MINOR, (0x70 as f32 + 0x8F as f32 * lv.clamp(0.0, 1.0)) as u8) } else { BORDER_STRONG };
+        x.c.draw_rrect(RRect::new_rect_xy(Rect::from_ltrb(bx, cy - hh, bx + bar_w, cy + hh), 1.0 * s, 1.0 * s), &paint(col));
+    }
+    x.regions.push((Hit::Meter, mr));
+    y += (ROW_H + GAP) * s;
+
+    // Cancel / Quit, Start / Pause / Continue, Send.
+    let bw3 = (inner_w - 2.0 * GAP * s) / 3.0;
+    let br = |i: usize| [inner_x + i as f32 * (bw3 + GAP * s), y, bw3, BTN_H * s];
+    let active = v.phase != Phase::Idle;
+    if active {
+        let r = br(0);
+        if v.cancel_armed {
+            x.c.draw_rrect(RRect::new_rect_xy(rect(r), 7.0 * s, 7.0 * s), &paint(soft(DANGER, 0x40)));
+            x.c.draw_rrect(RRect::new_rect_xy(rect(r).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(DANGER, s));
+            centred(x.c, &icon::WARN.to_string(), &icon_font(15.0 * s), DANGER, r);
+            x.regions.push((Hit::Cancel, r));
+        } else {
+            x.button(Hit::Cancel, r, icon::DELETE, DANGER, false, true);
+            if v.hover == Some(Hit::Cancel) {
+                centred(x.c, &icon::DELETE.to_string(), &icon_font(15.0 * s), DANGER, r);
+            }
+        }
+    } else {
+        x.button(Hit::Cancel, br(0), icon::CLOSE, DANGER, false, true);
+    }
+    let mid = br(1);
+    match v.phase {
+        Phase::Idle => {
+            x.button(Hit::Middle, mid, ' ', tint, false, v.mode.is_some());
+            // Start: a red recording dot.
+            let col = if v.mode.is_some() { DANGER } else { FAINT };
+            x.c.draw_circle((mid[0] + mid[2] / 2.0, mid[1] + mid[3] / 2.0), 6.5 * s, &paint(col));
+        }
+        Phase::Recording | Phase::Starting => x.button(Hit::Middle, mid, icon::PAUSE, tint, false, v.phase == Phase::Recording),
+        Phase::Paused => x.button(Hit::Middle, mid, icon::PLAY, STAR, true, true),
+    }
+    let sr = br(2);
+    x.button(Hit::Send, sr, icon::SEND, tint, active, active);
+    if v.auto_ai2 && v.mode == Some(Mode::Reco) {
+        let br2 = [sr[0] + sr[2] - 14.0 * s, sr[1] + 1.0 * s, 13.0 * s, 13.0 * s];
+        centred(x.c, &icon::BOLT.to_string(), &icon_font(9.0 * s), STAR, br2);
+    }
+
+    // The open project list, over the rows below its box.
+    if let (true, Some(pb)) = (v.project_open, project_box) {
+        let item_h = 20.0 * s;
+        let items = v.projects.len() as f32;
+        let lh = items * item_h + 6.0 * s;
+        let mut ly = pb[1] + pb[3] + 2.0 * s;
+        if ly + lh > m + ph - 2.0 * s {
+            ly = (m + ph - 2.0 * s - lh).max(m + 2.0 * s);
+        }
+        let lr = [pb[0], ly, pb[2], lh];
+        let mut lsh = paint(argb(0x90, 0x000000));
+        lsh.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 4.0 * s, None));
+        x.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_offset((0.0, 2.0 * s)), 7.0 * s, 7.0 * s), &lsh);
+        x.c.draw_rrect(RRect::new_rect_xy(rect(lr), 7.0 * s, 7.0 * s), &paint(RAISED));
+        x.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(BORDER_STRONG, s));
+        x.regions.push((Hit::Panel, lr));
+        let f = ui_font(12.5 * s);
+        for (i, p) in v.projects.iter().enumerate() {
+            let ir = [lr[0] + 3.0 * s, lr[1] + 3.0 * s + i as f32 * item_h, lr[2] - 6.0 * s, item_h];
+            let chosen = *p == v.project || (i == 0 && v.project.is_empty());
+            if v.project_hover == Some(i) {
+                x.c.draw_rrect(RRect::new_rect_xy(rect(ir), 5.0 * s, 5.0 * s), &paint(HOVER));
+            }
+            if chosen {
+                x.c.draw_circle((ir[0] + 8.0 * s, ir[1] + ir[3] / 2.0), 2.5 * s, &paint(tint));
+            }
+            text_left(x.c, p, &f, if chosen { tint } else { TEXT }, ir[0] + 18.0 * s, ir);
+            x.regions.push((Hit::ProjectItem(i), ir));
+        }
+    }
+
+    let regions = std::mem::take(&mut x.regions);
+    let pixels = read_pixels(&mut surface, w, h);
+    Picture { width: w, height: h, pixels, regions, panel: [m, m, pw, ph] }
+}
+
+// --- the reduced widget -------------------------------------------------------------------------------------
+
+pub const WIDGET: i32 = 45;
+const WIDGET_BUTTON: f32 = 38.0;
+
+/// The widget's bright border shows the state: mint while recording, amber while starting or paused, light purple
+/// otherwise.
+pub fn widget(phase: Phase, hover: bool, pressed: bool, pulse: f32, scale: f32) -> Picture {
+    let s = scale.max(0.5);
+    let size = (WIDGET as f32 * s).round() as i32;
+    let mut surface = surfaces::raster_n32_premul((size, size)).expect("a picture of this size can be made");
+    let c = surface.canvas();
+    c.clear(Color::TRANSPARENT);
+    let outer = Rect::from_xywh(0.5 * s, 0.5 * s, size as f32 - s, size as f32 - s);
+    let round = 10.0 * s;
+    // The semi-transparent dark purple square.
+    c.draw_rrect(RRect::new_rect_xy(outer, round, round), &paint(argb(0xB8, 0x1d1236)));
+    // Double border: bright outside, dark inside.
+    let bright = match phase {
+        Phase::Recording => soft(rgb(0x6ef5cc), (0xA0 as f32 + 0x5F as f32 * pulse) as u8),
+        Phase::Starting | Phase::Paused => rgb(0xffc857),
+        Phase::Idle => rgb(0xc9a8ff),
+    };
+    c.draw_rrect(RRect::new_rect_xy(outer, round, round), &stroke(bright, 1.2 * s));
+    c.draw_rrect(RRect::new_rect_xy(outer.with_inset((1.4 * s, 1.4 * s)), round - 1.4 * s, round - 1.4 * s), &stroke(argb(0xF0, 0x0b0616), 1.2 * s));
+    // The opaque lighter purple button, bevelled.
+    let bs = WIDGET_BUTTON * s;
+    let off = (size as f32 - bs) / 2.0;
+    let br = Rect::from_xywh(off, off, bs, bs);
+    let bround = 7.0 * s;
+    let (top, bottom) = if pressed { (rgb(0x4f3592), rgb(0x6c4cc0)) } else if hover { (rgb(0x8566dc), rgb(0x5a3ca8)) } else { (rgb(0x7a5ad0), rgb(0x52369c)) };
+    let mut fillp = paint(top);
+    fillp.set_shader(gradient_shader::linear((Point::new(0.0, br.top), Point::new(0.0, br.bottom)), &[top, bottom][..], None, TileMode::Clamp, None, None));
+    c.draw_rrect(RRect::new_rect_xy(br, bround, bround), &fillp);
+    // Bevel: light top-left edge, dark bottom-right edge.
+    let mut hi = stroke(argb(if pressed { 0x40 } else { 0xA0 }, 0xe2d6ff), 1.2 * s);
+    hi.set_shader(gradient_shader::linear(
+        (Point::new(br.left, br.top), Point::new(br.right, br.bottom)),
+        &[argb(0xC0, 0xefe8ff), argb(0x00, 0xefe8ff), argb(0x00, 0x000000), argb(0xB0, 0x1a0d3a)][..],
+        Some(&[0.0, 0.45, 0.55, 1.0][..]),
+        TileMode::Clamp,
+        None,
+        None,
+    ));
+    c.draw_rrect(RRect::new_rect_xy(br.with_inset((0.7 * s, 0.7 * s)), bround - 0.7 * s, bround - 0.7 * s), &hi);
+    // "MDO" over a wide, squeezed "U": together a square, MDO the upper 60 %, U the lower 40 %.
+    let sq = 28.0 * s;
+    let sx = br.left + (bs - sq) / 2.0;
+    let sy = br.top + (bs - sq) / 2.0;
+    let bold = font(&["Segoe UI Black", "Segoe UI"], FontStyle::bold(), 40.0);
+    let squeeze = |c: &skia_safe::Canvas, text: &str, target: Rect, col: Color| {
+        let (_, b) = bold.measure_str(text, None);
+        c.save();
+        c.translate((target.left, target.top));
+        c.scale((target.width() / b.width(), target.height() / b.height()));
+        c.translate((-b.left, -b.top));
+        let mut p = paint(col);
+        p.set_anti_alias(true);
+        c.draw_str(text, (0.0, 0.0), &bold, &p);
+        c.restore();
+    };
+    let gap = 1.6 * s;
+    let mdo_h = sq * 0.6 - gap / 2.0;
+    squeeze(c, "MDO", Rect::from_xywh(sx, sy, sq, mdo_h), rgb(0xfa8072));
+    squeeze(c, "U", Rect::from_xywh(sx, sy + sq * 0.6 + gap / 2.0, sq, sq * 0.4 - gap / 2.0), rgb(0x6ef5cc));
+    let pixels = read_pixels(&mut surface, size, size);
+    let r = [br.left, br.top, br.width(), br.height()];
+    Picture { width: size, height: size, pixels, regions: vec![(Hit::Panel, [0.0, 0.0, size as f32, size as f32]), (Hit::Widget, r)], panel: [0.0, 0.0, size as f32, size as f32] }
+}
+
+// --- the hover tooltip --------------------------------------------------------------------------------------
+
+/// A small dark label (the controls' names on hover).
+pub fn tip(text: &str, scale: f32) -> Picture {
+    let s = scale.max(0.5);
+    let f = ui_font(12.0 * s);
+    let lines: Vec<&str> = text.lines().collect();
+    let line_h = 16.0 * s;
+    let tw = lines.iter().map(|l| f.measure_str(l, None).0).fold(0.0f32, f32::max);
+    let m = 8.0 * s;
+    let (pw, ph) = (tw + 16.0 * s, lines.len() as f32 * line_h + 9.0 * s);
+    let (w, h) = ((pw + 2.0 * m).ceil() as i32, (ph + 2.0 * m).ceil() as i32);
+    let mut surface = surfaces::raster_n32_premul((w, h)).expect("a picture of this size can be made");
+    let c = surface.canvas();
+    c.clear(Color::TRANSPARENT);
+    let r = Rect::from_xywh(m, m, pw, ph);
+    let mut sh = paint(argb(0x90, 0x000000));
+    sh.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 3.5 * s, None));
+    c.draw_rrect(RRect::new_rect_xy(r.with_offset((0.0, 2.0 * s)), 6.0 * s, 6.0 * s), &sh);
+    c.draw_rrect(RRect::new_rect_xy(r, 6.0 * s, 6.0 * s), &paint(rgb(0x1e232d)));
+    c.draw_rrect(RRect::new_rect_xy(r.with_inset((0.5 * s, 0.5 * s)), 6.0 * s, 6.0 * s), &stroke(BORDER_STRONG, s));
+    for (i, l) in lines.iter().enumerate() {
+        let lr = [m + 8.0 * s, m + 4.5 * s + i as f32 * line_h, tw, line_h];
+        text_left(c, l, &f, if i == 0 { TEXT } else { TEXT2 }, lr[0], lr);
+    }
+    let pixels = read_pixels(&mut surface, w, h);
+    Picture { width: w, height: h, pixels, regions: Vec::new(), panel: [m, m, pw, ph] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view() -> View {
+        View {
+            scale: 1.0,
+            mode: Some(Mode::Reco),
+            model: Steps { labels: vec!["haiku".into(), "sonnet".into(), "opus".into(), "fable".into()], pos: 2, default: 2 },
+            effort: Steps { labels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()], pos: 3, default: 3 },
+            projects: vec!["AUTO".into(), "UMOD".into()],
+            timer: "0:00".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_full_menu_is_200_to_250_tall_and_its_controls_are_found() {
+        let v = view();
+        let p = full(&v);
+        assert!((200.0..=250.0).contains(&p.panel[3]), "{}", p.panel[3]);
+        for hit in [Hit::Mode(Mode::Tidy), Hit::Eye, Hit::ModelSlider, Hit::EffortReset, Hit::Project, Hit::Name, Hit::Cancel, Hit::Middle, Hit::Send] {
+            let r = p.region(hit).unwrap_or_else(|| panic!("{hit:?} has a place"));
+            assert_eq!(p.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(hit));
+        }
+        // The corner is see-through (the shadow's margin), the panel is not.
+        assert_eq!(p.pixels[3], 0);
+        let (cx, cy) = ((p.panel[0] + 30.0) as usize, (p.panel[1] + p.panel[3] - 3.0) as usize);
+        assert!(p.pixels[(cy * p.width as usize + cx) * 4 + 3] > 200);
+        // Without the recodoo rows it is shorter.
+        let mut t = v.clone();
+        t.mode = Some(Mode::Tidy);
+        assert!(full(&t).panel[3] < p.panel[3]);
+    }
+
+    #[test]
+    fn the_widget_is_45_pixels_with_a_38_pixel_button() {
+        let p = widget(Phase::Idle, false, false, 0.0, 1.0);
+        assert_eq!((p.width, p.height), (45, 45));
+        let r = p.region(Hit::Widget).unwrap();
+        assert!((r[2] - 38.0).abs() < 0.01);
+        // The button is opaque, the corner see-through.
+        assert_eq!(p.pixels[3], 0);
+        let c = (22 * 45 + 22) * 4 + 3;
+        assert_eq!(p.pixels[c], 255);
+    }
+}

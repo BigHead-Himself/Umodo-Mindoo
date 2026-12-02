@@ -1,0 +1,984 @@
+//! The menu's window: a layered window that never takes the focus (except while the name is typed), always on
+//! top, kept out of screen recordings; the full menu or the reduced widget, the hover tips, and what the pointer
+//! and keys do there. Runs on the UI thread; window procedures only queue events (see `ui`).
+
+use std::collections::VecDeque;
+use std::ptr::{null, null_mut};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::Graphics::Gdi as G;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
+use windows_sys::Win32::UI::WindowsAndMessaging as W;
+
+use crate::menu::{self, Hit, Phase, Picture, Steps, View};
+use crate::meter::Meter;
+use crate::modes::{self, Choice, Mode};
+use crate::shared::{Action, MenuCmd, SharedRef};
+use crate::tooltip::WDA_EXCLUDEFROMCAPTURE;
+use crate::ui::{Ev, push};
+use crate::{config, util, win};
+
+pub const MENU_CLASS: &str = "Mindoo_Menu";
+const TIP_CLASS: &str = "Mindoo_MenuTip";
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Hidden,
+    Full,
+    Reduced,
+}
+
+/// A mouse event on the menu window (client coordinates = picture coordinates).
+#[derive(Clone, Copy, Debug)]
+pub enum Mouse {
+    Move(i32, i32),
+    Down(i32, i32, bool),
+    Up(i32, i32, bool),
+    Wheel(i32, i32, i32),
+    Leave,
+}
+
+pub unsafe extern "system" fn menu_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
+    let pt = || ((lparam & 0xFFFF) as i16 as i32, ((lparam >> 16) & 0xFFFF) as i16 as i32);
+    match msg {
+        W::WM_MOUSEACTIVATE => {
+            let editing = EDITING.with(|e| e.get());
+            return if editing { W::MA_ACTIVATE as F::LRESULT } else { W::MA_NOACTIVATE as F::LRESULT };
+        }
+        W::WM_MOUSEMOVE => push(Ev::Mouse(Mouse::Move(pt().0, pt().1))),
+        W::WM_LBUTTONDOWN | W::WM_LBUTTONDBLCLK => push(Ev::Mouse(Mouse::Down(pt().0, pt().1, false))),
+        W::WM_LBUTTONUP => push(Ev::Mouse(Mouse::Up(pt().0, pt().1, false))),
+        W::WM_RBUTTONDOWN | W::WM_RBUTTONDBLCLK => push(Ev::Mouse(Mouse::Down(pt().0, pt().1, true))),
+        W::WM_RBUTTONUP => push(Ev::Mouse(Mouse::Up(pt().0, pt().1, true))),
+        W::WM_MOUSEWHEEL => {
+            let (sx, sy) = pt();
+            let mut p = F::POINT { x: sx, y: sy };
+            unsafe { G::ScreenToClient(hwnd, &mut p) };
+            push(Ev::Mouse(Mouse::Wheel(p.x, p.y, ((wparam >> 16) & 0xFFFF) as i16 as i32)));
+            return 0;
+        }
+        WM_MOUSELEAVE => push(Ev::Mouse(Mouse::Leave)),
+        W::WM_CHAR => push(Ev::Char(wparam as u32)),
+        W::WM_KEYDOWN => push(Ev::Key(wparam as u32)),
+        W::WM_KILLFOCUS => push(Ev::FocusLost),
+        W::WM_CAPTURECHANGED => push(Ev::CaptureLost),
+        _ => return unsafe { W::DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+    0
+}
+
+pub unsafe extern "system" fn tip_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
+    if msg == W::WM_MOUSEACTIVATE {
+        return W::MA_NOACTIVATE as F::LRESULT;
+    }
+    unsafe { W::DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+thread_local! {
+    static EDITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn register(class: &str, proc_: W::WNDPROC) {
+    let name = win::wide(class);
+    let wc = W::WNDCLASSEXW {
+        cbSize: std::mem::size_of::<W::WNDCLASSEXW>() as u32,
+        style: 0,
+        lpfnWndProc: proc_,
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: unsafe { GetModuleHandleW(null()) },
+        hIcon: null_mut(),
+        hCursor: unsafe { W::LoadCursorW(null_mut(), W::IDC_ARROW) },
+        hbrBackground: null_mut(),
+        lpszMenuName: null(),
+        lpszClassName: name.as_ptr(),
+        hIconSm: null_mut(),
+    };
+    unsafe { W::RegisterClassExW(&wc) };
+}
+
+fn layered(class: &str, click_through: bool) -> F::HWND {
+    let c = win::wide(class);
+    let t = win::wide("Mindoo");
+    let mut ex = W::WS_EX_LAYERED | W::WS_EX_NOACTIVATE | W::WS_EX_TOPMOST | W::WS_EX_TOOLWINDOW;
+    if click_through {
+        ex |= W::WS_EX_TRANSPARENT;
+    }
+    let hwnd = unsafe { W::CreateWindowExW(ex, c.as_ptr(), t.as_ptr(), W::WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
+    unsafe { W::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+    hwnd
+}
+
+/// Shows a picture with its top left corner at `at` (screen pixels).
+fn show(hwnd: F::HWND, pic: &Picture, at: (i32, i32)) {
+    unsafe {
+        let screen = G::GetDC(null_mut());
+        let mem = G::CreateCompatibleDC(screen);
+        let mut info: G::BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<G::BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = pic.width;
+        info.bmiHeader.biHeight = -pic.height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = G::BI_RGB;
+        let mut bits: *mut core::ffi::c_void = null_mut();
+        let dib = G::CreateDIBSection(mem, &info, G::DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if !dib.is_null() && !bits.is_null() {
+            std::ptr::copy_nonoverlapping(pic.pixels.as_ptr(), bits as *mut u8, pic.pixels.len());
+            let old = G::SelectObject(mem, dib);
+            let blend = G::BLENDFUNCTION { BlendOp: G::AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: G::AC_SRC_ALPHA as u8 };
+            let dst = F::POINT { x: at.0, y: at.1 };
+            let size = F::SIZE { cx: pic.width, cy: pic.height };
+            let src = F::POINT { x: 0, y: 0 };
+            W::UpdateLayeredWindow(hwnd, screen, &dst, &size, mem, &src, 0, &blend, W::ULW_ALPHA);
+            G::SelectObject(mem, old);
+            G::DeleteObject(dib);
+        }
+        G::DeleteDC(mem);
+        G::ReleaseDC(null_mut(), screen);
+        if W::IsWindowVisible(hwnd) == 0 {
+            W::SetWindowPos(hwnd, W::HWND_TOPMOST, 0, 0, 0, 0, W::SWP_NOMOVE | W::SWP_NOSIZE | W::SWP_NOACTIVATE | W::SWP_SHOWWINDOW);
+        }
+    }
+}
+
+fn hide(hwnd: F::HWND) {
+    unsafe { W::ShowWindow(hwnd, W::SW_HIDE) };
+}
+
+struct Drag {
+    hit: Hit,
+    start: (i32, i32),
+    win: (i32, i32),
+    moved: bool,
+    right: bool,
+}
+
+pub struct MenuWin {
+    hwnd: F::HWND,
+    tip_hwnd: F::HWND,
+    tx: Sender<Action>,
+    shared: SharedRef,
+    pub form: Form,
+    pic: Picture,
+    pos: (i32, i32),
+    widget_pos: Option<(i32, i32)>,
+    /// The mode chosen in the top row.
+    mode: Mode,
+    model: [usize; 3],
+    effort: [usize; 3],
+    project: usize,
+    name: String,
+    name_before: String,
+    editing: bool,
+    caret: usize,
+    prev_fg: isize,
+    hover: Option<Hit>,
+    pressed: Option<Hit>,
+    drag: Option<Drag>,
+    slider: Option<Hit>,
+    tracking: bool,
+    cancel_armed: Option<Instant>,
+    project_open: bool,
+    project_hover: Option<usize>,
+    levels: VecDeque<f32>,
+    meter: Meter,
+    tip_for: Option<(Hit, Instant)>,
+    tip_shown: Option<Hit>,
+    by_key: bool,
+    dirty: bool,
+    last_sig: String,
+    blink_t0: Instant,
+}
+
+fn state_file() -> std::path::PathBuf {
+    config::state().join("menu.json")
+}
+
+impl MenuWin {
+    pub fn new(tx: Sender<Action>, shared: SharedRef) -> MenuWin {
+        register(MENU_CLASS, Some(menu_proc));
+        register(TIP_CLASS, Some(tip_proc));
+        let hwnd = layered(MENU_CLASS, false);
+        let tip_hwnd = layered(TIP_CLASS, true);
+        let saved = util::read_json(&state_file()).unwrap_or_default();
+        let widget_pos = saved["widget"].as_array().and_then(|a| Some((a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32)));
+        let mode = match saved["mode"].as_str() {
+            Some("markodoo") => Mode::Marko,
+            Some("recodoo") => Mode::Reco,
+            _ => Mode::Tidy,
+        };
+        let mut m = MenuWin {
+            hwnd,
+            tip_hwnd,
+            tx,
+            shared,
+            form: Form::Hidden,
+            pic: Picture::default(),
+            pos: (0, 0),
+            widget_pos,
+            mode,
+            model: [0; 3],
+            effort: [0; 3],
+            project: 0,
+            name: String::new(),
+            name_before: String::new(),
+            editing: false,
+            caret: 0,
+            prev_fg: 0,
+            hover: None,
+            pressed: None,
+            drag: None,
+            slider: None,
+            tracking: false,
+            cancel_armed: None,
+            project_open: false,
+            project_hover: None,
+            levels: VecDeque::new(),
+            meter: Meter::new(),
+            tip_for: None,
+            tip_shown: None,
+            by_key: false,
+            dirty: true,
+            last_sig: String::new(),
+            blink_t0: Instant::now(),
+        };
+        for md in [Mode::Tidy, Mode::Marko, Mode::Reco] {
+            m.model[md.index()] = m.steps_model(md).default;
+            m.effort[md.index()] = m.steps_effort(md).default;
+        }
+        m.publish();
+        m
+    }
+
+    pub fn hwnd(&self) -> isize {
+        self.hwnd as isize
+    }
+
+    fn steps_model(&self, md: Mode) -> Steps {
+        let (labels, default) = modes::steps("models", &md.default_model());
+        let pos = self.model[md.index()].min(labels.len() - 1);
+        Steps { labels, pos, default }
+    }
+
+    fn steps_effort(&self, md: Mode) -> Steps {
+        let (labels, default) = modes::steps("efforts", &md.default_effort());
+        let pos = self.effort[md.index()].min(labels.len() - 1);
+        Steps { labels, pos, default }
+    }
+
+    /// The choices into the shared state (the controller reads them at Start and Send).
+    fn publish(&mut self) {
+        let projects = modes::projects();
+        let mut ch: [Choice; 3] = Default::default();
+        for md in [Mode::Tidy, Mode::Marko, Mode::Reco] {
+            let m = self.steps_model(md);
+            let e = self.steps_effort(md);
+            ch[md.index()] = Choice {
+                model: if m.pos == m.default { String::new() } else { m.label().to_string() },
+                effort: if e.pos == e.default { String::new() } else { e.label().to_string() },
+                project: if md == Mode::Reco && self.project > 0 { projects.get(self.project).cloned().unwrap_or_default() } else { String::new() },
+                name: if md == Mode::Reco { self.name.trim().to_string() } else { String::new() },
+            };
+        }
+        self.shared.lock().unwrap().choices = ch;
+        let _ = self.tx.send(Action::Choices);
+        self.dirty = true;
+    }
+
+    fn save(&self) {
+        let mut j = serde_json::json!({"mode": self.mode.name()});
+        if let Some((x, y)) = self.widget_pos {
+            j["widget"] = serde_json::json!([x, y]);
+        }
+        let _ = util::write_json(&state_file(), &j);
+    }
+
+    // --- forms ------------------------------------------------------------------------------------------------
+
+    /// CapsLock & Space: hidden -> full at the pointer; full -> reduced while something runs, else hidden;
+    /// reduced -> full.
+    pub fn toggle(&mut self) {
+        let running = self.shared.lock().unwrap().run.mode.is_some();
+        match self.form {
+            Form::Hidden => {
+                if let Some(m) = self.shared.lock().unwrap().run.mode {
+                    self.mode = m;
+                }
+                let (x, y) = win::cursor();
+                self.open_full_at(x, y);
+            }
+            Form::Full if running => self.reduce(),
+            Form::Full => self.close(),
+            Form::Reduced => self.expand(),
+        }
+    }
+
+    pub fn command(&mut self, c: MenuCmd) {
+        match c {
+            MenuCmd::Reduced(mode) => {
+                self.mode = mode;
+                self.by_key = true;
+                if self.form == Form::Hidden {
+                    self.form = Form::Reduced;
+                    self.redraw(true);
+                }
+                self.dirty = true;
+            }
+            MenuCmd::Ended => {
+                self.cancel_armed = None;
+                // Project and name belong to one recodoo.
+                self.project = 0;
+                self.name.clear();
+                self.publish();
+                if self.form == Form::Reduced && self.by_key && !config::setting_on("menu", "keep_after_hotkey") {
+                    self.close();
+                }
+                self.by_key = false;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn open_full_at(&mut self, x: i32, y: i32) {
+        self.form = Form::Full;
+        self.by_key = false;
+        let s = win::scale_at(x, y);
+        let v = self.view(s);
+        let pic = menu::full(&v);
+        let m = menu::margin(s) as i32;
+        let [l, t, r, b] = win::work_area(x, y, false);
+        let (pw, ph) = (pic.width - 2 * m, pic.height - 2 * m);
+        let px = (x - pw / 2).clamp(l + 4, (r - pw - 4).max(l));
+        let py = (y + 12).min(b - ph - 4).max(t + 4);
+        self.pos = (px - m, py - m);
+        self.pic = pic;
+        show(self.hwnd, &self.pic, self.pos);
+        self.dirty = true;
+    }
+
+    fn widget_default(&self) -> (i32, i32) {
+        let [_, _, r, b] = win::work_area(0, 0, true);
+        let s = win::scale_at(r - 10, b - 10);
+        let size = (menu::WIDGET as f32 * s).round() as i32;
+        (r - size - 16, b - size - 16)
+    }
+
+    fn reduce(&mut self) {
+        self.end_edit(true);
+        self.project_open = false;
+        self.form = Form::Reduced;
+        self.hide_tip();
+        self.redraw(true);
+    }
+
+    fn expand(&mut self) {
+        let (wx, wy) = self.pos;
+        self.form = Form::Full;
+        let s = win::scale_at(wx, wy);
+        let v = self.view(s);
+        let pic = menu::full(&v);
+        let m = menu::margin(s) as i32;
+        let [l, t, r, b] = win::work_area(wx, wy, false);
+        let (pw, ph) = (pic.width - 2 * m, pic.height - 2 * m);
+        // The panel's nearest corner where the widget is, inside the screen.
+        let wsize = (menu::WIDGET as f32 * s) as i32;
+        let px = if wx + pw > r - 4 { wx + wsize - pw } else { wx };
+        let py = if wy + ph > b - 4 { wy + wsize - ph } else { wy };
+        self.pos = (px.clamp(l + 4, (r - pw - 4).max(l)) - m, py.clamp(t + 4, (b - ph - 4).max(t)) - m);
+        self.pic = pic;
+        show(self.hwnd, &self.pic, self.pos);
+        self.hide_tip();
+        self.dirty = true;
+    }
+
+    pub fn close(&mut self) {
+        self.end_edit(true);
+        self.project_open = false;
+        self.form = Form::Hidden;
+        self.hide_tip();
+        hide(self.hwnd);
+        self.save();
+    }
+
+    // --- drawing ----------------------------------------------------------------------------------------------
+
+    fn view(&self, scale: f32) -> View {
+        let sh = self.shared.lock().unwrap();
+        let run = &sh.run;
+        let running = run.mode.is_some();
+        let mode = run.mode.unwrap_or(self.mode);
+        let blink = (self.blink_t0.elapsed().as_millis() / 530) % 2 == 0;
+        let secs = run.elapsed().as_secs();
+        let projects = modes::projects();
+        View {
+            scale,
+            mode: Some(mode),
+            running,
+            phase: if running { run.phase } else { Phase::Idle },
+            model: self.steps_model(mode),
+            effort: self.steps_effort(mode),
+            project: if self.project == 0 { String::new() } else { projects.get(self.project).cloned().unwrap_or_default() },
+            projects,
+            project_open: self.project_open,
+            project_hover: self.project_hover,
+            name: self.name.clone(),
+            name_editing: self.editing,
+            caret: self.caret,
+            caret_on: blink,
+            timer: util::mmss(secs),
+            dot_on: (run.elapsed().as_millis() / 600) % 2 == 0,
+            levels: self.levels.iter().copied().collect(),
+            hover: self.hover,
+            pressed: self.pressed,
+            cancel_armed: self.cancel_armed.is_some(),
+            auto_ai2: run.auto_ai2,
+        }
+    }
+
+    fn phase(&self) -> Phase {
+        let sh = self.shared.lock().unwrap();
+        if sh.run.mode.is_some() { sh.run.phase } else { Phase::Idle }
+    }
+
+    /// Draws again when something changed (`force`: now).
+    pub fn redraw(&mut self, force: bool) {
+        if self.form == Form::Hidden {
+            return;
+        }
+        match self.form {
+            Form::Full => {
+                let s = win::scale_at(self.pos.0 + 20, self.pos.1 + 20);
+                let v = self.view(s);
+                let sig = format!(
+                    "{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}|{}|{}",
+                    v.mode, v.phase, v.model.pos, v.effort.pos, v.project, v.hover, v.pressed, v.name, v.caret, v.project_hover, v.cancel_armed, v.timer, v.project_open, v.dot_on
+                ) + &format!("{}{}", v.caret_on && v.name_editing, v.auto_ai2);
+                let live = matches!(v.phase, Phase::Recording | Phase::Starting);
+                if !force && !live && sig == self.last_sig && !self.dirty {
+                    return;
+                }
+                self.last_sig = sig;
+                self.pic = menu::full(&v);
+            }
+            Form::Reduced => {
+                let pos = self.widget_pos.unwrap_or_else(|| self.widget_default());
+                let s = win::scale_at(pos.0 + 10, pos.1 + 10);
+                let phase = self.phase();
+                let pulse = ((self.blink_t0.elapsed().as_secs_f32() * 3.0).sin() + 1.0) / 2.0;
+                let hover = self.hover == Some(Hit::Widget);
+                let pressed = self.pressed == Some(Hit::Widget) || self.drag.as_ref().is_some_and(|d| !d.moved && d.hit == Hit::Widget);
+                let sig = format!("{phase:?}{hover}{pressed}");
+                if !force && phase != Phase::Recording && sig == self.last_sig && !self.dirty {
+                    return;
+                }
+                self.last_sig = sig;
+                self.pic = menu::widget(phase, hover, pressed, pulse, s);
+                // Keep it on a screen.
+                let [l, t, r, b] = win::work_area(pos.0, pos.1, false);
+                let p = (pos.0.clamp(l, (r - self.pic.width).max(l)), pos.1.clamp(t, (b - self.pic.height).max(t)));
+                self.widget_pos = Some(p);
+                self.pos = p;
+            }
+            Form::Hidden => {}
+        }
+        self.dirty = false;
+        show(self.hwnd, &self.pic, self.pos);
+    }
+
+    /// Every 33 ms from the UI's timer.
+    pub fn tick(&mut self) {
+        if self.form == Form::Hidden {
+            return;
+        }
+        let phase = self.phase();
+        let level = if matches!(phase, Phase::Recording | Phase::Starting) { self.meter.peak() } else { 0.0 };
+        // A little smoothing, and a square root so speech shows.
+        let last = self.levels.back().copied().unwrap_or(0.0);
+        let shown = level.sqrt().max(last * 0.6);
+        self.levels.push_back(shown);
+        while self.levels.len() > 90 {
+            self.levels.pop_front();
+        }
+        if let Some(t) = self.cancel_armed {
+            if t.elapsed() > Duration::from_secs(3) {
+                self.cancel_armed = None;
+            }
+        }
+        // The hover tip after half a second.
+        if let Some((hit, since)) = self.tip_for {
+            if self.tip_shown != Some(hit) && since.elapsed() > Duration::from_millis(450) && self.drag.is_none() && self.slider.is_none() {
+                self.show_tip(hit);
+            }
+        }
+        self.redraw(false);
+    }
+
+    // --- tips -------------------------------------------------------------------------------------------------
+
+    fn tip_text(&self, hit: Hit) -> String {
+        let sh = self.shared.lock().unwrap();
+        let run = &sh.run;
+        let running = run.mode.is_some();
+        let mode = run.mode.unwrap_or(self.mode);
+        let phase = if running { run.phase } else { Phase::Idle };
+        let model = self.steps_model(mode);
+        let effort = self.steps_effort(mode);
+        let whose = match mode {
+            Mode::Reco => "AI2's",
+            _ => "The writer's",
+        };
+        match hit {
+            Hit::Mode(Mode::Tidy) => "tidydoo: a dictation, tidied up\n(CapsLock+LCtrl starts one at once)".into(),
+            Hit::Mode(Mode::Marko) => "markodoo: a dictation, its main ideas in Markdown\n(CapsLock+LWin starts one at once)".into(),
+            Hit::Mode(Mode::Reco) => "recodoo: voice, screen and actions, written up as a task for AI2\n(CapsLock+LAlt starts one at once)".into(),
+            Hit::Eye => "Reduce to the widget\n(right-click it to come back; drag it to move it)".into(),
+            Hit::ModelSlider => format!("{whose} model: {}\n(drag, click or scroll)", model.label()),
+            Hit::ModelReset => format!("Back to the default model ({})", model.labels.get(model.default).cloned().unwrap_or_default()),
+            Hit::EffortSlider => format!("{whose} effort: {}\n(drag, click or scroll)", effort.label()),
+            Hit::EffortReset => format!("Back to the default effort ({})", effort.labels.get(effort.default).cloned().unwrap_or_default()),
+            Hit::Project | Hit::ProjectItem(_) => "Project: AUTO = AI1 chooses\n(click or scroll)".into(),
+            Hit::Name => "The recodoo's name (its folder, AI2's chat)\nempty: AI1 chooses · click to type, Enter to keep".into(),
+            Hit::Timer => "Recording time".into(),
+            Hit::Meter => "Microphone level".into(),
+            Hit::Cancel if phase == Phase::Idle => "Quit (close the menu)".into(),
+            Hit::Cancel if self.cancel_armed.is_some() => "Click again to cancel: nothing is sent".into(),
+            Hit::Cancel => "Cancel: nothing is sent (click twice)\n(CapsLock+Delete)".into(),
+            Hit::Middle => match phase {
+                Phase::Idle => format!("Start {}", mode.name()),
+                Phase::Paused => "Continue".into(),
+                _ => "Pause: no voice or capture until Continue".into(),
+            },
+            Hit::Send if mode == Mode::Reco => "Send to AI1 (Esc+Space)\nright-click: send, then AI2 starts by itself".into(),
+            Hit::Send => "Send (Esc+Space)".into(),
+            Hit::Widget => {
+                let what = if running { format!("{} {} · {}", mode.emoji(), mode.name(), util::mmss(run.elapsed().as_secs())) } else { "Mindoo".into() };
+                format!("{what}\nright-click: the menu · drag: move it")
+            }
+            Hit::Panel => String::new(),
+        }
+    }
+
+    fn show_tip(&mut self, hit: Hit) {
+        let text = self.tip_text(hit);
+        if text.is_empty() {
+            self.hide_tip();
+            return;
+        }
+        let Some(r) = self.pic.region(hit) else { return };
+        let s = win::scale_at(self.pos.0, self.pos.1);
+        let pic = menu::tip(&text, s);
+        let (cx, by) = (self.pos.0 + (r[0] + r[2] / 2.0) as i32, self.pos.1 + (r[1] + r[3]) as i32);
+        let [l, t, rr, b] = win::work_area(cx, by, false);
+        let mut x = cx - pic.width / 2;
+        let mut y = by - (6.0 * s) as i32;
+        if y + pic.height > b {
+            y = self.pos.1 + r[1] as i32 - pic.height + (6.0 * s) as i32;
+        }
+        x = x.clamp(l, (rr - pic.width).max(l));
+        y = y.clamp(t, (b - pic.height).max(t));
+        show(self.tip_hwnd, &pic, (x, y));
+        self.tip_shown = Some(hit);
+    }
+
+    fn hide_tip(&mut self) {
+        if self.tip_shown.take().is_some() {
+            hide(self.tip_hwnd);
+        }
+    }
+
+    // --- input ------------------------------------------------------------------------------------------------
+
+    pub fn mouse(&mut self, m: Mouse) {
+        match m {
+            Mouse::Move(x, y) => {
+                if !self.tracking {
+                    let mut t = K::TRACKMOUSEEVENT { cbSize: std::mem::size_of::<K::TRACKMOUSEEVENT>() as u32, dwFlags: K::TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+                    unsafe { K::TrackMouseEvent(&mut t) };
+                    self.tracking = true;
+                }
+                if let Some(d) = &mut self.drag {
+                    let (cx, cy) = win::cursor();
+                    let (dx, dy) = (cx - d.start.0, cy - d.start.1);
+                    let mut started = false;
+                    if !d.moved && (dx.abs() > 3 || dy.abs() > 3) {
+                        d.moved = true;
+                        started = true;
+                    }
+                    let (moved, win0) = (d.moved, d.win);
+                    if started {
+                        self.hide_tip();
+                    }
+                    if moved {
+                        self.pos = (win0.0 + dx, win0.1 + dy);
+                        if self.form == Form::Reduced {
+                            self.widget_pos = Some(self.pos);
+                        }
+                        show(self.hwnd, &self.pic, self.pos);
+                    }
+                    return;
+                }
+                if let Some(h) = self.slider {
+                    self.slide(h, x);
+                    return;
+                }
+                let hit = self.pic.hit(x as f32, y as f32);
+                if self.project_open {
+                    self.project_hover = match hit {
+                        Some(Hit::ProjectItem(i)) => Some(i),
+                        _ => None,
+                    };
+                }
+                if hit != self.hover {
+                    self.hover = hit;
+                    self.hide_tip();
+                    self.tip_for = hit.filter(|h| *h != Hit::Panel).map(|h| (h, Instant::now()));
+                    self.dirty = true;
+                }
+            }
+            Mouse::Leave => {
+                self.tracking = false;
+                if self.drag.is_none() && self.slider.is_none() {
+                    self.hover = None;
+                    self.tip_for = None;
+                    self.project_hover = None;
+                    self.hide_tip();
+                    self.dirty = true;
+                }
+            }
+            Mouse::Down(x, y, right) => {
+                self.hide_tip();
+                self.tip_for = None;
+                let hit = self.pic.hit(x as f32, y as f32);
+                if self.editing && hit != Some(Hit::Name) {
+                    self.end_edit(false);
+                }
+                if self.project_open && !matches!(hit, Some(Hit::ProjectItem(_)) | Some(Hit::Project)) {
+                    self.project_open = false;
+                    self.dirty = true;
+                    if hit == Some(Hit::Panel) {
+                        return;
+                    }
+                }
+                unsafe { K::SetCapture(self.hwnd) };
+                match hit {
+                    Some(h @ (Hit::Panel | Hit::Widget)) => {
+                        self.drag = Some(Drag { hit: h, start: win::cursor(), win: self.pos, moved: false, right });
+                        self.pressed = Some(h);
+                    }
+                    Some(h @ (Hit::ModelSlider | Hit::EffortSlider)) if !right => {
+                        self.slider = Some(h);
+                        self.pressed = Some(h);
+                        self.slide(h, x);
+                    }
+                    Some(h) => self.pressed = Some(h),
+                    None => {}
+                }
+                self.dirty = true;
+            }
+            Mouse::Up(x, y, right) => {
+                unsafe { K::ReleaseCapture() };
+                let hit = self.pic.hit(x as f32, y as f32);
+                let pressed = self.pressed.take();
+                self.slider = None;
+                self.dirty = true;
+                if let Some(d) = self.drag.take() {
+                    if d.moved {
+                        if self.form == Form::Reduced {
+                            self.widget_pos = Some(self.pos);
+                            self.save();
+                        }
+                        return;
+                    }
+                    if right && d.hit == Hit::Widget || right && self.form == Form::Reduced {
+                        self.expand();
+                        return;
+                    }
+                    if self.form == Form::Reduced {
+                        return; // a click without dragging: nothing (right-click opens the menu)
+                    }
+                    let _ = d.right;
+                    return;
+                }
+                if hit.is_some() && hit == pressed {
+                    self.click(hit.unwrap(), right);
+                }
+            }
+            Mouse::Wheel(x, y, delta) => {
+                let step = if delta > 0 { -1 } else { 1 };
+                match self.pic.hit(x as f32, y as f32) {
+                    Some(Hit::ModelSlider | Hit::ModelReset) => self.step_model(-step),
+                    Some(Hit::EffortSlider | Hit::EffortReset) => self.step_effort(-step),
+                    Some(Hit::Project | Hit::ProjectItem(_)) => {
+                        let n = modes::projects().len() as i32;
+                        self.project = (self.project as i32 + step).clamp(0, n - 1) as usize;
+                        self.publish();
+                    }
+                    _ => {}
+                }
+                self.hide_tip();
+                if let Some(h) = self.hover {
+                    self.tip_for = Some((h, Instant::now()));
+                }
+            }
+        }
+    }
+
+    fn current_mode(&self) -> Mode {
+        self.shared.lock().unwrap().run.mode.unwrap_or(self.mode)
+    }
+
+    fn step_model(&mut self, d: i32) {
+        let md = self.current_mode();
+        let n = self.steps_model(md).labels.len() as i32;
+        let i = md.index();
+        self.model[i] = (self.model[i] as i32 + d).clamp(0, n - 1) as usize;
+        self.publish();
+    }
+
+    fn step_effort(&mut self, d: i32) {
+        let md = self.current_mode();
+        let n = self.steps_effort(md).labels.len() as i32;
+        let i = md.index();
+        self.effort[i] = (self.effort[i] as i32 + d).clamp(0, n - 1) as usize;
+        self.publish();
+    }
+
+    /// A slider follows the pointer: the nearest step.
+    fn slide(&mut self, h: Hit, x: i32) {
+        let Some(r) = self.pic.region(h) else { return };
+        let s = win::scale_at(self.pos.0, self.pos.1);
+        let (x0, x1) = (r[0] + 8.0 * s, r[0] + r[2] - 8.0 * s);
+        let md = self.current_mode();
+        let n = if h == Hit::ModelSlider { self.steps_model(md).labels.len() } else { self.steps_effort(md).labels.len() };
+        let f = ((x as f32 - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        let pos = (f * (n - 1) as f32).round() as usize;
+        let slot = if h == Hit::ModelSlider { &mut self.model[md.index()] } else { &mut self.effort[md.index()] };
+        if *slot != pos {
+            *slot = pos;
+            self.publish();
+        }
+    }
+
+    fn click(&mut self, hit: Hit, right: bool) {
+        let (running, phase, run_mode) = {
+            let sh = self.shared.lock().unwrap();
+            (sh.run.mode.is_some(), sh.run.phase, sh.run.mode)
+        };
+        match hit {
+            Hit::Mode(m) => {
+                if running && run_mode != Some(m) {
+                    self.shared.lock().unwrap().flash(format!("{} is running", run_mode.unwrap().name()), 1.5);
+                } else {
+                    self.mode = m;
+                    self.save();
+                }
+            }
+            Hit::Eye => self.reduce(),
+            Hit::ModelReset => {
+                let md = self.current_mode();
+                self.model[md.index()] = self.steps_model(md).default;
+                self.publish();
+            }
+            Hit::EffortReset => {
+                let md = self.current_mode();
+                self.effort[md.index()] = self.steps_effort(md).default;
+                self.publish();
+            }
+            Hit::Project => self.project_open = !self.project_open,
+            Hit::ProjectItem(i) => {
+                self.project = i;
+                self.project_open = false;
+                self.publish();
+            }
+            Hit::Name => self.begin_edit(),
+            Hit::Cancel => {
+                if !running {
+                    self.close();
+                } else if self.cancel_armed.is_some() {
+                    self.cancel_armed = None;
+                    let _ = self.tx.send(Action::Cancel);
+                } else {
+                    self.cancel_armed = Some(Instant::now());
+                    self.tip_for = Some((Hit::Cancel, Instant::now() - Duration::from_secs(1)));
+                }
+            }
+            Hit::Middle => {
+                if !running {
+                    let fg = self.focus_back();
+                    let _ = self.tx.send(Action::Start { mode: self.mode, by_key: false, fg });
+                } else if phase != Phase::Starting {
+                    let _ = self.tx.send(Action::PauseContinue);
+                }
+            }
+            Hit::Send => {
+                if running {
+                    self.end_edit(false);
+                    let _ = self.tx.send(Action::Send { ai2: right && run_mode == Some(Mode::Reco) });
+                }
+            }
+            Hit::Timer | Hit::Meter | Hit::Panel | Hit::Widget | Hit::ModelSlider | Hit::EffortSlider => {}
+        }
+        self.dirty = true;
+    }
+
+    /// The window to copy the selection from: the one in front (ours only while the name is typed: then the one
+    /// before is brought back first).
+    fn focus_back(&mut self) -> isize {
+        let fg = win::foreground();
+        if fg == self.hwnd as isize {
+            self.end_edit(false);
+            if self.prev_fg != 0 && win::is_window(self.prev_fg) {
+                win::set_foreground(self.prev_fg);
+                std::thread::sleep(Duration::from_millis(60));
+                return self.prev_fg;
+            }
+        }
+        fg
+    }
+
+    // --- the name field ---------------------------------------------------------------------------------------
+
+    fn begin_edit(&mut self) {
+        if self.editing {
+            return;
+        }
+        self.prev_fg = win::foreground();
+        self.editing = true;
+        EDITING.with(|e| e.set(true));
+        self.name_before = self.name.clone();
+        self.caret = self.name.chars().count();
+        self.blink_t0 = Instant::now();
+        win::set_foreground(self.hwnd as isize);
+        unsafe { K::SetFocus(self.hwnd) };
+        self.dirty = true;
+    }
+
+    /// `restore`: Esc, or the menu closed: the name as it was.
+    fn end_edit(&mut self, restore: bool) {
+        if !self.editing {
+            return;
+        }
+        self.editing = false;
+        EDITING.with(|e| e.set(false));
+        if restore {
+            self.name = self.name_before.clone();
+        }
+        self.publish();
+        if win::foreground() == self.hwnd as isize && self.prev_fg != 0 && win::is_window(self.prev_fg) {
+            win::set_foreground(self.prev_fg);
+        }
+        self.dirty = true;
+    }
+
+    pub fn key(&mut self, vk: u32) {
+        if !self.editing {
+            return;
+        }
+        let n = self.name.chars().count();
+        match vk {
+            0x25 => self.caret = self.caret.saturating_sub(1),                  // Left
+            0x27 => self.caret = (self.caret + 1).min(n),                       // Right
+            0x24 => self.caret = 0,                                             // Home
+            0x23 => self.caret = n,                                             // End
+            0x2E if self.caret < n => {
+                let mut v: Vec<char> = self.name.chars().collect();
+                v.remove(self.caret);
+                self.name = v.into_iter().collect();
+            }
+            _ => {}
+        }
+        self.blink_t0 = Instant::now();
+        self.dirty = true;
+    }
+
+    pub fn char(&mut self, ch: u32) {
+        if !self.editing {
+            return;
+        }
+        let mut v: Vec<char> = self.name.chars().collect();
+        match ch {
+            0x0D => {
+                self.end_edit(false);
+                return;
+            }
+            0x1B => {
+                self.end_edit(true);
+                return;
+            }
+            0x08 => {
+                if self.caret > 0 {
+                    v.remove(self.caret - 1);
+                    self.caret -= 1;
+                }
+            }
+            0x16 => {
+                // Ctrl+V: the clipboard's first line
+                let t = win::clipboard_text().unwrap_or_default();
+                let line: Vec<char> = t.lines().next().unwrap_or("").chars().take(80).collect();
+                for (i, c) in line.iter().enumerate() {
+                    v.insert(self.caret + i, *c);
+                }
+                self.caret += line.len();
+            }
+            0x01 => self.caret = v.len(), // Ctrl+A
+            c if c >= 0x20 => {
+                if let Some(c) = char::from_u32(c) {
+                    if v.len() < 80 {
+                        v.insert(self.caret, c);
+                        self.caret += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.name = v.into_iter().collect();
+        self.blink_t0 = Instant::now();
+        self.dirty = true;
+    }
+
+    pub fn focus_lost(&mut self) {
+        if self.editing {
+            self.editing = false;
+            EDITING.with(|e| e.set(false));
+            self.publish();
+        }
+    }
+
+    pub fn capture_lost(&mut self) {
+        if self.drag.is_some() || self.slider.is_some() {
+            if let Some(d) = self.drag.take() {
+                if d.moved && self.form == Form::Reduced {
+                    self.widget_pos = Some(self.pos);
+                    self.save();
+                }
+            }
+            self.slider = None;
+            self.pressed = None;
+            self.dirty = true;
+        }
+    }
+
+    /// For `mindoo shot`: the picture as it would be drawn.
+    pub fn picture(&self) -> &Picture {
+        &self.pic
+    }
+
+    /// Test hooks: a click at a control, as if the pointer did it.
+    pub fn test_click(&mut self, hit: Hit, right: bool) -> bool {
+        let Some(r) = self.pic.region(hit) else { return false };
+        let (x, y) = ((r[0] + r[2] / 2.0) as i32, (r[1] + r[3] / 2.0) as i32);
+        self.mouse(Mouse::Move(x, y));
+        self.mouse(Mouse::Down(x, y, right));
+        self.mouse(Mouse::Up(x, y, right));
+        true
+    }
+
+    pub fn window_pos(&self) -> (i32, i32) {
+        self.pos
+    }
+}

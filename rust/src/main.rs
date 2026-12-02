@@ -1,0 +1,165 @@
+//! Mindoo: tidydoo, markodoo and recodoo (see ..\..\README.md and ..\PLAN.md).
+//!
+//! mindoo.exe [--test] [--ahk <AutoHotkey window>] [--cmd <command>]   the daemon (one instance; a second start
+//!                                                                     hands its command to the first)
+//! mindoo.exe hold <pid> <stop file> [max s]                           holds Space in a chat's console
+//! mindoo.exe shot <folder>                                            the menu's pictures as PNGs (to check)
+
+#![windows_subsystem = "windows"]
+
+mod accounts;
+mod chats;
+mod config;
+mod controller;
+mod deliver;
+mod hold;
+mod menu;
+mod menuwin;
+mod meter;
+mod modes;
+mod obsidian;
+mod recodoo;
+mod selection;
+mod shared;
+mod tooltip;
+mod ui;
+mod util;
+mod win;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::System::Threading as T;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(|s| s.as_str()) {
+        Some("hold") => hold::main(&args[1..]),
+        Some("shot") => shot(&args[1..]),
+        _ => daemon(&args),
+    };
+    std::process::exit(code);
+}
+
+fn daemon(args: &[String]) -> i32 {
+    let mut cmd = 0u32;
+    let mut ahk = 0isize;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--test" => config::set_test(true),
+            "--cmd" if i + 1 < args.len() => {
+                cmd = args[i + 1].parse().unwrap_or(0);
+                i += 1;
+            }
+            "--ahk" if i + 1 < args.len() => {
+                let a = args[i + 1].trim_start_matches("0x");
+                ahk = isize::from_str_radix(a, if args[i + 1].starts_with("0x") { 16 } else { 10 }).unwrap_or(0);
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let name = win::wide(if config::test() { r"Local\S2T_Daemon_Test" } else { r"Local\S2T_Daemon" });
+    let mutex = unsafe { T::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if unsafe { F::GetLastError() } == F::ERROR_ALREADY_EXISTS {
+        // Another one runs: hand it the command (it may still be making its window).
+        for _ in 0..40 {
+            let h = win::find_window(ui::class());
+            if h != 0 {
+                win::post(h, controller::WM_CMD, cmd as usize, ahk);
+                return 0;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        return 1;
+    }
+    win::dpi_aware();
+    let _ = std::fs::create_dir_all(config::state());
+    let _ = std::fs::create_dir_all(config::out());
+    std::panic::set_hook(Box::new(|p| {
+        util::log_to("daemon-crash.log", &format!("panic: {p}"));
+        util::log(&format!("panic: {p}"));
+    }));
+    util::log(&format!("daemon started (pid {}, rust{})", std::process::id(), if config::test() { ", test" } else { "" }));
+    let shared = Arc::new(Mutex::new(shared::Shared::default()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hwnd = ui::create_window();
+    let ctl = controller::Controller::new(shared.clone(), hwnd, rx, ahk);
+    let worker = std::thread::Builder::new().name("controller".into()).spawn(move || ctl.run()).expect("the controller thread starts");
+    if cmd != 0 {
+        win::post(hwnd, controller::WM_CMD, cmd as usize, ahk);
+    }
+    ui::run(hwnd, tx, shared);
+    let _ = worker.join();
+    util::log("daemon stopped");
+    unsafe { F::CloseHandle(mutex) };
+    0
+}
+
+/// The menu's pictures for a look without a window: full (tidydoo idle, recodoo recording with the list open,
+/// paused, cancel armed) and the widget's states.
+fn shot(args: &[String]) -> i32 {
+    use menu::{Hit, Phase, Steps, View};
+    use modes::Mode;
+    let dir = std::path::PathBuf::from(args.first().cloned().unwrap_or_else(|| ".".into()));
+    let _ = std::fs::create_dir_all(&dir);
+    let scale: f32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let models = Steps { labels: ["haiku", "sonnet", "opus", "fable"].map(String::from).to_vec(), pos: 1, default: 1 };
+    let efforts = Steps { labels: ["low", "medium", "high", "xhigh", "max"].map(String::from).to_vec(), pos: 1, default: 1 };
+    let base = View {
+        scale,
+        mode: Some(Mode::Tidy),
+        model: models.clone(),
+        effort: efforts.clone(),
+        projects: modes::projects(),
+        timer: "0:00".into(),
+        levels: (0..90).map(|i| ((i as f32 * 0.37).sin().abs() * 0.8 + 0.1) * if i % 7 == 0 { 0.3 } else { 1.0 }).collect(),
+        ..Default::default()
+    };
+    let mut shots: Vec<(&str, menu::Picture)> = Vec::new();
+    shots.push(("full-tidydoo-idle", menu::full(&View { hover: Some(Hit::Middle), ..base.clone() })));
+    shots.push((
+        "full-markodoo-recording",
+        menu::full(&View {
+            mode: Some(Mode::Marko),
+            running: true,
+            phase: Phase::Recording,
+            timer: "1:07".into(),
+            dot_on: true,
+            model: Steps { pos: 2, ..models.clone() },
+            hover: Some(Hit::ModelSlider),
+            ..base.clone()
+        }),
+    ));
+    let reco = View {
+        mode: Some(Mode::Reco),
+        running: true,
+        phase: Phase::Recording,
+        timer: "4:31".into(),
+        dot_on: true,
+        model: Steps { pos: 2, default: 2, ..models.clone() },
+        effort: Steps { pos: 3, default: 3, ..efforts.clone() },
+        auto_ai2: true,
+        ..base.clone()
+    };
+    shots.push(("full-recodoo-recording", menu::full(&reco)));
+    shots.push(("full-recodoo-project-list", menu::full(&View { project_open: true, project_hover: Some(2), project: "HPPY".into(), ..reco.clone() })));
+    shots.push((
+        "full-recodoo-paused-name",
+        menu::full(&View { phase: Phase::Paused, name: "fix-adhoc-markers".into(), name_editing: true, caret: 9, caret_on: true, ..reco.clone() }),
+    ));
+    shots.push(("full-recodoo-cancel-armed", menu::full(&View { cancel_armed: true, hover: Some(Hit::Cancel), ..reco.clone() })));
+    shots.push(("widget-idle", menu::widget(Phase::Idle, false, false, 0.0, scale)));
+    shots.push(("widget-recording", menu::widget(Phase::Recording, true, false, 1.0, scale)));
+    shots.push(("widget-paused", menu::widget(Phase::Paused, false, false, 0.0, scale)));
+    shots.push(("tip", menu::tip("Send to AI1 (Esc+Space)\nright-click: send, then AI2 starts by itself", scale)));
+    for (name, p) in shots {
+        if let Some(png) = p.png() {
+            let _ = std::fs::write(dir.join(format!("{name}.png")), png);
+        }
+    }
+    0
+}

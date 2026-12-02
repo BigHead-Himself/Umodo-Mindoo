@@ -1,0 +1,246 @@
+//! The UI thread: the hidden window AutoHotkey posts to (class S2T_Daemon), the menu, tooltips (timed ones by the
+//! mouse, the recodoo line in the bottom right corner) and a tray balloon. Window procedures only queue events;
+//! the loop handles them after each message, so nothing runs inside another window call.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::ptr::{null, null_mut};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Shell as S;
+use windows_sys::Win32::UI::WindowsAndMessaging as W;
+
+use crate::controller::{WM_CMD, WM_REFRESH};
+use crate::menuwin::{self, MenuWin, Mouse};
+use crate::shared::{Action, SharedRef};
+use crate::tooltip::Tooltip;
+use crate::{config, util, win};
+
+const WM_TRAY: u32 = 0x8533;
+const TIMER_MS: u32 = 33;
+
+pub fn class() -> &'static str {
+    if config::test() { "S2T_Daemon_Test" } else { "S2T_Daemon" }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Ev {
+    Cmd(u32, isize),
+    Refresh,
+    Timer,
+    Tray(u32),
+    Mouse(Mouse),
+    Char(u32),
+    Key(u32),
+    FocusLost,
+    CaptureLost,
+    Close,
+}
+
+thread_local! {
+    static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
+}
+
+pub fn push(e: Ev) {
+    EVENTS.with(|q| q.borrow_mut().push_back(e));
+}
+
+unsafe extern "system" fn main_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
+    match msg {
+        WM_CMD => push(Ev::Cmd(wparam as u32, lparam)),
+        WM_REFRESH => push(Ev::Refresh),
+        W::WM_TIMER => push(Ev::Timer),
+        WM_TRAY => push(Ev::Tray((lparam & 0xFFFF) as u32)),
+        W::WM_CLOSE => push(Ev::Close),
+        W::WM_DESTROY => unsafe { W::PostQuitMessage(0) },
+        _ => return unsafe { W::DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+    0
+}
+
+struct Ui {
+    hwnd: F::HWND,
+    tx: Sender<Action>,
+    shared: SharedRef,
+    menu: MenuWin,
+    flash: Tooltip,
+    corner: Tooltip,
+    flash_until: Option<Instant>,
+    tray: bool,
+    balloon_open: Option<String>,
+}
+
+impl Ui {
+    fn handle(&mut self, e: Ev) -> bool {
+        match e {
+            Ev::Cmd(17, ahk) => {
+                let _ = self.tx.send(Action::Cmd(0, ahk));
+                self.menu.toggle();
+            }
+            Ev::Cmd(9, _) => {
+                util::log("quit (command 9)");
+                let _ = self.tx.send(Action::Quit);
+                return false;
+            }
+            Ev::Cmd(c, ahk) => {
+                let _ = self.tx.send(Action::Cmd(c, ahk));
+            }
+            Ev::Refresh | Ev::Timer => self.refresh(),
+            Ev::Tray(ev) => {
+                if ev == 0x405 || ev == W::WM_LBUTTONUP {
+                    // NIN_BALLOONUSERCLICK, or a click on the icon
+                    if let Some(p) = &self.balloon_open {
+                        win::open(p);
+                    }
+                    self.remove_tray();
+                } else if ev == 0x404 {
+                    self.remove_tray(); // NIN_BALLOONTIMEOUT
+                }
+            }
+            Ev::Mouse(m) => {
+                self.menu.mouse(m);
+                self.menu.redraw(false);
+            }
+            Ev::Char(c) => {
+                self.menu.char(c);
+                self.menu.redraw(false);
+            }
+            Ev::Key(k) => {
+                self.menu.key(k);
+                self.menu.redraw(false);
+            }
+            Ev::FocusLost => self.menu.focus_lost(),
+            Ev::CaptureLost => self.menu.capture_lost(),
+            Ev::Close => {
+                let _ = self.tx.send(Action::Quit);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn refresh(&mut self) {
+        let (flashes, balloons, corner, cmds) = {
+            let mut sh = self.shared.lock().unwrap();
+            (std::mem::take(&mut sh.flashes), std::mem::take(&mut sh.balloons), sh.corner.clone(), std::mem::take(&mut sh.menu))
+        };
+        for c in cmds {
+            self.menu.command(c);
+        }
+        let (mx, my) = win::cursor();
+        for (text, secs) in flashes {
+            if text.is_empty() {
+                self.flash.hide();
+                self.flash_until = None;
+                continue;
+            }
+            self.flash.show(&text, mx + 16, my + 16, true);
+            self.flash_until = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
+        }
+        if self.flash_until.is_some_and(|t| Instant::now() > t) {
+            self.flash.hide();
+            self.flash_until = None;
+        }
+        match corner {
+            Some(t) => {
+                let [_, _, r, b] = win::work_area(0, 0, true);
+                self.corner.show(&t, r - 4, b - 4, false);
+            }
+            None => self.corner.hide(),
+        }
+        for (title, text, open) in balloons {
+            self.balloon(&title, &text, open);
+        }
+        self.menu.tick();
+    }
+
+    fn balloon(&mut self, title: &str, text: &str, open: Option<String>) {
+        self.balloon_open = open;
+        let mut d: S::NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        d.cbSize = std::mem::size_of::<S::NOTIFYICONDATAW>() as u32;
+        d.hWnd = self.hwnd;
+        d.uID = 1;
+        d.uFlags = S::NIF_ICON | S::NIF_MESSAGE | S::NIF_TIP | S::NIF_INFO;
+        d.uCallbackMessage = WM_TRAY;
+        d.hIcon = unsafe { W::LoadIconW(null_mut(), W::IDI_INFORMATION) };
+        let put = |dst: &mut [u16], s: &str| {
+            let w: Vec<u16> = s.encode_utf16().take(dst.len() - 1).collect();
+            dst[..w.len()].copy_from_slice(&w);
+            dst[w.len()] = 0;
+        };
+        put(&mut d.szTip, "Mindoo");
+        put(&mut d.szInfo, text);
+        put(&mut d.szInfoTitle, title);
+        d.dwInfoFlags = S::NIIF_INFO;
+        let ok = unsafe { S::Shell_NotifyIconW(if self.tray { S::NIM_MODIFY } else { S::NIM_ADD }, &d) };
+        if ok != 0 {
+            self.tray = true;
+        } else {
+            util::log("balloon failed");
+        }
+    }
+
+    fn remove_tray(&mut self) {
+        if self.tray {
+            let mut d: S::NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+            d.cbSize = std::mem::size_of::<S::NOTIFYICONDATAW>() as u32;
+            d.hWnd = self.hwnd;
+            d.uID = 1;
+            unsafe { S::Shell_NotifyIconW(S::NIM_DELETE, &d) };
+            self.tray = false;
+        }
+    }
+}
+
+/// Makes the hidden window (before the controller starts: it posts to it).
+pub fn create_window() -> isize {
+    menuwin::register(class(), Some(main_proc));
+    let c = win::wide(class());
+    let t = win::wide("Mindoo daemon");
+    let hwnd = unsafe { W::CreateWindowExW(0, c.as_ptr(), t.as_ptr(), W::WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
+    unsafe {
+        // Let AutoHotkey's posts through whatever the integrity levels.
+        W::ChangeWindowMessageFilterEx(hwnd, WM_CMD, W::MSGFLT_ALLOW, null_mut());
+        W::SetTimer(hwnd, 1, TIMER_MS, None);
+    }
+    hwnd as isize
+}
+
+/// The message loop until quit.
+pub fn run(hwnd: isize, tx: Sender<Action>, shared: SharedRef) {
+    let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+    let menu = MenuWin::new(tx.clone(), shared.clone());
+    let mut ui = Ui {
+        hwnd: hwnd as F::HWND,
+        tx,
+        shared,
+        menu,
+        flash: Tooltip::new(),
+        corner: Tooltip::new(),
+        flash_until: None,
+        tray: false,
+        balloon_open: None,
+    };
+    let mut msg: W::MSG = unsafe { std::mem::zeroed() };
+    'outer: loop {
+        let got = unsafe { W::GetMessageW(&mut msg, null_mut(), 0, 0) };
+        if got <= 0 {
+            break;
+        }
+        unsafe {
+            W::TranslateMessage(&msg);
+            W::DispatchMessageW(&msg);
+        }
+        while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
+            if !ui.handle(e) {
+                break 'outer;
+            }
+        }
+    }
+    ui.remove_tray();
+    ui.menu.close();
+    unsafe { W::DestroyWindow(ui.hwnd) };
+}

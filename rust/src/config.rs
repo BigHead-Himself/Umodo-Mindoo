@@ -1,0 +1,172 @@
+//! Paths and settings (config.ini, read at each use), as `python\s2t\common.py` had them.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Where Mindoo lives (config.ini, prompts, the chats' mod and settings). `MINDOO_ROOT` overrides it.
+pub fn root() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        std::env::var_os("MINDOO_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Users\Anon\speech2text-claude"))
+    })
+}
+
+static TEST: OnceLock<bool> = OnceLock::new();
+
+/// `--test`: a second instance beside the real one (its own window class, mutex and state folder).
+pub fn set_test(on: bool) {
+    let _ = TEST.set(on);
+}
+
+pub fn test() -> bool {
+    *TEST.get().unwrap_or(&false)
+}
+
+/// The chats' state files and the logs (`state-test` in a test instance).
+pub fn state() -> PathBuf {
+    if let Some(s) = std::env::var_os("S2T_STATE") {
+        return PathBuf::from(s);
+    }
+    root().join(if test() { "state-test" } else { "state" })
+}
+
+/// Results of the chats, picked up by the delivery.
+pub fn out() -> PathBuf {
+    root().join(if test() { "out-test" } else { "out" })
+}
+
+pub fn prompts() -> PathBuf {
+    root().join("prompts")
+}
+
+pub fn python_dir() -> PathBuf {
+    root().join("python")
+}
+
+pub const PYTHONW: &str = r"C:\Anaconda\envs\py312\pythonw.exe";
+pub const PYTHON: &str = r"C:\Anaconda\envs\py312\python.exe";
+pub const FFMPEG: &str = r"F:\SOFTWARE\FFMPEG\bin\ffmpeg.exe";
+pub const FFPROBE: &str = r"F:\SOFTWARE\FFMPEG\bin\ffprobe.exe";
+
+pub fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Users\Anon"))
+}
+
+/// The two Claude Code accounts: c (~\.claude-c) and b (~\.claude-b).
+pub fn account_dir(account: &str) -> PathBuf {
+    home().join(format!(".claude-{account}"))
+}
+
+pub fn memory_dir() -> PathBuf {
+    home().join(r".claude-c\projects\C--Users-Anon\memory")
+}
+
+pub fn misspellings() -> PathBuf {
+    memory_dir().join("voice-transcription-misspellings.md")
+}
+
+pub fn adhoc() -> PathBuf {
+    PathBuf::from(r"C:\WORKSPACE\N-ALL\.obsidian\plugins\adhoc")
+}
+
+pub fn claude_exe() -> PathBuf {
+    if let Some(p) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&p) {
+            let c = dir.join("claude.exe");
+            if c.is_file() {
+                return c;
+            }
+        }
+    }
+    home().join(r".local\bin\claude.exe")
+}
+
+/// Defaults for keys that config.ini leaves out or empty.
+fn default(section: &str, key: &str) -> &'static str {
+    match (section, key) {
+        ("speech2text-claude", "max_minutes") => "10",
+        ("speech2text-claude", "ready_chats") => "1",
+        ("speech2text-claude", "chat_max_age_minutes") => "30",
+        ("tidydoo", "model") => "haiku",
+        ("tidydoo", "effort") => "low",
+        ("tidydoo", "chat_model") => "haiku",
+        ("tidydoo", "chat_effort") => "low",
+        ("markodoo", "model") => "sonnet",
+        ("markodoo", "effort") => "medium",
+        ("recodoo", "raw_dir") => r"O:\Mindoos\raw",
+        ("recodoo", "out_dir") => r"O:\Mindoos",
+        ("recodoo", "staging_dir") => r"C:\Users\Anon\AppData\Local\Mindoo\raw",
+        ("recodoo", "max_minutes") => "60",
+        ("recodoo", "voice_chunk_minutes") => "4",
+        ("recodoo", "fps") => "10",
+        ("recodoo", "audio") => "default",
+        ("recodoo", "no_keys_in") => {
+            "KeePass.exe, KeePassXC.exe, 1Password.exe, Bitwarden.exe, CredentialUIBroker.exe, consent.exe, LogonUI.exe"
+        }
+        ("recodoo", "whisper_model") => "small",
+        ("recodoo", "whisper_language") => "en",
+        ("recodoo", "whisper_device") => "auto",
+        ("recodoo", "whisper_align") => "off",
+        ("recodoo", "whisper_timeout_minutes") => "20",
+        ("recodoo", "ai1_model") => "opus",
+        ("recodoo", "ai1_effort") => "xhigh",
+        ("recodoo", "ai1_timeout_minutes") => "45",
+        ("recodoo", "ai2_default_cwd") => r"C:\Users\Anon",
+        ("recodoo", "projects") => "UMOD, META, HPPY, POLO, BIGH, OPNX, UNKW",
+        ("menu", "models") => "haiku, sonnet, opus, fable",
+        ("menu", "efforts") => "low, medium, high, xhigh, max",
+        ("menu", "keep_after_hotkey") => "no",
+        ("selection", "copy") => "on",
+        ("selection", "skip") => "blender.exe",
+        ("selection", "line_copy") => "code.exe, cursor.exe, obsidian.exe, windsurf.exe",
+        ("selection", "terminals") => "WindowsTerminal.exe, conhost.exe, OpenConsole.exe, wezterm-gui.exe, alacritty.exe",
+        ("selection", "wait_ms") => "450",
+        ("selection", "max_chars") => "20000",
+        _ => "",
+    }
+}
+
+/// config.ini: `[section]`, `key=value`, `;` comments (also after a value), read whole at each call.
+pub fn setting(section: &str, key: &str) -> String {
+    let text = std::fs::read_to_string(root().join("config.ini")).unwrap_or_default();
+    let mut sec = String::new();
+    for line in text.lines() {
+        let l = line.trim().trim_start_matches('\u{feff}');
+        if l.starts_with(';') || l.starts_with('#') || l.is_empty() {
+            continue;
+        }
+        if l.starts_with('[') && l.ends_with(']') {
+            sec = l[1..l.len() - 1].trim().to_string();
+            continue;
+        }
+        if sec != section {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('=') {
+            if k.trim() == key {
+                let v = v.split(" ;").next().unwrap_or("").split("\t;").next().unwrap_or("").trim();
+                if !v.is_empty() {
+                    return v.to_string();
+                }
+            }
+        }
+    }
+    default(section, key).to_string()
+}
+
+pub fn setting_num(section: &str, key: &str) -> f64 {
+    setting(section, key)
+        .parse()
+        .unwrap_or_else(|_| default(section, key).parse().unwrap_or(0.0))
+}
+
+/// A comma-separated setting as a list (empty items dropped).
+pub fn setting_list(section: &str, key: &str) -> Vec<String> {
+    setting(section, key).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+pub fn setting_on(section: &str, key: &str) -> bool {
+    matches!(setting(section, key).to_ascii_lowercase().as_str(), "on" | "yes" | "true" | "1")
+}
