@@ -14,7 +14,8 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(r'C:\Users\Anon\speech2text-claude')
+# Mindoo's folder: MINDOO_ROOT, else the one above python\ (2026-12-03: installed in %LOCALAPPDATA%\Umodo\Mindoo).
+ROOT = Path(os.environ.get('MINDOO_ROOT') or Path(__file__).resolve().parents[2])
 STATE = ROOT / 'state'
 OUT = ROOT / 'out'
 PROMPTS = ROOT / 'prompts'

@@ -7,13 +7,16 @@ import ctypes.wintypes as W
 import subprocess
 import sys
 import time
+import os
 from pathlib import Path
 
 from PIL import ImageGrab
 
-ROOT = Path(r'C:\Users\Anon\speech2text-claude')
+# The installed Mindoo (install.ps1; MINDOO_ROOT overrides it). Until 2026-12-03: C:\Users\Anon\speech2text-claude.
+ROOT = Path(os.environ.get('MINDOO_ROOT') or Path(os.environ['LOCALAPPDATA'], 'Umodo', 'Mindoo'))
+RUST = Path(__file__).resolve().parents[1]  # apps\mindoo\rust in the Umodo repository: the builds
 OUT = Path(sys.argv[1])
-EXE = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / 'rust' / 'target' / 'debug' / 'mindoo.exe'
+EXE = Path(sys.argv[2]) if len(sys.argv) > 2 else RUST / 'target' / 'debug' / 'mindoo.exe'
 u = ctypes.windll.user32
 u.FindWindowW.restype = ctypes.c_void_p
 u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]

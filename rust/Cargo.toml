@@ -1,9 +1,12 @@
 [package]
 name = "mindoo"
-description = "Mindoo: tidydoo, markodoo and recodoo - your voice (and for recodoo your screen and actions) turned by Claude into text or a task. The Rust port of the Python daemon in ../python (2026-12-01), to become an Umodo app."
+description = "Mindoo: tidydoo, markodoo and recodoo - your voice (and for recodoo your screen and actions) turned by Claude into text or a task. Ported from Python 2026-12-01/02; an official Umodo app since 2026-12-03 (its own process, not part of the core)."
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+# An app of its own: not a member of the Umodo core's workspace (crates/*), with its own Cargo.lock and target\.
+[workspace]
 
 [[bin]]
 name = "mindoo"

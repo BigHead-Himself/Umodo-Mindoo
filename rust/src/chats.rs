@@ -93,6 +93,7 @@ pub fn launch(reason: &str) -> String {
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
         .env("S2T_ID", &cid)
         .env("S2T_ACCOUNT", &acct)
+        .env("MINDOO_ROOT", config::root())
         .env("S2T_STATE", config::state())
         .env("S2T_OUT", config::out());
     match win::spawn(&mut cmd, false) {

@@ -3,11 +3,14 @@ chat's console screen while it records (voice mode shows that it listens), then 
 C:\Anaconda\envs\py312\python.exe hold_check.py
 """
 import ctypes, ctypes.wintypes as W, subprocess, sys, time
+import os
 from pathlib import Path
 import psutil
-ROOT = Path(r'C:\Users\Anon\speech2text-claude')
+# The installed Mindoo (install.ps1; MINDOO_ROOT overrides it). Until 2026-12-03: C:\Users\Anon\speech2text-claude.
+ROOT = Path(os.environ.get('MINDOO_ROOT') or Path(os.environ['LOCALAPPDATA'], 'Umodo', 'Mindoo'))
+RUST = Path(__file__).resolve().parents[1]  # apps\mindoo\rust in the Umodo repository: the builds
 STATE = ROOT / 'state-test'
-EXE = ROOT / 'rust' / 'target' / 'debug' / 'mindoo.exe'
+EXE = RUST / 'target' / 'debug' / 'mindoo.exe'
 u = ctypes.windll.user32
 u.FindWindowW.restype = ctypes.c_void_p
 u.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]

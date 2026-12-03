@@ -24,6 +24,10 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
 
 ## Decisions (mine, stated to the user)
 
+- **2026-12-03 (user's request): moved into the Umodo repository**, `apps\mindoo` (an official app with its own
+  process, not part of the core; history imported), installed by `apps\mindoo\install.ps1` in
+  `%LOCALAPPDATA%\Umodo\Mindoo` (config::root: MINDOO_ROOT, else the exe's `bin\..`, else that folder). The lines
+  below about C:\Users\Anon\speech2text-claude are history.
 - Code: `C:\Users\Anon\speech2text-claude\rust` (crate `mindoo`, one exe with subcommands). Local git repo for the
   whole speech2text-claude folder (no remote; `.gitignore` keeps state/out/.old/bin/target out). Baseline commit
   7da7551 = the Python version; also `.old\2026-12-01 before rust port\`.

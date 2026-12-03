@@ -21,8 +21,10 @@ from dictation_test import save_clip, restore_clip  # noqa: E402
 
 import win32clipboard as wc  # noqa: E402
 
-ROOT = Path(r'C:\Users\Anon\speech2text-claude')
-EXE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'rust' / 'target' / 'debug' / 'mindoo.exe'
+# The installed Mindoo (install.ps1; MINDOO_ROOT overrides it). Until 2026-12-03: C:\Users\Anon\speech2text-claude.
+ROOT = Path(os.environ.get('MINDOO_ROOT') or Path(os.environ['LOCALAPPDATA'], 'Umodo', 'Mindoo'))
+RUST = Path(__file__).resolve().parents[1]  # apps\mindoo\rust in the Umodo repository: the builds
+EXE = Path(sys.argv[1]) if len(sys.argv) > 1 else RUST / 'target' / 'debug' / 'mindoo.exe'
 DIR = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(os.environ['TEMP']) / 'mindoo-capture-test'
 FFPROBE = r'F:\SOFTWARE\FFMPEG\bin\ffprobe.exe'
 

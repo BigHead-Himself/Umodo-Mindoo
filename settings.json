@@ -4,6 +4,6 @@
   "autoMemoryEnabled": false,
   "spinnerTipsEnabled": false,
   "env": {
-    "CLAUDE_CODE_PLUGIN_DIRS": "C:\\Users\\Anon\\speech2text-claude\\mod"
+    "CLAUDE_CODE_PLUGIN_DIRS": "<set by install.ps1: the installed mod folder>"
   }
 }

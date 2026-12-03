@@ -3,14 +3,31 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Where Mindoo lives (config.ini, prompts, the chats' mod and settings). `MINDOO_ROOT` overrides it.
+/// Where Mindoo is installed (config.ini, prompts, the chats' mod and settings, state\): `MINDOO_ROOT`, else the
+/// folder above the exe's `bin\` when it holds config.ini (the installed exe), else `%LOCALAPPDATA%\Umodo\Mindoo`
+/// (a build in the repository's target\ uses the installed files). Since 2026-12-03 the code is in the Umodo
+/// repository (apps\mindoo) and install.ps1 puts the app there; until then everything was C:\Users\Anon\speech2text-claude.
 pub fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
-        std::env::var_os("MINDOO_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Users\Anon\speech2text-claude"))
+        if let Some(r) = std::env::var_os("MINDOO_ROOT").filter(|r| !r.is_empty()) {
+            return PathBuf::from(r);
+        }
+        let installed = std::env::current_exe().ok().and_then(|exe| {
+            let bin = exe.parent()?;
+            let root = bin.parent()?;
+            (bin.file_name()?.eq_ignore_ascii_case("bin") && root.join("config.ini").is_file()).then(|| root.to_path_buf())
+        });
+        installed.unwrap_or_else(default_root)
     })
+}
+
+/// `%LOCALAPPDATA%\Umodo\Mindoo`: where install.ps1 puts Mindoo.
+pub fn default_root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(r"AppData\Local"))
+        .join(r"Umodo\Mindoo")
 }
 
 static TEST: OnceLock<bool> = OnceLock::new();

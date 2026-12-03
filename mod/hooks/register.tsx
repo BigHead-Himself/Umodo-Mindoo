@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
-// speech2text-claude: the mod of the hidden dictation chats (C:\Users\Anon\speech2text-claude, README.md there).
+// speech2text-claude: the mod of the hidden dictation chats of Mindoo (installed in %LOCALAPPDATA%\Umodo\Mindoo, code
+// in the Umodo repository, apps/mindoo; README.md there).
 // Loaded only in those chats: their session settings (settings.json there) set CLAUDE_CODE_PLUGIN_DIRS to
 // this folder, and the daemon (rust\src\chats.rs, bin\mindoo.exe) sets S2T_ID, the chat's id. Without S2T_ID the mod does
 // nothing.
@@ -24,14 +25,15 @@ import type { Register } from 'claude-code'
 // The chat is hidden, where nobody could answer a permission question, so only what the skill needs is
 // allowed (the skill, Read, its inline `cat`, Write into out\); everything else is refused.
 
-const ROOT = 'C:/Users/Anon/speech2text-claude'
+// Mindoo's folder: the daemon passes it in MINDOO_ROOT (2026-12-03; until then C:/Users/Anon/speech2text-claude),
+// else %LOCALAPPDATA%/Umodo/Mindoo, where install.ps1 puts it. Set at session.start.
+let ROOT = ''
 // The Rust daemon (2026-12-01) passes its folders in S2T_STATE / S2T_OUT (its --test instance uses others).
-let STATE = `${ROOT}/state`
-let OUT = `${ROOT}/out`
+let STATE = ''
+let OUT = ''
 const WORD = 'speech2text-claude'
 const MEMORY = 'voice-transcription-misspellings.md'
 const MEMORY_PATH = `C:/Users/Anon/.claude-c/projects/C--Users-Anon/memory/${MEMORY}`
-const CONFIG = `${ROOT}/config.ini`
 const OLD_ROLES: Record<string, string> = { tidy: 'tidydoo', synthesize: 'markodoo', mindoo: 'recodoo' }
 const QUIET_MS = 3000 // a short dictation is sent once the prompt has not changed for this long
 const NOTHING_MS = 15000 // released and still an empty prompt: nothing was dictated
@@ -192,7 +194,7 @@ async function rawFallback($: any, why: string): Promise<void> {
 async function setting($: any, section: string, key: string, dflt: string): Promise<string> {
   try {
     let sec = ''
-    for (const line of String(await $.fs.read(CONFIG)).split(/\r?\n/)) {
+    for (const line of String(await $.fs.read(`${ROOT}/config.ini`)).split(/\r?\n/)) {
       const m = /^\s*\[(.+?)\]\s*$/.exec(line)
       if (m) {
         sec = m[1] ?? ''
@@ -401,6 +403,11 @@ export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     id = ((await $.env.get('S2T_ID')) ?? '').trim()
+    const rt = ((await $.env.get('MINDOO_ROOT')) ?? '').trim()
+    const la = ((await $.env.get('LOCALAPPDATA')) ?? '').trim()
+    ROOT = (rt || `${la}/Umodo/Mindoo`).replace(/\\/g, '/').replace(/\/+$/, '')
+    STATE = `${ROOT}/state`
+    OUT = `${ROOT}/out`
     const st = ((await $.env.get('S2T_STATE')) ?? '').trim()
     if (st) STATE = st.replace(/\\/g, '/')
     const ou = ((await $.env.get('S2T_OUT')) ?? '').trim()
