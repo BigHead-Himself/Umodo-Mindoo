@@ -277,8 +277,11 @@ impl Controller {
             }
             let (tx, rx) = std::sync::mpsc::channel();
             let fg = p.fg;
+            // A test instance leaves the window in front alone: no Ctrl+C into it (2026-12-03: a test run with
+            // Obsidian in front typed a "c" into the open note).
+            let test = config::test();
             std::thread::spawn(move || {
-                let _ = tx.send(selection::copy(fg));
+                let _ = tx.send(if test { None } else { selection::copy(fg) });
             });
             p.copy = Some(rx);
             return;
@@ -585,6 +588,11 @@ impl Controller {
     fn mark(&mut self) {
         let Some(d) = &mut self.dict else { return };
         d.marked = true;
+        // A test instance never writes into Obsidian: no marker, so its results go to the clipboard, where the tests
+        // look for them (2026-12-03: dictation_test.py with Obsidian in front put its test sentence into the open note).
+        if config::test() {
+            return;
+        }
         let (cid, kind) = (d.chat.as_ref().map(|c| c.id.clone()).unwrap_or_default(), d.mode.name());
         std::thread::spawn(move || {
             obsidian::mark(&cid, kind);
