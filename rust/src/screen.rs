@@ -15,6 +15,11 @@
 //! their own (screen-2.mkv / voice-2.flac with screen-2.log / voice-2.log, ...). At the end merge() puts them back
 //! into one screen.mkv and one voice.flac on the session's clock: the video jumps over each pause (no frames in it),
 //! the voice has silence there, so a time in either file still means start + that time, as without pauses.
+//!
+//! A screen recording that stops by itself (2026-12-04: ddagrab's `AcquireNextFrame failed: 887a0026`,
+//! DXGI_ERROR_ACCESS_LOST, at Ctrl+Alt+Delete; also a display mode change or a driver reset) is started again in the
+//! same segment as soon as the screen can be captured (`restart_screen`, every 2 s): screen-<n>r<k>.mkv with its own
+//! log, merged with the others at the end (the gap jumped over, as a pause).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -129,6 +134,11 @@ pub struct Segment {
     pub ended: Option<f64>,
     pub screen_ok: bool,
     pub voice_ok: bool,
+    /// The screen recording started again after it stopped by itself: (video, log) of each new part, in order.
+    pub screen_extra: Vec<(String, String)>,
+    /// When the running screen recording was found stopped (None while it runs), and the last try to restart it.
+    pub screen_lost: Option<Instant>,
+    pub screen_try: Option<Instant>,
 }
 
 pub fn names(n: u32) -> (String, String, String, String) {
@@ -152,12 +162,29 @@ impl Segment {
         log_start(&dir.join(self.files().3)).map(|t| ((t - AUDIO_BUFFER_MS / 1000.0) * 10000.0).round() / 10000.0)
     }
 
+    /// The segment's screen recordings with their first frame's time: the first one, then those started again.
+    pub fn screen_parts(&self, dir: &Path) -> Vec<(String, f64)> {
+        let mut out = Vec::new();
+        if self.screen_ok {
+            if let Some(t) = self.video_start(dir) {
+                out.push((self.files().0, t));
+            }
+        }
+        for (f, l) in &self.screen_extra {
+            if let Some(t) = log_start(&dir.join(l)) {
+                out.push((f.clone(), t));
+            }
+        }
+        out
+    }
+
     pub fn json(&self, dir: &Path) -> serde_json::Value {
         let (sv, _, vf, _) = self.files();
         serde_json::json!({
             "n": self.n, "started": self.started, "ended": self.ended, "mode": self.mode, "mic": self.mic,
             "screen": if self.screen_ok { Some(sv) } else { None }, "video_start": self.video_start(dir),
             "voice": if self.voice_ok { Some(vf) } else { None }, "voice_start": if self.voice_ok { self.voice_start(dir) } else { None },
+            "screen_restarts": self.screen_extra.iter().map(|(f, l)| serde_json::json!({"file": f, "video_start": log_start(&dir.join(l))})).collect::<Vec<_>>(),
         })
     }
 }
@@ -218,6 +245,9 @@ impl Recorder {
             ended: None,
             screen_ok: false,
             voice_ok: false,
+            screen_extra: Vec::new(),
+            screen_lost: None,
+            screen_try: None,
         };
         let (name, mic_input) = microphone(&mut self.devices);
         if !mic_input.is_empty() {
@@ -240,6 +270,29 @@ impl Recorder {
             seg.voice = None;
         }
         seg
+    }
+
+    /// The segment's screen recording stopped by itself: one try to start it again (the way it ran: Desktop
+    /// Duplication or gdigrab), into screen-<n>r<k>.mkv. True when it runs 1.5 s later. While the secure desktop
+    /// (Ctrl+Alt+Delete) is shown, Desktop Duplication can't start: the caller tries again a little later.
+    pub fn restart_screen(&mut self, seg: &mut Segment) -> bool {
+        let k = seg.screen_extra.len() + 2;
+        let (file, log) = (format!("screen-{}r{k}.mkv", seg.n), format!("screen-{}r{k}.log", seg.n));
+        let gpu = !seg.mode.starts_with("gdigrab");
+        let _ = std::fs::remove_file(self.dir.join(&log));
+        let Ok(mut p) = self.spawn(&self.video_args(gpu, &file), &log) else { return false };
+        std::thread::sleep(Duration::from_millis(1500));
+        if p.try_wait().ok().flatten().is_some() {
+            let _ = std::fs::remove_file(self.dir.join(&file));
+            return false;
+        }
+        if !seg.screen_ok {
+            seg.mode = if gpu { "ddagrab+nvenc" } else { "gdigrab+x264" }.into();
+        }
+        seg.screen = Some(p);
+        seg.screen_extra.push((file, log));
+        seg.screen_lost = None;
+        true
     }
 
     /// 'q' to both (ffmpeg then finishes its file), then waits for them; killed after `timeout`.

@@ -760,6 +760,8 @@ struct Run {
     rec: Recorder,
     segs: Vec<Segment>,
     pauses: Vec<Value>,
+    /// Where the merged screen.mkv starts (its first part that holds frames).
+    video_start: Option<f64>,
 }
 
 impl Run {
@@ -774,7 +776,7 @@ impl Run {
         let mode = first_screen.map(|s| s.mode.clone()).unwrap_or_default();
         let mic = first_voice.map(|s| s.mic.clone()).unwrap_or_default();
         // After the merge screen.mkv / voice.flac start where their first segment did.
-        let video_start = first_screen.and_then(|s| s.video_start(dir)).or_else(|| screen::video_start(dir));
+        let video_start = self.video_start.or_else(|| first_screen.and_then(|s| s.video_start(dir))).or_else(|| screen::video_start(dir));
         let voice_start = first_voice.and_then(|s| s.voice_start(dir));
         let info = json!({
             "epoch0": self.cap.epoch0, "running": running, "ended": if running { Value::Null } else { util::now_s().into() },
@@ -815,20 +817,17 @@ impl Run {
 
     /// The segments back into screen.mkv and voice.flac (screen.rs merge).
     fn merge(&mut self) {
-        if self.segs.len() < 2 {
+        let dir = self.cap.dir.clone();
+        let restarted = self.segs.iter().any(|s| !s.screen_extra.is_empty());
+        if self.segs.len() < 2 && !restarted {
             return;
         }
-        let dir = self.cap.dir.clone();
         let cap = self.cap.clone();
         let log = move |s: &str| cap.log(s);
-        let shots: Vec<(String, f64)> = self
-            .segs
-            .iter()
-            .filter(|s| s.screen_ok)
-            .filter_map(|s| Some((s.files().0, s.video_start(&dir)?)))
-            .filter(|(f, _)| dir.join(f).exists())
-            .collect();
-        screen::merge(&dir, &shots, "screen.mkv", false, &log);
+        // Each segment's screen recordings, those started again after a stop included (screen.rs restart_screen).
+        // (A recording killed rather than stopped can leave an empty file: left out, or the merge fails.)
+        let shots: Vec<(String, f64)> = self.segs.iter().flat_map(|s| s.screen_parts(&dir)).filter(|(f, _)| screen::duration(&dir.join(f)) > 0.0).collect();
+        self.video_start = screen::merge(&dir, &shots, "screen.mkv", false, &log);
         let voices: Vec<(String, f64)> = self
             .segs
             .iter()
@@ -949,7 +948,7 @@ fn run(dir: &Path) -> i32 {
             move || context_thread(c, rx)
         }),
     ];
-    let mut run = Run { cap: cap.clone(), rec: Recorder::new(dir), segs: Vec::new(), pauses: Vec::new() };
+    let mut run = Run { cap: cap.clone(), rec: Recorder::new(dir), segs: Vec::new(), pauses: Vec::new(), video_start: None };
     run.write_info(true);
     run.start_segment();
     run.write_info(true);
@@ -959,7 +958,6 @@ fn run(dir: &Path) -> i32 {
     let mut paused_total = 0.0f64;
     let mut paused_at: Option<Instant> = None;
     let mut last_flush = Instant::now();
-    let mut told_screen = 0u32;
     let mut told_voice = 0u32;
     loop {
         if stop_file.exists() || !dir.exists() {
@@ -1002,14 +1000,37 @@ fn run(dir: &Path) -> i32 {
             cap.flush();
             last_flush = Instant::now();
         }
+        let mut info_due = false;
         if let Some(seg) = run.segs.last_mut() {
             if seg.ended.is_none() {
                 if let Some(p) = seg.screen.as_mut() {
-                    if told_screen != seg.n && p.try_wait().ok().flatten().is_some() {
-                        told_screen = seg.n;
-                        cap.log(&format!("ffmpeg (screen, segment {}) stopped by itself", seg.n));
+                    if let Some(st) = p.try_wait().ok().flatten() {
+                        cap.log(&format!("ffmpeg (screen, segment {}) stopped by itself ({st}): started again as soon as it can", seg.n));
+                        seg.screen = None;
+                        seg.screen_lost = Some(Instant::now());
+                        seg.screen_try = None;
+                        info_due = true;
                     }
                 }
+                // Started again every 2 s until it runs (Desktop Duplication fails while the secure desktop is shown).
+                let due = seg.screen_try.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                if seg.screen.is_none() && due && !cap.paused.load(Ordering::SeqCst) && !stop_file.exists() {
+                    if let Some(lost) = seg.screen_lost {
+                        seg.screen_try = Some(Instant::now());
+                        if run.rec.restart_screen(seg) {
+                            let f = seg.screen_extra.last().map(|e| e.0.clone()).unwrap_or_default();
+                            cap.log(&format!("screen recording started again after {:.1} s: {f}", lost.elapsed().as_secs_f64()));
+                            info_due = true;
+                        }
+                    }
+                }
+            }
+        }
+        if info_due {
+            run.write_info(true);
+        }
+        if let Some(seg) = run.segs.last_mut() {
+            if seg.ended.is_none() {
                 if let Some(p) = seg.voice.as_mut() {
                     if told_voice != seg.n && p.try_wait().ok().flatten().is_some() {
                         told_voice = seg.n;
