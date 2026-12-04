@@ -19,6 +19,7 @@ mod config;
 mod controller;
 mod deliver;
 mod drawdoo;
+mod escspace;
 mod explorer;
 mod github;
 mod hold;
@@ -105,6 +106,7 @@ fn daemon(args: &[String]) -> i32 {
     let shared = Arc::new(Mutex::new(shared::Shared::default()));
     let (tx, rx) = std::sync::mpsc::channel();
     let hwnd = ui::create_window();
+    escspace::start(hwnd);
     let ctl = controller::Controller::new(shared.clone(), hwnd, rx, ahk);
     let worker = std::thread::Builder::new().name("controller".into()).spawn(move || ctl.run()).expect("the controller thread starts");
     if cmd != 0 {

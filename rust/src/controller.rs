@@ -195,7 +195,13 @@ impl Controller {
             util::log(&format!("command {cmd}: {}", cmd_name(cmd)));
         }
         match cmd {
-            0 => self.post_state(true),
+            0 => {
+                self.post_state(true);
+                // AutoHotkey (re)started: its hook is first now; Esc & Space's goes in front of it again.
+                if self.running().is_some() {
+                    crate::escspace::arm(true, true);
+                }
+            }
             1 | 11 => self.start(Mode::Tidy, true, win::foreground(), false),
             12 => self.start(Mode::Marko, true, win::foreground(), false),
             3 | 13 => self.start(Mode::Reco, true, win::foreground(), false),
@@ -708,6 +714,7 @@ impl Controller {
         if self.reco.active() {
             bits |= 2;
         }
+        crate::escspace::arm(bits != 0, false);
         if (bits != self.state_bits || force) && self.ahk != 0 {
             self.state_bits = bits;
             if !win::post(self.ahk, WM_STATE, bits as usize, 0) {
