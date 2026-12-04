@@ -463,15 +463,49 @@ fn key_input(vk: u16, up: bool) -> K::INPUT {
     i
 }
 
-/// Ctrl+C to the window in front.
+fn send_key(vk: u16, up: bool) -> u32 {
+    let i = [key_input(vk, up)];
+    unsafe { K::SendInput(1, i.as_ptr(), std::mem::size_of::<K::INPUT>() as i32) }
+}
+
+/// Waits up to `ms` for Windows to see `vk` down (or up); true when it does.
+fn wait_key(vk: u16, down: bool, ms: u64) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    loop {
+        if key_down(vk) == down {
+            return true;
+        }
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+}
+
+/// Ctrl+C to the window in front, one key at a time. In one SendInput burst a keyboard hook that takes the Ctrl
+/// and sends it again itself (an AutoHotkey remap such as `LCtrl::LCtrl`) lets the C through first: the program got
+/// a plain "c", and a Ctrl let go out of order stayed down (Ctrl+Esc then opened the Start menu; 2026-12-04). So
+/// each key waits until Windows has it, and Ctrl is let go again if it still shows down at the end.
 pub fn send_ctrl_c() -> u32 {
-    let inputs = [
-        key_input(K::VK_CONTROL, false),
-        key_input(b'C' as u16, false),
-        key_input(b'C' as u16, true),
-        key_input(K::VK_CONTROL, true),
-    ];
-    unsafe { K::SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<K::INPUT>() as i32) }
+    let mut sent = send_key(K::VK_LCONTROL, false);
+    let held = wait_key(K::VK_CONTROL, true, 250);
+    if held {
+        sent += send_key(b'C' as u16, false);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        sent += send_key(b'C' as u16, true);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    sent += send_key(K::VK_LCONTROL, true);
+    if !wait_key(K::VK_CONTROL, false, 250) {
+        // Still down for Windows (a remap's own Ctrl down came after our up): once more.
+        sent += send_key(K::VK_LCONTROL, true);
+        let _ = wait_key(K::VK_CONTROL, false, 250);
+    }
+    if !held {
+        crate::util::log("selection: Ctrl didn't go down within 250 ms: no Ctrl+C sent");
+        return 0;
+    }
+    sent
 }
 
 /// Whether a key is down as Windows sees it (keys a hook swallowed are not).
