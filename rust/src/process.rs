@@ -275,38 +275,57 @@ impl Session {
         }
         let dev = config::setting("recodoo", "whisper_device");
         let dev = if dev.is_empty() { "auto".to_string() } else { dev.to_lowercase() };
-        let mut c = Command::new(config::PYTHON);
-        c.args(["-X", "utf8"]).arg(config::python_dir().join("recodoo_words.pyw")).arg(&self.dir).current_dir(config::python_dir());
-        c.args(["--device", &dev]);
-        if dev != "auto" {
-            c.args(["--why", &format!("whisper_device={dev}")]);
-        }
-        let t0 = Instant::now();
+        let mut why = if dev != "auto" { format!("whisper_device={dev}") } else { String::new() };
+        let mut dev = dev;
         let limit = config::setting_num("recodoo", "whisper_timeout_minutes").max(1.0) * 60.0;
-        let res = util::run(c, Duration::from_secs_f64(limit));
-        let code = match &res {
-            None => "did not start".to_string(),
-            Some((code, _, err)) => {
-                if *code != 0 {
-                    let tail = &err[err.len().saturating_sub(20000)..];
-                    let _ = std::fs::write(self.dir.join("words.err"), tail);
-                }
-                if t0.elapsed().as_secs_f64() >= limit - 1.0 { "timeout".to_string() } else { code.to_string() }
+        for attempt in 0..2 {
+            let mut c = Command::new(config::PYTHON);
+            // faulthandler: a crash in Whisper's native code still leaves the Python stack in words.err.
+            c.args(["-X", "utf8", "-X", "faulthandler"]).arg(config::python_dir().join("recodoo_words.pyw")).arg(&self.dir).current_dir(config::python_dir());
+            c.args(["--device", &dev]);
+            if !why.is_empty() {
+                c.args(["--why", &why]);
             }
-        };
-        let i = util::read_json(&self.dir.join("words.json")).unwrap_or_else(|| json!({}));
-        let mut line = format!(
-            "words: exit {code} after {:.0} s: {} words, {} placed by the alignment, on {} ({})",
-            t0.elapsed().as_secs_f64(),
-            i["words"].as_i64().unwrap_or(0),
-            i["aligned"].as_i64().unwrap_or(0),
-            i["device"].as_str().unwrap_or(&dev),
-            i["why"].as_str().unwrap_or("")
-        );
-        if let Some(e) = i["error"].as_str() {
-            line.push_str(&format!("; error: {}", util::tail(e, 300)));
+            let t0 = Instant::now();
+            let res = util::run(c, Duration::from_secs_f64(limit));
+            let (code, died) = match &res {
+                None => ("did not start".to_string(), false),
+                Some((code, _, err)) => {
+                    if *code != 0 {
+                        let tail = &err[err.len().saturating_sub(20000)..];
+                        let _ = std::fs::write(self.dir.join("words.err"), tail);
+                    }
+                    if t0.elapsed().as_secs_f64() >= limit - 1.0 {
+                        ("timeout".to_string(), false)
+                    } else {
+                        // 0 done, 1 failed with its error in words.json; anything else: the process died (2026-12-04:
+                        // -1073740791, 0xC0000409, an abort inside CTranslate2 before anything was written).
+                        (code.to_string(), *code != 0 && *code != 1)
+                    }
+                }
+            };
+            let i = util::read_json(&self.dir.join("words.json")).unwrap_or_else(|| json!({}));
+            let mut line = format!(
+                "words: exit {code} after {:.0} s: {} words, {} placed by the alignment, on {} ({})",
+                t0.elapsed().as_secs_f64(),
+                i["words"].as_i64().unwrap_or(0),
+                i["aligned"].as_i64().unwrap_or(0),
+                i["device"].as_str().unwrap_or(&dev),
+                i["why"].as_str().unwrap_or("")
+            );
+            if let Some(e) = i["error"].as_str() {
+                line.push_str(&format!("; error: {}", util::tail(e, 300)));
+            }
+            self.log(&line);
+            // The process died before writing anything: once more on the CPU (slower, but without the GPU's libraries).
+            if attempt == 0 && died && i.get("words").is_none() && dev != "cpu" {
+                why = format!("the run on {} died (exit {code})", if dev == "auto" { "the GPU" } else { dev.as_str() });
+                dev = "cpu".to_string();
+                self.log(&format!("words: {why}: again on the CPU"));
+                continue;
+            }
+            break;
         }
-        self.log(&line);
     }
 
     /// words.jsonl: [{t, end, w, p, src, seg}], ms on the session clock; [] when Whisper didn't run.

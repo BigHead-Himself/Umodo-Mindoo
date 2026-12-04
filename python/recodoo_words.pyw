@@ -10,4 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from recodoo.words import main  # noqa: E402
 
-sys.exit(main(sys.argv[1:]))
+code = main(sys.argv[1:])
+sys.stdout.flush()
+sys.stderr.flush()
+# Without the clean-up: freeing CTranslate2's Whisper after a long run on the GPU can abort the process (0xC0000409),
+# after the results are written but before the exit code says so.
+os._exit(code)

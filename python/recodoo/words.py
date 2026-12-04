@@ -153,6 +153,10 @@ def load_voice(path: Path):
     return np.concatenate(parts).astype(np.float32) if parts else np.zeros(0, np.float32)
 
 
+# The Whisper models loaded (never freed: see transcribe).
+_KEEP: list = []
+
+
 def transcribe(audio, device: str, model_name: str, language: str | None) -> tuple[list[dict], dict]:
     """faster-whisper with its VAD (no hallucinated words in the silences) and word timestamps:
     [{start, end, text, words: [{s, e, w, p}]}] in seconds of the audio, and what it found."""
@@ -168,6 +172,10 @@ def transcribe(audio, device: str, model_name: str, language: str | None) -> tup
         model = load(True)
     except Exception:
         model = load(False)  # not on disk yet: downloaded once
+    # Kept until the process ends: after a long run with word timestamps on CUDA, freeing the model crashed
+    # (a C++ exception in its destructor, the process aborted with 0xC0000409 before writing anything; 2026-12-04,
+    # a 31-minute session). recodoo_words.pyw ends with os._exit, so it is never freed.
+    _KEEP.append(model)
     segs, info = model.transcribe(audio, language=language, beam_size=5, word_timestamps=True, vad_filter=True,
                                   condition_on_previous_text=False)
     out = []
