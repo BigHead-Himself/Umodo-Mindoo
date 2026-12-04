@@ -1,6 +1,6 @@
 //! Tracking tooltips: the same control AutoHotkey's ToolTip uses (tooltips_class32 with common controls 6, from
-//! the exe's manifest), click-through and kept out of screen captures (recodoo's recording). Create and use them
-//! on the thread that runs the message loop.
+//! the exe's manifest), click-through, in screen recordings or not as "Record Mindoo" says (recorded.rs). Create
+//! and use them on the thread that runs the message loop.
 
 use std::ptr::null_mut;
 
@@ -10,7 +10,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
 use crate::win;
 
-pub const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 
 pub struct Tooltip {
     hwnd: F::HWND,
@@ -29,8 +28,9 @@ impl Tooltip {
         };
         unsafe {
             W::SetLayeredWindowAttributes(hwnd, 0, 255, W::LWA_ALPHA);
-            W::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
+        // In or out of screen recordings as "Record Mindoo" says (recorded.rs).
+        crate::recorded::register(hwnd as isize);
         let mut text = vec![0u16; 4096];
         text[0] = 0;
         let mut ti: Box<C::TTTOOLINFOW> = Box::new(unsafe { std::mem::zeroed() });

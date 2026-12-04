@@ -13,13 +13,99 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::menu::{self, Hit, ListItem, Phase, Picture, Slot, Steps, View};
+use crate::menu::{self, Hit, ListItem, Phase, Picture, RecItem, Slot, Steps, View};
 use crate::meter::Meter;
 use crate::modes::{self, Choice, Mode};
 use crate::shared::{Action, MenuCmd, SharedRef};
-use crate::tooltip::WDA_EXCLUDEFROMCAPTURE;
 use crate::ui::{Ev, push};
-use crate::{config, github, util, win};
+use crate::{config, drawdoo, github, recorded, util, win};
+
+/// What a row of the recording pop-up switches: Mindoo's widgets in recordings, or one of Drawdoo's options (its
+/// bit in `drawdoo::OPTIONS`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RecAct {
+    Mindoo,
+    Drawdoo(usize),
+}
+
+/// The recording pop-up's rows as things are now (Mindoo's setting, Drawdoo's answer to command 30), and what each
+/// switches; the same settings, in the same nesting, as Drawdoo's F6 menu.
+fn rec_rows() -> (Vec<RecItem>, Vec<Option<RecAct>>) {
+    rec_rows_for(recorded::recorded(), drawdoo::options(0, 0))
+}
+
+/// The rows for these answers (`dd` None: Drawdoo isn't running); `mindoo shot` draws them too.
+pub fn rec_rows_for(mindoo: bool, dd: Option<u32>) -> (Vec<RecItem>, Vec<Option<RecAct>>) {
+    let mut items = Vec::new();
+    let mut acts = Vec::new();
+    let mut row = |it: RecItem, act: Option<RecAct>| {
+        items.push(it);
+        acts.push(act);
+    };
+    row(RecItem { label: "Record Mindoo".into(), on: mindoo, enabled: true, ..Default::default() }, Some(RecAct::Mindoo));
+    let b = dd.unwrap_or(0);
+    let bit = |n: usize| b & (1 << n) != 0;
+    let running = dd.is_some();
+    row(
+        RecItem { label: "Record Drawdoo".into(), on: bit(0), enabled: running, note: if running { String::new() } else { "not running".into() }, ..Default::default() },
+        Some(RecAct::Drawdoo(0)),
+    );
+    let sub = running && bit(0);
+    let head = |label: &str| RecItem { label: label.into(), level: 1, header: true, enabled: sub, ..Default::default() };
+    let item = |label: &str, n: usize| RecItem { label: label.into(), level: 2, on: bit(n), enabled: sub, ..Default::default() };
+    row(head("Recorded from Drawdoo"), None);
+    row(item("Objects", 1), Some(RecAct::Drawdoo(1)));
+    row(item("Widgets", 2), Some(RecAct::Drawdoo(2)));
+    row(item("Magnifier", 3), Some(RecAct::Drawdoo(3)));
+    row(head("Drawdoo magnifier shows"), None);
+    // Recorded things are in the screen the magnifier copies: always in it; Mindoo's widgets as recorded.
+    let forced = |n: usize, label: &str, by: bool| {
+        if sub && by {
+            RecItem { label: label.into(), level: 2, on: true, enabled: false, note: "recorded".into(), ..Default::default() }
+        } else {
+            item(label, n)
+        }
+    };
+    row(forced(4, "Objects", bit(1)), Some(RecAct::Drawdoo(4)));
+    row(forced(5, "Widgets", bit(2)), Some(RecAct::Drawdoo(5)));
+    row(
+        RecItem { label: "Mindoo widgets".into(), level: 2, on: mindoo, enabled: false, note: if mindoo { "recorded".into() } else { "not recorded".into() }, ..Default::default() },
+        None,
+    );
+    row(head("Snipped by Drawdoo"), None);
+    row(item("Objects", 7), Some(RecAct::Drawdoo(7)));
+    row(item("Widgets", 8), Some(RecAct::Drawdoo(8)));
+    row(item("Magnifier", 9), Some(RecAct::Drawdoo(9)));
+    row(item("Mindoo widgets", 10), Some(RecAct::Drawdoo(10)));
+    (items, acts)
+}
+
+/// A row's tooltip.
+fn rec_tip(act: Option<RecAct>, it: &RecItem) -> String {
+    let now = "\nA switch takes effect at once, also in the middle of a recording\n(what was recorded stays as it was)";
+    match act {
+        Some(RecAct::Mindoo) => format!(
+            "Record Mindoo: {}\nMindoo's widgets (this menu, the widget, its tooltips) in screen\nrecordings: Mindoo's own and every other program's{now}",
+            if it.on { "on" } else { "off" }
+        ),
+        Some(RecAct::Drawdoo(0)) if !it.enabled => "Record Drawdoo: Drawdoo isn't running".into(),
+        Some(RecAct::Drawdoo(0)) => format!("Record Drawdoo: {}\nDrawdoo in screen recordings, its magnifier and its snips;\noff: in none of them (everything under it greyed){now}", if it.on { "on" } else { "off" }),
+        Some(RecAct::Drawdoo(1)) => format!("Drawdoo's drawing in screen recordings{now}"),
+        Some(RecAct::Drawdoo(2)) => format!("Drawdoo's widgets in screen recordings: points, handles, menus,\nnames, comments, parenting lines, its tips bar (as shown){now}"),
+        Some(RecAct::Drawdoo(3)) => format!("Drawdoo's magnifier (F1) in screen recordings: recorded,\nit sits beside the pointer rather than on it{now}"),
+        Some(RecAct::Drawdoo(4)) | Some(RecAct::Drawdoo(5)) if !it.note.is_empty() => {
+            "Recorded, so in the screen the magnifier copies: always shown".into()
+        }
+        Some(RecAct::Drawdoo(4)) => "Drawdoo's drawing in its magnifier".into(),
+        Some(RecAct::Drawdoo(5)) => "Drawdoo's widgets in its magnifier".into(),
+        Some(RecAct::Drawdoo(7)) => "Drawdoo's drawing in its snips (LWin+Rmouse)".into(),
+        Some(RecAct::Drawdoo(8)) => "Drawdoo's widgets in its snips".into(),
+        Some(RecAct::Drawdoo(9)) => "Drawdoo's magnifier in its snips (when on, over the snip)".into(),
+        Some(RecAct::Drawdoo(10)) => "Mindoo's widgets in Drawdoo's snips\n(they step into or out of the screen copy for that instant)".into(),
+        _ if it.label == "Mindoo widgets" => "Mindoo's widgets in Drawdoo's magnifier: as Record Mindoo says\n(the magnifier copies the screen as recordings see it)".into(),
+        _ => String::new(),
+    }
+}
 
 pub const MENU_CLASS: &str = "Mindoo_Menu";
 const TIP_CLASS: &str = "Mindoo_MenuTip";
@@ -116,10 +202,9 @@ fn layered(class: &str, click_through: bool) -> F::HWND {
         ex |= W::WS_EX_TRANSPARENT;
     }
     let hwnd = unsafe { W::CreateWindowExW(ex, c.as_ptr(), t.as_ptr(), W::WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
-    // Out of screen recordings (recodoo's), except in a test instance (its screenshots check the menu).
-    if !config::test() {
-        unsafe { W::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
-    }
+    // In or out of screen recordings as "Record Mindoo" says (recorded.rs; out by default, in for a test instance,
+    // whose screenshots check the menu).
+    crate::recorded::register(hwnd as isize);
     hwnd
 }
 
@@ -207,6 +292,11 @@ pub struct MenuWin {
     cancel_armed: Option<Instant>,
     project_open: bool,
     project_hover: Option<usize>,
+    /// recodoo's recording pop-up (the fourth button of the second row), the row under the pointer, and its rows
+    /// as last asked (Drawdoo is asked again every 400 ms while it is open).
+    rec_open: bool,
+    rec_hover: Option<usize>,
+    rec_rows: std::cell::RefCell<(Option<Instant>, Vec<RecItem>, Vec<Option<RecAct>>)>,
     levels: VecDeque<f32>,
     meter: Meter,
     tip_for: Option<(Hit, Instant)>,
@@ -271,6 +361,9 @@ impl MenuWin {
             cancel_armed: None,
             project_open: false,
             project_hover: None,
+            rec_open: false,
+            rec_hover: None,
+            rec_rows: std::cell::RefCell::new((None, Vec::new(), Vec::new())),
             levels: VecDeque::new(),
             meter: Meter::new(),
             tip_for: None,
@@ -504,6 +597,7 @@ impl MenuWin {
         self.end_edit(true);
         self.project_open = false;
         self.branch_open = false;
+        self.rec_open = false;
         self.form = Form::Hidden;
         self.hide_tip();
         hide(self.hwnd);
@@ -566,7 +660,24 @@ impl MenuWin {
             pressed: self.pressed,
             cancel_armed: self.cancel_armed.is_some(),
             auto_ai2: run.auto_ai2,
+            rec_open: self.rec_open,
+            rec_items: if self.rec_open { self.rec_items().0 } else { Vec::new() },
+            rec_hover: self.rec_hover,
         }
+    }
+
+    /// The recording pop-up's rows (asked again when 400 ms old).
+    fn rec_items(&self) -> (Vec<RecItem>, Vec<Option<RecAct>>) {
+        let mut c = self.rec_rows.borrow_mut();
+        if c.0.is_none_or(|t| t.elapsed() > Duration::from_millis(400)) {
+            let (items, acts) = rec_rows();
+            *c = (Some(Instant::now()), items, acts);
+        }
+        (c.1.clone(), c.2.clone())
+    }
+
+    fn rec_refresh(&self) {
+        self.rec_rows.borrow_mut().0 = None;
     }
 
     fn phase(&self) -> Phase {
@@ -597,7 +708,8 @@ impl MenuWin {
                         v.branch_hover,
                         v.branches.len(),
                         github::generation()
-                    );
+                    )
+                    + &format!("|{}|{:?}|{}", v.rec_open, v.rec_hover, v.rec_items.iter().map(|i| format!("{}{}", i.on as u8, i.enabled as u8)).collect::<String>());
                 let live = matches!(v.phase, Phase::Recording | Phase::Starting);
                 if !force && !live && sig == self.last_sig && !self.dirty {
                     return;
@@ -749,7 +861,13 @@ impl MenuWin {
                 let what = if running { format!("{} {} · {}", mode.emoji(), mode.name(), util::mmss(run.elapsed().as_secs())) } else { "Mindoo".into() };
                 format!("{what}\nright-click: the menu · drag: move it")
             }
-            Hit::Panel => String::new(),
+            Hit::Recording if self.rec_open => "Recording options (click: close)".into(),
+            Hit::Recording => "Recording options: what screen recordings show of Mindoo\nand Drawdoo, what Drawdoo's magnifier and snips show\n(Drawdoo's F6 menu has the same)".into(),
+            Hit::RecItem(i) => {
+                let (items, acts) = self.rec_items();
+                items.get(i).map(|it| rec_tip(acts.get(i).copied().flatten(), it)).unwrap_or_default()
+            }
+            Hit::Panel | Hit::RecPanel => String::new(),
         }
     }
 
@@ -829,6 +947,16 @@ impl MenuWin {
                         _ => None,
                     };
                 }
+                if self.rec_open {
+                    let h = match hit {
+                        Some(Hit::RecItem(i)) => Some(i),
+                        _ => None,
+                    };
+                    if h != self.rec_hover {
+                        self.rec_hover = h;
+                        self.dirty = true;
+                    }
+                }
                 if hit != self.hover {
                     self.hover = hit;
                     GRIP_HOVER.with(|g| g.set(hit == Some(Hit::Grip)));
@@ -845,6 +973,7 @@ impl MenuWin {
                     self.tip_for = None;
                     self.project_hover = None;
                     self.branch_hover = None;
+                    self.rec_hover = None;
                     self.hide_tip();
                     self.dirty = true;
                 }
@@ -858,12 +987,17 @@ impl MenuWin {
                 }
                 let off_project = self.project_open && !matches!(hit, Some(Hit::ProjectItem(_)) | Some(Hit::Project));
                 let off_branch = self.branch_open && !matches!(hit, Some(Hit::BranchItem(_)) | Some(Hit::Branch));
-                if off_project || off_branch {
+                let off_rec = self.rec_open && !matches!(hit, Some(Hit::RecItem(_)) | Some(Hit::Recording) | Some(Hit::RecPanel));
+                if off_project || off_branch || off_rec {
                     if off_project {
                         self.project_open = false;
                     }
                     if off_branch {
                         self.branch_open = false;
+                    }
+                    if off_rec {
+                        self.rec_open = false;
+                        self.rec_hover = None;
                     }
                     self.dirty = true;
                     if hit == Some(Hit::Panel) {
@@ -1024,9 +1158,35 @@ impl MenuWin {
                 }
                 self.tip_for = Some((Hit::Screenshots, Instant::now()));
             }
+            Hit::Recording => {
+                self.rec_open = !self.rec_open;
+                self.rec_hover = None;
+                self.project_open = false;
+                self.branch_open = false;
+                self.rec_refresh();
+            }
+            Hit::RecItem(i) => {
+                let (items, acts) = self.rec_items();
+                let (Some(it), Some(Some(act))) = (items.get(i), acts.get(i)) else { return };
+                let msg = match *act {
+                    RecAct::Mindoo => {
+                        recorded::set_recorded(!it.on);
+                        format!("Mindoo's widgets {} screen recordings from now on", if it.on { "out of" } else { "in" })
+                    }
+                    RecAct::Drawdoo(n) => match drawdoo::options(1 << n, if it.on { 0 } else { 1 << n }) {
+                        Some(_) => format!("Drawdoo: {} {}", rec_what(n), if it.on { "off" } else { "on" }),
+                        None => "Drawdoo didn't answer (not running, or older than this option)".into(),
+                    },
+                };
+                self.shared.lock().unwrap().flash(msg, 2.0);
+                self.rec_refresh();
+                self.tip_for = Some((hit, Instant::now()));
+            }
+            Hit::RecPanel => {}
             Hit::Project => {
                 self.project_open = !self.project_open;
                 self.branch_open = false;
+                self.rec_open = false;
             }
             Hit::ProjectItem(i) => {
                 if i != self.project {
@@ -1039,6 +1199,7 @@ impl MenuWin {
             Hit::Branch => {
                 self.branch_open = !self.branch_open;
                 self.project_open = false;
+                self.rec_open = false;
             }
             Hit::BranchItem(i) => {
                 if let Some(b) = self.branch_items().get(i) {
@@ -1232,5 +1393,22 @@ impl MenuWin {
 
     pub fn window_pos(&self) -> (i32, i32) {
         self.pos
+    }
+}
+
+/// A Drawdoo option in words (the flash after a switch).
+fn rec_what(n: usize) -> &'static str {
+    match n {
+        0 => "recorded",
+        1 => "objects recorded",
+        2 => "widgets recorded",
+        3 => "magnifier recorded",
+        4 => "objects in the magnifier",
+        5 => "widgets in the magnifier",
+        6 => "Mindoo widgets in the magnifier",
+        7 => "objects in snips",
+        8 => "widgets in snips",
+        9 => "magnifier in snips",
+        _ => "Mindoo widgets in snips",
     }
 }

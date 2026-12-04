@@ -100,6 +100,11 @@ pub enum Hit {
     Issues,
     /// recodoo: the Screenshots button (the third): the recodoo's screenshots go to GitHub with its issues.
     Screenshots,
+    /// recodoo: the Recording button (the fourth): a pop-up of what screen recordings, Drawdoo's magnifier and its
+    /// snips show (2026-12-04; Drawdoo's F6 menu), its items, and its background.
+    Recording,
+    RecItem(usize),
+    RecPanel,
     ModelSlider(Slot),
     ModelReset(Slot),
     EffortSlider(Slot),
@@ -198,12 +203,37 @@ pub struct View {
     pub pressed: Option<Hit>,
     pub cancel_armed: bool,
     pub auto_ai2: bool,
+    /// recodoo: the recording pop-up is open, its rows, the row under the pointer.
+    pub rec_open: bool,
+    pub rec_items: Vec<RecItem>,
+    pub rec_hover: Option<usize>,
 }
 
 impl View {
     pub fn reco_rows(&self) -> bool {
         self.mode == Some(Mode::Reco)
     }
+}
+
+/// One row of the recording pop-up: a section's title (`header`), or a switch, `level` deep.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecItem {
+    pub label: String,
+    pub level: u8,
+    pub header: bool,
+    pub on: bool,
+    pub enabled: bool,
+    /// Why it can't be switched, or what decides it ("recorded", "not running").
+    pub note: String,
+}
+
+/// The recording pop-up's rows: a section title, a switch.
+const REC_HEAD_H: f32 = 17.0;
+const REC_ITEM_H: f32 = 20.0;
+const REC_INDENT: f32 = 10.0;
+
+fn rec_popup_h(items: &[RecItem]) -> f32 {
+    items.iter().map(|i| if i.header { REC_HEAD_H } else { REC_ITEM_H }).sum::<f32>() + 8.0
 }
 
 /// A drawn picture: premultiplied BGRA pixels (what UpdateLayeredWindow wants), and where each control is.
@@ -417,7 +447,57 @@ impl Ctx<'_> {
         match hit {
             Hit::DualStage => stages_icon(self.c, r, col, s),
             Hit::Issues => issue_icon(self.c, r, col, s),
+            Hit::Recording => record_icon(self.c, r, col, s),
             _ => centred(self.c, &icon::CAMERA.to_string(), &icon_font(13.5 * s), col, r),
+        }
+    }
+
+    /// The recording pop-up under its button, as wide as the panel's inside: section titles, and a switch per
+    /// setting (orange when on), each level indented; a greyed row says why at its right.
+    fn rec_popup(&mut self, x0: f32, top: f32, w: f32, items: &[RecItem], hover: Option<usize>) {
+        let s = self.s;
+        let lr = [x0, top, w, rec_popup_h(items) * s];
+        let mut lsh = paint(argb(0x90, 0x000000));
+        lsh.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 4.0 * s, None));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_offset((0.0, 2.0 * s)), 7.0 * s, 7.0 * s), &lsh);
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr), 7.0 * s, 7.0 * s), &paint(RAISED));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(soft(TOGGLE_COLOR, 0x90), s));
+        self.regions.push((Hit::RecPanel, lr));
+        let f = ui_font(12.0 * s);
+        let hf = ui_font(10.5 * s);
+        let nf = ui_font(10.0 * s);
+        let mut y = lr[1] + 4.0 * s;
+        for (i, it) in items.iter().enumerate() {
+            let ind = it.level as f32 * REC_INDENT * s;
+            if it.header {
+                let r = [lr[0] + 8.0 * s + ind - REC_INDENT * s * 0.5, y, lr[2] - 16.0 * s - ind, REC_HEAD_H * s];
+                text_left(self.c, &fit(&hf, &it.label.to_uppercase(), r[2]), &hf, if it.enabled { soft(TOGGLE_COLOR, 0xD0) } else { FAINT }, r[0], r);
+                y += REC_HEAD_H * s;
+                continue;
+            }
+            let ir = [lr[0] + 3.0 * s + ind, y, lr[2] - 6.0 * s - ind, REC_ITEM_H * s];
+            if hover == Some(i) && it.enabled {
+                self.c.draw_rrect(RRect::new_rect_xy(rect(ir), 5.0 * s, 5.0 * s), &paint(HOVER));
+            }
+            // The switch: a small pill, its knob right and orange when on.
+            let sw = [ir[0] + 4.0 * s, ir[1] + ir[3] / 2.0 - 5.0 * s, 18.0 * s, 10.0 * s];
+            let on_col = if it.enabled { TOGGLE_COLOR } else { soft(TOGGLE_COLOR, 0x60) };
+            let track = if it.on { soft(on_col, 0x55) } else { INSET };
+            self.c.draw_rrect(RRect::new_rect_xy(rect(sw), 5.0 * s, 5.0 * s), &paint(track));
+            self.c.draw_rrect(RRect::new_rect_xy(rect(sw).with_inset((0.5 * s, 0.5 * s)), 5.0 * s, 5.0 * s), &stroke(if it.on { on_col } else { BORDER_STRONG }, 0.8 * s));
+            let kx = if it.on { sw[0] + sw[2] - 5.0 * s } else { sw[0] + 5.0 * s };
+            self.c.draw_circle((kx, sw[1] + sw[3] / 2.0), 3.6 * s, &paint(if it.on { on_col } else if it.enabled { TEXT2 } else { FAINT }));
+            let note_w = if it.note.is_empty() { 0.0 } else { nf.measure_str(&it.note, None).0.min(ir[2] * 0.42) };
+            if note_w > 0.0 {
+                text_left(self.c, &fit(&nf, &it.note, note_w + 0.5), &nf, FAINT, ir[0] + ir[2] - note_w - 5.0 * s, ir);
+            }
+            let lx = sw[0] + sw[2] + 7.0 * s;
+            let room = ir[0] + ir[2] - lx - if note_w > 0.0 { note_w + 9.0 * s } else { 4.0 * s };
+            text_left(self.c, &fit(&f, &it.label, room), &f, if it.enabled { TEXT } else { MUTED }, lx, ir);
+            if it.enabled {
+                self.regions.push((Hit::RecItem(i), ir));
+            }
+            y += REC_ITEM_H * s;
         }
     }
 
@@ -619,6 +699,13 @@ fn stages_icon(c: &skia_safe::Canvas, r: [f32; 4], col: Color, s: f32) {
 }
 
 /// Issues: GitHub's open-issue mark, a ring with a dot in its middle.
+/// The Recording button's icon: a ring with a dot (a recorder's "record").
+fn record_icon(c: &skia_safe::Canvas, r: [f32; 4], col: Color, s: f32) {
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    c.draw_circle((cx, cy), 6.5 * s, &stroke(col, 1.5 * s));
+    c.draw_circle((cx, cy), 3.0 * s, &paint(col));
+}
+
 fn issue_icon(c: &skia_safe::Canvas, r: [f32; 4], col: Color, s: f32) {
     let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     c.draw_circle((cx, cy), 5.6 * s, &stroke(col, 1.3 * s));
@@ -651,7 +738,10 @@ pub fn full(v: &View) -> Picture {
     let s = v.scale.max(0.5);
     let reco = v.reco_rows();
     let (pw, ph, m) = (PANEL_W * s, panel_h(reco, v.dual) * s, MARGIN * s);
-    let (w, h) = ((pw + 2.0 * m).ceil() as i32, (ph + 2.0 * m).ceil() as i32);
+    // recodoo's recording pop-up hangs under its button (the row under the top one), below the panel if it must.
+    let rec_top = m + (GAP + GRIP_H + GAP + TOP_H + GAP + GAP + ROW_H) * s + 2.0 * s;
+    let rec_bottom = if reco && v.rec_open { rec_top + (rec_popup_h(&v.rec_items) + 6.0) * s } else { 0.0 };
+    let (w, h) = ((pw + 2.0 * m).ceil() as i32, (ph + 2.0 * m).max(rec_bottom + m).ceil() as i32);
     let mut surface = surfaces::raster_n32_premul((w, h)).expect("a picture of this size can be made");
     let c = surface.canvas();
     c.clear(Color::TRANSPARENT);
@@ -698,11 +788,12 @@ pub fn full(v: &View) -> Picture {
     // only the AI2 section, as SOLO AI.
     let row = |y: f32| [inner_x, y, inner_w, ROW_H * s];
     if reco {
-        let bw = (inner_w - 2.0 * GAP * s) / 3.0;
+        let bw = (inner_w - 3.0 * GAP * s) / 4.0;
         let tr = |i: usize| [inner_x + i as f32 * (bw + GAP * s), y, bw, ROW_H * s];
         x.toggle(Hit::DualStage, tr(0), v.dual, true);
         x.toggle(Hit::Issues, tr(1), v.issues, v.issues_enabled);
         x.toggle(Hit::Screenshots, tr(2), v.screenshots, v.issues && v.issues_enabled);
+        x.toggle(Hit::Recording, tr(3), v.rec_open, true);
         y += (ROW_H + GAP) * s;
         let (a1m, a1e) = (v.ai1_model.clone(), v.ai1_effort.clone());
         let (m2, e2) = (v.model.clone(), v.effort.clone());
@@ -831,6 +922,10 @@ pub fn full(v: &View) -> Picture {
     if let (true, Some(bb)) = (v.branch_open, branch_box) {
         let items = v.branches.clone();
         x.list(bb, &items, v.branch, v.branch_hover, Hit::BranchItem, tint, m + ph, m);
+    }
+    if reco && v.rec_open {
+        let items = v.rec_items.clone();
+        x.rec_popup(inner_x, rec_top, inner_w, &items, v.rec_hover);
     }
 
     let regions = std::mem::take(&mut x.regions);
@@ -993,6 +1088,24 @@ mod tests {
         assert!((i[0] - (d[0] + d[2]) - GAP).abs() < 0.01);
         let e = p.region(Hit::Eye).unwrap();
         assert!((d[1] - (e[1] + e[3]) - 2.0 * GAP).abs() < 0.01);
+        // The fourth: the recording pop-up's button (2026-12-04); open, its switches can be clicked, greyed ones
+        // can't, and the picture grows to hold it.
+        let rb = p.region(Hit::Recording).unwrap();
+        assert!(rb[1] == sc[1] && sc[0] + sc[2] < rb[0] && (rb[2] - d[2]).abs() < 0.01);
+        let rows = vec![
+            RecItem { label: "Record Mindoo".into(), enabled: true, ..Default::default() },
+            RecItem { label: "Recorded from Drawdoo".into(), level: 1, header: true, enabled: true, ..Default::default() },
+            RecItem { label: "Objects".into(), level: 2, on: true, enabled: true, ..Default::default() },
+            RecItem { label: "Widgets".into(), level: 2, enabled: false, note: "recorded".into(), ..Default::default() },
+        ];
+        let many: Vec<RecItem> = (0..16).map(|_| rows[2].clone()).collect();
+        let open = full(&View { rec_open: true, rec_items: rows, ..v.clone() });
+        let r = open.region(Hit::RecItem(2)).expect("a switch has a place");
+        assert_eq!(open.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(Hit::RecItem(2)));
+        assert!(open.region(Hit::RecItem(1)).is_none() && open.region(Hit::RecItem(3)).is_none());
+        assert!(r[1] > rb[1] + rb[3] && r[0] > rb[0] - 3.0 * (rb[2] + GAP));
+        let tall = full(&View { rec_open: true, rec_items: many, ..v.clone() });
+        assert!(tall.height > p.height);
         // The branch list opens under its box, its entries clickable.
         let items = vec![ListItem { label: "AUTO".into(), ..Default::default() }, ListItem { label: "main".into(), note: "default".into(), dim: false }];
         let open = full(&View { branches: items, branch_open: true, ..v.clone() });

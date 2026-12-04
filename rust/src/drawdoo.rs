@@ -29,14 +29,29 @@ pub const PLAIN: u32 = 128;
 const MSG_CMD: u32 = 0x8541;
 
 fn send(cmd: usize) -> Option<u32> {
+    send_with(cmd, 0)
+}
+
+fn send_with(cmd: usize, lparam: isize) -> Option<u32> {
     let h = win::find_window("Drawdoo");
     if h == 0 {
         return None;
     }
     let mut res: usize = 0;
-    let ok = unsafe { W::SendMessageTimeoutW(win::h(h), MSG_CMD, cmd, 0, W::SMTO_ABORTIFHUNG, 100, &mut res) };
+    let ok = unsafe { W::SendMessageTimeoutW(win::h(h), MSG_CMD, cmd, lparam, W::SMTO_ABORTIFHUNG, 100, &mut res) };
     if ok == 0 { None } else { Some(res as u32) }
 }
+
+/// What Drawdoo's recordings, magnifier and snips show (its F6 menu; command 30, 2026-12-04): the 11 bits of
+/// drawdoo_edit::capture::BITS (record, rec_objects, rec_widgets, rec_magnifier, mag_objects, mag_widgets,
+/// mag_mindoo, snip_objects, snip_widgets, snip_magnifier, snip_mindoo), after setting those in `mask` to
+/// `values` (mask 0: only asks). None when Drawdoo isn't running, or is older than the command (its answer lacks
+/// bit 15).
+pub fn options(mask: u32, values: u32) -> Option<u32> {
+    let l = (((mask & 0x7FF) as isize) << 16) | (values & 0x7FF) as isize;
+    send_with(30, l).filter(|b| b & 0x8000 != 0).map(|b| b & 0x7FF)
+}
+
 
 /// Drawdoo's state bits, None when it isn't running (or busy). `recording`: a recodoo records (command 20, plain
 /// strokes for the next 2.5 s); else only asks (command 10).

@@ -28,6 +28,7 @@ mod menuwin;
 mod meter;
 mod modes;
 mod obsidian;
+mod recorded;
 mod process;
 mod recodoo;
 mod screen;
@@ -195,6 +196,12 @@ fn shot(args: &[String]) -> i32 {
         "full-recodoo-paused-name",
         menu::full(&View { phase: Phase::Paused, name: "fix-adhoc-markers".into(), name_editing: true, caret: 9, caret_on: true, ..reco.clone() }),
     ));
+    // The recording options (2026-12-04): Drawdoo running with its defaults plus widgets recorded, the pointer on a
+    // switch; and Drawdoo not running.
+    let (rows, _) = menuwin::rec_rows_for(false, Some(0x17));
+    shots.push(("full-recodoo-recording-options", menu::full(&View { rec_open: true, rec_items: rows, rec_hover: Some(4), hover: Some(Hit::RecItem(4)), ..gh.clone() })));
+    let (rows, _) = menuwin::rec_rows_for(true, None);
+    shots.push(("full-recodoo-recording-no-drawdoo", menu::full(&View { rec_open: true, rec_items: rows, dual: false, ..gh.clone() })));
     shots.push(("full-recodoo-cancel-armed", menu::full(&View { cancel_armed: true, hover: Some(Hit::Cancel), ..reco.clone() })));
     shots.push(("widget-idle", menu::widget(Phase::Idle, false, false, 0.0, scale)));
     shots.push(("widget-recording", menu::widget(Phase::Recording, true, false, 1.0, scale)));

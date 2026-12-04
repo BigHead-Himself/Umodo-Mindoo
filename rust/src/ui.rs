@@ -50,6 +50,18 @@ pub fn push(e: Ev) {
 
 unsafe extern "system" fn main_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
     match msg {
+        // Drawdoo's (recorded.rs), answered at once: 30 Mindoo's widgets in recordings or not, 31 whether they are,
+        // 33 in / out of the screen copy for a snip.
+        WM_CMD if wparam == 30 => {
+            crate::recorded::set_recorded(lparam != 0);
+            push(Ev::Refresh);
+            return 1;
+        }
+        WM_CMD if wparam == 31 => return 1 | ((crate::recorded::recorded() as F::LRESULT) << 1),
+        WM_CMD if wparam == 33 => {
+            crate::recorded::force(lparam.clamp(0, 2) as u8);
+            return 1;
+        }
         WM_CMD => push(Ev::Cmd(wparam as u32, lparam)),
         WM_REFRESH => push(Ev::Refresh),
         W::WM_TIMER => push(Ev::Timer),
