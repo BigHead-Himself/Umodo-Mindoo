@@ -141,6 +141,7 @@ fn default(section: &str, key: &str) -> &'static str {
         ("recodoo", "ai1_effort") => "xhigh",
         ("recodoo", "ai1_timeout_minutes") => "45",
         ("recodoo", "ai2_default_cwd") => r"C:\Users\Anon",
+        ("recodoo", "chat_start") => "project",
         ("recodoo", "projects") => "UNKW",
         ("github", "issues") => "off",
         ("github", "label") => "from-recodoo",
@@ -158,6 +159,19 @@ fn default(section: &str, key: &str) -> &'static str {
         ("selection", "max_chars") => "20000",
         _ => "",
     }
+}
+
+/// Where the chat that carries a recodoo out (AI2) starts, for `work`, the folder AI1 named (recodoo.json's cwd):
+/// there with `[recodoo] chat_start=project`, or in ai2_default_cwd with `chat_start=default_cwd`, so that every
+/// recodoo chat is in /resume from that one folder (its prompt then names the folder to work in, scripts\ai2.ps1).
+pub fn chat_start_dir(work: &str) -> String {
+    if setting("recodoo", "chat_start").trim().eq_ignore_ascii_case("default_cwd") {
+        let d = setting("recodoo", "ai2_default_cwd");
+        if Path::new(&d).is_dir() {
+            return d;
+        }
+    }
+    work.to_string()
 }
 
 /// The user's own settings, kept outside Mindoo's folder so that sharing Mindoo never shares them:
@@ -241,4 +255,30 @@ pub fn setting_list(section: &str, key: &str) -> Vec<String> {
 
 pub fn setting_on(section: &str, key: &str) -> bool {
     matches!(setting(section, key).to_ascii_lowercase().as_str(), "on" | "yes" | "true" | "1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_start_dir_follows_the_setting() {
+        let home = std::env::temp_dir().display().to_string();
+        let work = r"C:\nowhere\project";
+        // SAFETY: only this test reads these two settings.
+        unsafe {
+            std::env::set_var("MINDOO_SET_RECODOO_AI2_DEFAULT_CWD", &home);
+            std::env::set_var("MINDOO_SET_RECODOO_CHAT_START", "project");
+        }
+        assert_eq!(chat_start_dir(work), work);
+        unsafe { std::env::set_var("MINDOO_SET_RECODOO_CHAT_START", "default_cwd") };
+        assert_eq!(chat_start_dir(work), home);
+        // a default folder that isn't there: the work folder
+        unsafe { std::env::set_var("MINDOO_SET_RECODOO_AI2_DEFAULT_CWD", r"C:\nowhere\home") };
+        assert_eq!(chat_start_dir(work), work);
+        unsafe {
+            std::env::remove_var("MINDOO_SET_RECODOO_CHAT_START");
+            std::env::remove_var("MINDOO_SET_RECODOO_AI2_DEFAULT_CWD");
+        }
+    }
 }

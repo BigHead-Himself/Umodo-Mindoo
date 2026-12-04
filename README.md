@@ -137,6 +137,11 @@ clipboard is put back. `[selection]` in config.ini.
     the rest as its arguments); with Dual Stage off, `process --file` prints `command:` lines and AI1 runs them.
   - `[recodoo] chat_words`: words put at the end of that chat's prompt, every time (recodoo.json / ai1-chat.json
     `chat_words`), e.g. a word your own hooks react to.
+  - `[recodoo] chat_start` (2026-12-04): where AI2's chat starts. `project` (the default): the folder AI1 named
+    (recodoo.json `cwd`), so Claude Code's /resume lists it only from there; `default_cwd`: always `ai2_default_cwd`,
+    the prompt then ending with "The folder to work in: …" (`config::chat_start_dir`, `scripts\ai2.ps1`,
+    start-ai2.cmd). recodoo.json's `cwd` stays the work folder (GitHub's repository is found from it). With Dual
+    Stage off the chat already starts in `ai2_default_cwd`.
 - **GitHub** (2026-12-02; `rust\src\github.rs`, wording in `prompts\recodoo-github.md`), for projects with a
   `[repo <owner>/<name>]` section in your user.ini (`project`, `path` = the checkout, `issues` = on / ask / off; the
   GitHub CLI `gh`, logged in as you: Mindoo keeps no token):

@@ -274,7 +274,7 @@ pub fn main(args: &[String]) -> i32 {
         let info = util::read_json(&folder.join("recodoo.json")).ok_or_else(|| format!("no recodoo.json in {}", folder.display()))?;
         wait_for_parent(Duration::from_secs(10));
         settle_windows(&say, Duration::from_secs(4));
-        Ok(launch(&folder, info["cwd"].as_str().unwrap_or(""), &say, script.as_deref(), focus))
+        Ok(launch(&folder, &config::chat_start_dir(info["cwd"].as_str().unwrap_or("")), &say, script.as_deref(), focus))
     })();
     match res {
         Ok(where_) => {

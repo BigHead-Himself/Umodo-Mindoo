@@ -1669,7 +1669,9 @@ fn shortcut(lnk: &Path, target: &Path) -> bool {
 /// start-ai2.cmd: `mindoo ai2 <the folder>` (ai2.rs: the Windows Terminal window with the most tabs, in front, once
 /// the .cmd's own console window is gone). Not `wt -w 0 nt` itself: that crashed Windows Terminal (the .cmd's own
 /// console window was the one used last, closing). Without mindoo.exe: a new Terminal window, which has no such race.
+/// cwd: the folder to work in; the chat starts in `config::chat_start_dir` of it.
 pub fn start_ai2_cmd(n: u32, project: &str, name: &str, cwd: &str) -> String {
+    let cwd = config::chat_start_dir(cwd);
     let exe = config::root().join(r"bin\mindoo.exe");
     let ps1 = config::ai2_ps1();
     format!(
@@ -1976,7 +1978,7 @@ pub fn main(args: &[String]) -> i32 {
             // AI2 by itself, in a tab of the busiest Windows Terminal window
             let cwd = meta["cwd"].as_str().map(String::from).unwrap_or_else(|| config::setting("recodoo", "ai2_default_cwd"));
             let log = |w: &str| s.log(w);
-            let where_ = ai2::launch(&folder, &cwd, &log, None, false);
+            let where_ = ai2::launch(&folder, &config::chat_start_dir(&cwd), &log, None, false);
             if where_.is_empty() {
                 notify(
                     &format!("Recodoo ready: {fname} (AI2 did not start)"),

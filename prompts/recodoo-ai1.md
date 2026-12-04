@@ -112,7 +112,8 @@ touches its topic. Words the speech recognition often gets wrong are in
    - name: 3 to 6 lowercase words joined by hyphens that name this task uniquely, e.g.
      `fix-adhoc-marker-numbering` (it becomes the folder name and AI2's chat name)
    - title: the title of recodoo.md; summary: one sentence
-   - cwd: the folder AI2 should start in: the repository or project folder the task is about when there
+   - cwd: the folder AI2 should work in (and start in, unless the user's settings start every chat in one folder):
+     the repository or project folder the task is about when there
      is one (e.g. C:\WORKSPACE\UMOD\umodo_web), otherwise C:\Users\Anon
 
 3. Optionally other files AI2 will need (e.g. a long copied text or error log in full, notes): put them in

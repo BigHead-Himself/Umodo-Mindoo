@@ -3,7 +3,7 @@
 # mindoo.exe (rust\src\ai2.rs) runs this in a new tab of the Windows Terminal window with the most tabs: for
 # start-ai2.cmd in each recodoo folder (O:\Mindoos\<PROJECT>__<name>, `mindoo.exe ai2 <folder>`), and by itself after a
 # recodoo session sent with the menu's right-click on Send:
-#   wt -w 0 nt -p "PowerShell 7" -d <cwd from recodoo.json> pwsh -NoExit -File ai2.ps1 <recodoo folder>
+#   wt -w 0 nt -p "PowerShell 7" -d <cwd from recodoo.json, or ai2_default_cwd: chat_start> pwsh -NoExit -File ai2.ps1 <recodoo folder>
 # It loads the PowerShell profile (claude-c / claude-b, ~\.claude-accounts.ps1), so the chat is an ordinary one
 # of the user's: a C<N>/B<N> tab, in /resume, named <name> (--name). The account: the one with the most usage
 # left (as the hidden chats choose it). The prompt: the recodoo itself (front matter off, screenshot links made
@@ -61,9 +61,19 @@ if ($prompt.Length -gt 24000) {
 $commands = @($j.commands | Where-Object { $_ })
 if ($commands.Count -gt 1) { $prompt = "$($prompt.TrimEnd())`n`nAlso said for this task: $(($commands | Select-Object -Skip 1) -join ', ')" }
 if ($commands.Count -gt 0) { $prompt = "$($commands[0]) $prompt" }
+# Where the chat starts: the folder AI1 named (recodoo.json's cwd), or with [recodoo] chat_start=default_cwd always
+# ai2_default_cwd (every recodoo chat is then in /resume from that one folder), the prompt naming the folder to work in.
+$start = $j.cwd
+if ((Get-RecodooSetting 'chat_start') -eq 'default_cwd') {
+    $d = Get-RecodooSetting 'ai2_default_cwd'
+    if (-not $d) { $d = $HOME }
+    if (Test-Path -LiteralPath $d) { $start = $d }
+}
+if ($j.cwd -and $start -ne $j.cwd -and (Test-Path -LiteralPath $j.cwd)) {
+    $prompt = "$($prompt.TrimEnd())`n`nThe folder to work in: $($j.cwd) (this chat was started in $start)."
+}
 # The user's own words for the end of the prompt (user.ini [recodoo] chat_words, e.g. a hook's trigger word)
 if ($j.chat_words) { $prompt = "$($prompt.TrimEnd())`n`n$($j.chat_words)" }
-
-if ($j.cwd -and (Test-Path -LiteralPath $j.cwd)) { Set-Location -LiteralPath $j.cwd }
+if ($start -and (Test-Path -LiteralPath $start)) { Set-Location -LiteralPath $start }
 Write-Host "Recodoo $('{0:d5}' -f [int]$j.recodoo): $($j.title) -> claude-$acc $($extra -join ' '), chat '$($j.name)'" -ForegroundColor DarkGray
 & "claude-$acc" @extra --name $j.name $prompt
