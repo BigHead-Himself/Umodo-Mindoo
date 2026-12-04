@@ -41,7 +41,7 @@ name the skill, the config section `[speech2text-claude]` and the `S2T_*` / `s2t
 | **CapsLock & LCtrl** | Starts **tidydoo** at once, with the reduced widget |
 | **CapsLock & LWin** | Starts **markodoo** at once, with the reduced widget |
 | **CapsLock & LAlt** | Starts **recodoo** at once, with the reduced widget |
-| **Esc & Space** | While one runs (or is paused): send it. A recodoo session goes on to AI1. (Was CapsLock & vkC0, which types # again.) |
+| **Esc & Space** | While one runs (or is paused): send it. A recodoo session goes on to AI1. (Was CapsLock & vkC0, which types # again.) Since 2026-12-04 Mindoo's own keyboard hook (`escspace.rs`, set at each start, so before AutoHotkey's): Esc is held back while a mode runs, Space with it sends, Esc alone reaches the program when let go. AutoHotkey's `#If S2T_RecordingAny()` hotkey stays, for when AutoHotkey's hook is first (a reload during a dictation). |
 | **CapsLock & Delete** | While one runs: cancel. Nothing is sent and the Obsidian marker comes out. |
 | **CapsLock & Insert** | During recodoo: AI2 by itself on / off. A tooltip says which. |
 
@@ -77,6 +77,14 @@ clipboard is put back. `[selection]` in config.ini.
   - **Screenshots** (a camera; first `[github] screenshots`, off; on in your user.ini). On: the issues carry the
     recodoo's screenshots. Off: Mindoo takes them out of what it files, recodoo.md says "(omitted from GitHub)" under
     each one, and AI1 describes them in words. Dimmed unless Issues is on.
+  - **Recording** (a record mark, the fourth; 2026-12-04): a pop-up of what screen recordings show, with the same
+    settings and nesting as Drawdoo's F6 menu: Record Mindoo (Mindoo's widgets, this menu, the widget and its
+    tooltips, in every recorder or none: `recorded.rs`, state\recording.json, off by default as before), Record
+    Drawdoo, then what is recorded from Drawdoo (objects, widgets, magnifier), what Drawdoo's magnifier shows and
+    what its snips hold. Drawdoo's settings are its own (read and set with its command 30; greyed with "not
+    running" when it isn't); greyed rows say what decides them. A switch takes effect from the next frame, also in
+    the middle of a recording (nothing pauses). Drawdoo uses Mindoo's commands 30 (Record Mindoo on/off), 31 (ask)
+    and 33 (its widgets in / out of the screen copy for a snip), answered at once by the daemon's window.
   The choices go into session.json (`dual_stage`, `issues`, `screenshots`, `ai1_model`, `ai1_effort`, `ai2_model`,
   `ai2_effort`) and the recodoo's recodoo.json; they can change until the session is sent.
 - recodoo only: the project (AUTO = AI1 chooses), the **branch** to work on (the branch icon; AUTO = AI chooses,
@@ -274,7 +282,9 @@ subcommands for the processes a recodoo session needs:
     command). Command-line `--test`: a second instance beside the real one (class `S2T_Daemon_Test`,
     `state-test\`, `out-test\`).
 - **The selection** (`selection.rs`): Ctrl+C once the start key is let go, or UI Automation in terminals; the
-  clipboard is watched up to `[selection] wait_ms`.
+  clipboard is watched up to `[selection] wait_ms`. Ctrl+C goes one key at a time, each waited for (`win::send_ctrl_c`):
+  in one SendInput burst a remap such as AutoHotkey's `LCtrl::LCtrl` takes the Ctrl and sends it again later, so the
+  program got a plain "c" and Ctrl stayed down (then Esc opened the Start menu; 2026-12-04, every time in a test).
 - **The chats** (`chats.rs`) each run in `conhost.exe --headless`: no window anywhere, so starting one never
   shows or activates anything; ready in ~2 s.
   - Claude Code with `[tidydoo]` `chat_model` / `chat_effort`, on the account with the most usage left
@@ -316,7 +326,10 @@ subcommands for the processes a recodoo session needs:
     of 5.7 s); alone it keeps them all. A pause stops both ('q' on stdin); Continue starts segment 2, 3...
     (`screen-2.mkv`, `voice-2.flac` with their logs). At the end the segments are joined on the session clock
     (ffmpeg's concat demuxer: the video copied with a time gap, the sound filled with silence), the length
-    checked with ffprobe, and the parts deleted. `capture.json` lists the segments and pauses.
+    checked with ffprobe, and the parts deleted. `capture.json` lists the segments and pauses. A screen recording
+    that stops by itself (DXGI access lost at Ctrl+Alt+Delete, `AcquireNextFrame failed: 887a0026`; a display mode
+    change) is started again every 2 s until it runs (`screen-<n>r<k>.mkv`), and merged the same way (2026-12-04;
+    before, the rest of the session had no video).
   - Each log's `start:` (wall clock) puts the video and the sound on the session clock. Every stream is JSON
     lines with `t` = ms since the session clock (`capture.json` epoch0).
 - **recodoo, processing**: once the last voice chat has handed in its transcript, `mindoo process` (`process.rs`, a
@@ -324,7 +337,10 @@ subcommands for the processes a recodoo session needs:
   1. **Whisper** (`python\recodoo_words.pyw`, `python\recodoo\words.py`, the one Python part, a process of its
      own): faster-whisper `small` with its VAD and word timestamps on `voice.flac`. It runs on the GPU with the
      memory free that is least busy (`nvidia-smi`, then `CUDA_VISIBLE_DEVICES`; the CPU if neither has 2.5 GB
-     free). A word that starts in a silence is moved onto the speech onset. Output: `words.jsonl`, `words.md`,
+     free). A word that starts in a silence is moved onto the speech onset. The model is never freed and the script
+     ends with `os._exit`: freeing CTranslate2's Whisper after a long run with word times aborted the process
+     (0xC0000409) before it wrote anything (2026-12-04). If the process dies anyway, the processing runs it again
+     on the CPU (`-X faulthandler`: its Python stack in `words.err`). Output: `words.jsonl`, `words.md`,
      `words.json` (~6 s for 40 s of speech; on TTS speech with known times: median error 35 ms, 90 % within
      82 ms, worst 155 ms).
   2. `transcript.md`: each polished sentence matched to Whisper's words (`words.rs`: difflib's matching, ported),
