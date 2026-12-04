@@ -1,4 +1,4 @@
-The wording Mindoo adds about GitHub to recodoos (the menu's Issues switch and Branch list; rust\src\github.rs): the
+The wording Mindoo adds about GitHub to recodoos (the menu's Issues button and Branch list; rust\src\github.rs): the
 GitHub part of AI1's prompt ({{GITHUB}} in recodoo-ai1.md) and the "GitHub" section Mindoo adds to the filed recodoo
 for the chat that carries it out. Each section runs from its "=== key" line to the next one; Mindoo fills in the
 {{...}} placeholders.
@@ -31,18 +31,20 @@ Branch: the user asked for a new branch in Mindoo's menu. Add `"branch": "new:<s
 Branch: the user chose `{{NAME}}` of `{{REPO}}` in Mindoo's menu (nothing to decide; `repo` is `{{REPO}}`).
 
 === ai1-issues
-Issues: the user turned Mindoo's Issues switch on. Requests worth tracking become GitHub issues, filed by Mindoo with
-the request's own text from recodoo.md's Requests list, the screenshots under it and the recodoo's Context. Not every
-request: only work that is bigger or has several steps, that the user wants done later or tracked ("for later", "make
-an issue", "someday", "track this"), or that needs discussion. Small things done in this session only go into commits,
-not into issues. So:
+Issues: the user turned Mindoo's Issues button on, so recodoo.md has the Summary / Personal Setup / GitHub Content
+layout described above. Requests worth tracking become GitHub issues, filed by Mindoo with the request's own section
+of GitHub Content{{SCREENSHOTS}}; when it files several, a parent issue made of the Summary and the "Parent issue"
+section holds them as sub-issues. Not every request: only work that is bigger or has several steps, that the user
+wants done later or tracked ("for later", "make an issue", "someday", "track this"), or that needs discussion. Small
+things done in this session only go into commits, not into issues. So:
 
-- Write each request so it also reads well on its own as an issue: what and why; for a bug, what happens now and what
-  should happen; when it is done. Exact names, no "AI2 should". A repository marked public is read by everyone: no
-  paths outside it, nothing from the user's notes or memory, no other people's names.
+- Write each request section so it reads well on its own as an issue: what and why; for a bug, what happens now and
+  what should happen; when it is done. Exact names, no "AI2 should". Depersonalized as said above, in a private
+  repository as much as in a public one: no paths from this PC, no "the user", nothing from the user's notes or
+  memory, no other people's names.
 - Add `"issues"` to the "github" object, one entry per tracked request:
   `{"request": 2, "title": "<the issue's title, under 70 characters>", "type": "Bug" | "Feature" | "Task", "later": false}`.
-  `request` is the request's number in Requests. `later`: true when the user wants it filed for later rather than
+  `request` is the request's number (`### Request <n>`). `later`: true when the user wants it filed for later rather than
   done in this session (Mindoo then tells the chat that carries the recodoo out to leave it).
 - Write the requests as requests: what Mindoo does with them (filing, commenting) goes only in the "github" object.
 - The open issues are in `{{OPEN_ISSUES}}` (read it). When a request is one of them again, don't file a duplicate:
@@ -84,7 +86,7 @@ Make it with `gh issue develop {{FIRST}} --repo {{REPO}} --name {{NAME}} --base 
 issue), then `git fetch` and switch to it.
 
 === issues-filed
-- Issues Mindoo filed from this recodoo's requests (with their screenshots):
+- Issues Mindoo filed from this recodoo's requests ({{WITH}}):
 {{LIST}}
 
 === issues-failed
@@ -103,4 +105,5 @@ issue), then `git fetch` and switch to it.
   the default branch), push as usual, then close it with
   `"{{MINDOO}}" gh done --repo {{REPO}} --path "{{PATH}}" <n> ...` (in PowerShell: `& "{{MINDOO}}" gh done ... | Out-String`).
   It comments with the branch and the commits that name the issue, and closes it; `--note "<one line>"` adds a line,
-  `--open` only comments (work left to do). Leave the ones filed for later open.
+  `--open` only comments (work left to do). Leave the ones filed for later open. Whatever you write on GitHub (notes,
+  comments, issue edits) is depersonalized as the issues are: no paths from this PC, no "the user".

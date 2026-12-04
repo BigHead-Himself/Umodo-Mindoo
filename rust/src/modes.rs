@@ -66,9 +66,15 @@ pub fn dual_default() -> bool {
     v.trim().is_empty() || config::setting_on("recodoo", "dual_stage")
 }
 
-/// recodoo's Issues switch at first ([github] issues; the menu keeps the user's last choice in state\menu.json).
+/// recodoo's Issues button at first ([github] issues; the menu keeps the user's last choice in state\menu.json).
 pub fn issues_default() -> bool {
     config::setting_on("github", "issues")
+}
+
+/// recodoo's Screenshots button at first ([github] screenshots: the recodoo's screenshots go to GitHub with its
+/// issues; the menu keeps the user's last choice in state\menu.json).
+pub fn screenshots_default() -> bool {
+    config::setting_on("github", "screenshots")
 }
 
 /// What the menu set for a run; empty strings = the defaults. model / effort: the writer's (tidydoo, markodoo) or
@@ -84,11 +90,15 @@ pub struct Choice {
     /// recodoo: AI1's model and effort ("" = config.ini's).
     pub ai1_model: String,
     pub ai1_effort: String,
-    /// recodoo: Dual Stage (AI1 filters, AI2 carries out); false: AI1 does both, in a visible chat.
+    /// recodoo: Dual Stage (AI1 filters, AI2 carries out); false: one AI (SOLO AI in the menu, AI1 in the
+    /// processing) does both, in a visible chat, with the model and effort in ai1_model / ai1_effort.
     pub dual: bool,
     /// recodoo: the Issues switch (requests worth tracking become GitHub issues; github.rs), when the project has a
     /// repository that files them.
     pub issues: bool,
+    /// recodoo: the Screenshots button, with Issues on: the issues carry the recodoo's screenshots (off: Mindoo takes
+    /// them out of what it files).
+    pub screenshots: bool,
     /// recodoo: the Branch list's choice: "" = AUTO (AI chooses), "+new", or "<owner/name>:<branch>".
     pub branch: String,
 }

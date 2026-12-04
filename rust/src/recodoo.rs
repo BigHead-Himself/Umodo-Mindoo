@@ -203,8 +203,10 @@ impl Recodoo {
             j.insert("ai1_model".into(), ai1_model.into());
             j.insert("ai1_effort".into(), ai1_effort.into());
             j.insert("dual_stage".into(), c.dual.into());
-            // GitHub (github.rs): the Issues switch, and the branch ("" = AUTO, "+new", "<owner/name>:<branch>")
+            // GitHub (github.rs): the Issues and Screenshots buttons, and the branch ("" = AUTO, "+new",
+            // "<owner/name>:<branch>")
             j.insert("issues".into(), c.issues.into());
+            j.insert("screenshots".into(), c.screenshots.into());
             j.insert("branch".into(), c.branch.clone().into());
         });
     }
@@ -269,13 +271,17 @@ impl Recodoo {
             "{} recodoo on: voice, screen, input, windows…{}\nEsc+Space: stop · CapsLock+Delete: cancel",
             if auto_ai2 && choice.dual { "🧠⚡" } else { "🧠" },
             if !choice.dual {
-                " (single stage: AI1 carries it out)"
+                " (single stage: SOLO AI carries it out)"
             } else if auto_ai2 {
                 " then AI2 by itself"
             } else {
                 ""
             },
-        ) + if choice.issues { "\nIssues on: requests worth tracking go to GitHub" } else { "" })
+        ) + if choice.issues {
+            if choice.screenshots { "\nIssues on: requests worth tracking go to GitHub, with their screenshots" } else { "\nIssues on: requests worth tracking go to GitHub (without screenshots)" }
+        } else {
+            ""
+        })
     }
 
     /// Stops the session (`cancel`: nothing kept). The message for a tooltip.

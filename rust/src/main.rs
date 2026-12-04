@@ -183,8 +183,9 @@ fn shot(args: &[String]) -> i32 {
     .iter()
     .map(|(l, n, d)| menu::ListItem { label: l.to_string(), note: n.to_string(), dim: *d })
     .collect();
-    let gh = View { issues: true, issues_enabled: true, project: "UMOD".into(), branches: branches.clone(), branch: 2, ..reco.clone() };
+    let gh = View { issues: true, issues_enabled: true, screenshots: true, project: "UMOD".into(), branches: branches.clone(), branch: 2, ..reco.clone() };
     shots.push(("full-recodoo-issues", menu::full(&View { hover: Some(Hit::Issues), ..gh.clone() })));
+    shots.push(("full-recodoo-issues-no-screenshots", menu::full(&View { screenshots: false, hover: Some(Hit::Screenshots), ..gh.clone() })));
     shots.push(("full-recodoo-branch-list", menu::full(&View { branch_open: true, branch_hover: Some(3), ..gh.clone() })));
     shots.push(("full-recodoo-no-repo", menu::full(&View { issues: true, issues_enabled: false, project: "META".into(), branches: branches[..2].to_vec(), branch: 0, ..reco.clone() })));
     shots.push(("full-recodoo-project-list", menu::full(&View { project_open: true, project_hover: Some(2), project: "HPPY".into(), ..reco.clone() })));

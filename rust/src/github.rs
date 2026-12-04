@@ -91,9 +91,15 @@ pub fn find(slug: &str) -> Option<Repo> {
     repos().into_iter().find(|r| r.slug.eq_ignore_ascii_case(slug.trim()))
 }
 
-/// The Issues switch can be on: a repository of the project (any, for AUTO) files issues.
+/// The Issues button can be on: a repository of the project (any, for AUTO) files issues.
 pub fn issues_available(project: &str) -> bool {
     repos_of(project).iter().any(|r| r.files_issues())
+}
+
+/// A session's recodoo files issues (session.json: Issues on, and its project has a repository that files them): its
+/// recodoo.md then has the GitHub layout (`layout`).
+pub fn files_issues(info: &Value) -> bool {
+    info["issues"].as_bool().unwrap_or(false) && issues_available(info["project"].as_str().unwrap_or(""))
 }
 
 // --- git ----------------------------------------------------------------------------------------------------
@@ -584,18 +590,52 @@ fn strip_front(md: &str) -> &str {
     md
 }
 
-/// Where the text written by AI1 ends: Mindoo's GitHub section, or the raw stream's line at the end.
-fn body_end(md: &str) -> usize {
-    [md.find(MARK_START), md.find("\n---\n\nRaw stream"), md.find("\r\n---\r\n\r\nRaw stream")].into_iter().flatten().min().unwrap_or(md.len())
+/// The text AI1 wrote: recodoo.md without its front matter, Mindoo's GitHub section (at the end, or at the end of the
+/// Personal Setup part) and the raw stream's line at the end; line ends "\n".
+fn ai_text(md: &str) -> String {
+    let md = md.replace("\r\n", "\n");
+    let mut t = strip_front(&md).to_string();
+    if let (Some(a), Some(b)) = (t.find(MARK_START), t.find(MARK_END)) {
+        if a < b {
+            t.replace_range(a..b + MARK_END.len(), "");
+        }
+    }
+    if let Some(i) = t.find("\n---\n\nRaw stream") {
+        t.truncate(i);
+    }
+    t
 }
 
-/// The H1 title, and the paragraphs between it and the first "## " heading.
+/// The headings outside code blocks: (line index, level, title).
+fn headings(lines: &[&str]) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut fence: Option<&str> = None;
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+            fence = Some(f);
+            continue;
+        }
+        let level = l.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&level) && l[level..].starts_with(' ') {
+            out.push((i, level, l[level..].trim().to_string()));
+        }
+    }
+    out
+}
+
+/// The H1 title, and the paragraphs between it and the first "## " heading (the classic layout).
 fn intro(md: &str) -> (String, String) {
-    let md = strip_front(md);
-    let md = &md[..body_end(md)];
+    let text = ai_text(md);
     let mut title = String::new();
     let mut out = Vec::new();
-    for l in md.lines() {
+    for l in text.lines() {
         if l.starts_with("## ") {
             break;
         }
@@ -608,13 +648,12 @@ fn intro(md: &str) -> (String, String) {
     (title, out.join("\n").trim().to_string())
 }
 
-/// The text of a "## <name>" section (to the next "## " heading).
+/// The text of a "## <name>" section (to the next "## " heading; the classic layout).
 fn section(md: &str, name: &str) -> String {
-    let md = strip_front(md);
-    let md = &md[..body_end(md)];
+    let text = ai_text(md);
     let mut out = Vec::new();
     let mut on = false;
-    for l in md.lines() {
+    for l in text.lines() {
         if let Some(h) = l.strip_prefix("## ") {
             if on {
                 break;
@@ -629,9 +668,104 @@ fn section(md: &str, name: &str) -> String {
     out.join("\n").trim().to_string()
 }
 
-/// recodoo.md's requests ("## Requests", "1. ..." items): number -> the item's text, its first line's "1. " and
-/// the indent of the lines after it taken off.
+/// recodoo.md's GitHub layout (2026-12-04, with Issues on): "# Summary" (filed), "# Personal Setup" (never filed),
+/// "# GitHub Content" (filed): its "## Parent issue: <title>" section, then a "### Request <n>: <title>" section for
+/// each request (prompts\recodoo-structure.md).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    pub summary: String,
+    pub parent_title: String,
+    pub parent: String,
+    /// number -> (its heading's title, its text)
+    pub requests: BTreeMap<u32, (String, String)>,
+}
+
+fn trim_sep(s: &str) -> &str {
+    s.trim_start_matches(|c: char| matches!(c, '.' | ':' | ')' | '-' | '–' | '—' | '·') || c.is_whitespace()).trim_end()
+}
+
+/// A request's heading: "Request 2: Title", "Sub-issue 2 - Title", "2. Title" -> (2, "Title").
+fn request_heading(h: &str) -> Option<(u32, String)> {
+    let lower = h.to_ascii_lowercase();
+    let prefixed = ["request", "sub-issue", "subissue", "issue"].iter().find_map(|p| lower.strip_prefix(p).map(|r| &h[h.len() - r.len()..]));
+    let rest = prefixed.unwrap_or(h).trim_start_matches(|c: char| c.is_whitespace() || c == '#');
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 3 {
+        return None;
+    }
+    let after = &rest[digits.len()..];
+    // without "Request": "2. Title" or "2: Title" (not "3 things to know")
+    if prefixed.is_none() && !after.starts_with(['.', ':', ')']) {
+        return None;
+    }
+    Some((digits.parse().ok()?, trim_sep(after).to_string()))
+}
+
+/// recodoo.md's GitHub layout, when it has one (a "# GitHub Content" heading).
+pub fn layout(md: &str) -> Option<Layout> {
+    let text = ai_text(md);
+    let lines: Vec<&str> = text.lines().collect();
+    let hs = headings(&lines);
+    let h1: Vec<(usize, String)> = hs.iter().filter(|h| h.1 == 1).map(|h| (h.0, h.2.to_ascii_lowercase())).collect();
+    let gi = h1.iter().position(|(_, t)| t.starts_with("github content"))?;
+    let end_of = |k: usize| h1.get(k + 1).map(|x| x.0).unwrap_or(lines.len());
+    let slice = |a: usize, b: usize| lines[a.min(b)..b].join("\n").trim().to_string();
+    let mut lay = Layout::default();
+    if let Some(si) = h1.iter().position(|(_, t)| t.starts_with("summary")) {
+        lay.summary = slice(h1[si].0 + 1, end_of(si));
+    }
+    let (g0, g1) = (h1[gi].0, end_of(gi));
+    let inner: Vec<&(usize, usize, String)> = hs.iter().filter(|h| h.0 > g0 && h.0 < g1 && h.1 >= 2).collect();
+    // Requests start at their headings; the first other "## " heading is the parent; any other heading (an "Open
+    // questions" under a request, say) stays in the section it is in, with its heading.
+    enum Cur {
+        Parent,
+        Req(u32),
+    }
+    let mut cur = Cur::Parent;
+    let mut seen_parent = false;
+    let first = inner.first().map(|x| x.0).unwrap_or(g1);
+    lay.parent = slice(g0 + 1, first);
+    for (k, h) in inner.iter().enumerate() {
+        let stop = inner.get(k + 1).map(|x| x.0).unwrap_or(g1);
+        let body = slice(h.0 + 1, stop);
+        let join = |a: &str, b: String| [a.to_string(), b].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if let Some((n, t)) = request_heading(&h.2) {
+            lay.requests.insert(n, (t, body));
+            cur = Cur::Req(n);
+        } else if !seen_parent && h.1 == 2 && matches!(cur, Cur::Parent) {
+            seen_parent = true;
+            let t = h.2.as_str();
+            let title = if t.to_ascii_lowercase().starts_with("parent issue") { trim_sep(&t["parent issue".len()..]) } else { t };
+            lay.parent_title = title.trim().to_string();
+            lay.parent = join(&lay.parent, body);
+        } else {
+            let with_head = slice(h.0, stop);
+            match cur {
+                Cur::Parent => lay.parent = join(&lay.parent, with_head),
+                Cur::Req(n) => {
+                    if let Some(r) = lay.requests.get_mut(&n) {
+                        r.1 = join(&r.1, with_head);
+                    }
+                }
+            }
+        }
+    }
+    Some(lay)
+}
+
+/// recodoo.md's requests: number -> text (the GitHub layout's "### Request <n>" sections, else the classic layout's
+/// "## Requests" list).
 pub fn requests(md: &str) -> BTreeMap<u32, String> {
+    match layout(md) {
+        Some(l) => l.requests.into_iter().map(|(n, (_, t))| (n, t)).collect(),
+        None => classic_requests(md),
+    }
+}
+
+/// The classic layout's "## Requests" ("1. ..." items): number -> the item's text, its first line's "1. " and the
+/// indent of the lines after it taken off.
+fn classic_requests(md: &str) -> BTreeMap<u32, String> {
     let sec = section(md, "Requests");
     let mut out: BTreeMap<u32, String> = BTreeMap::new();
     let mut cur: Option<(u32, usize, Vec<String>)> = None;
@@ -694,13 +828,261 @@ fn images(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The pictures of a text replaced by their alt text (for the context, whose pictures are not uploaded).
-fn without_images(text: &str) -> String {
-    let mut t = text.to_string();
-    for (alt, path) in images(text) {
-        t = t.replace(&format!("![{alt}]({path})"), &format!("*(screenshot: {})*", if alt.is_empty() { "-" } else { &alt }));
+/// What recodoo.md says under each screenshot of its filed parts when Screenshots is off.
+pub const OMITTED: &str = "(omitted from GitHub)";
+
+fn is_omitted_line(l: &str) -> bool {
+    l.trim().trim_matches(['*', '_']).trim().eq_ignore_ascii_case(OMITTED)
+}
+
+/// A text without the pictures in `drop` (all of them: None) and the "(omitted from GitHub)" lines; a line that held
+/// only pictures goes too.
+fn without_pictures(text: &str, drop: Option<&[(String, String)]>) -> String {
+    let all = images(text);
+    let gone: Vec<&(String, String)> = all.iter().filter(|i| drop.is_none_or(|d| d.contains(i))).collect();
+    let mut out: Vec<String> = Vec::new();
+    for l in text.lines() {
+        if is_omitted_line(l) {
+            continue;
+        }
+        let mut t = l.to_string();
+        for (alt, path) in &gone {
+            t = t.replace(&format!("![{alt}]({path})"), "");
+        }
+        if t.trim().is_empty() && !l.trim().is_empty() {
+            continue; // it held only pictures
+        }
+        if t.trim().is_empty() && out.last().is_some_and(|p| p.trim().is_empty()) {
+            continue;
+        }
+        out.push(t.trim_end().to_string());
     }
-    t
+    out.join("\n").trim().to_string()
+}
+
+/// recodoo.md with "(omitted from GitHub)" under each picture of its filed parts (Summary, GitHub Content): the
+/// Screenshots button was off, so the issues go without them.
+pub fn mark_omitted(md: &str) -> String {
+    let nl = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = md.split(nl).collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut filed = false;
+    let mut fence: Option<&str> = None;
+    for (i, l) in lines.iter().enumerate() {
+        out.push(l.to_string());
+        let t = l.trim_start();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+            fence = Some(f);
+            continue;
+        }
+        if l.starts_with("# ") {
+            let h = l[2..].trim().to_ascii_lowercase();
+            filed = h.starts_with("summary") || h.starts_with("github content");
+            continue;
+        }
+        if l.starts_with(MARK_START) || l.starts_with("Raw stream") {
+            filed = false;
+        }
+        if filed && !images(l).is_empty() && !lines.get(i + 1).is_some_and(|n| is_omitted_line(n)) {
+            let indent: String = l.chars().take_while(|c| c.is_whitespace()).collect();
+            out.push(format!("{indent}{OMITTED}"));
+        }
+    }
+    out.join(nl)
+}
+
+// --- depersonalizing ----------------------------------------------------------------------------------------
+
+/// The roots that paths from this PC are made general from, longest first: (root, what a path inside it starts
+/// with instead ("" = relative), what the root alone becomes).
+fn roots(repo: Option<&Repo>) -> Vec<(String, String, String)> {
+    let mut v: Vec<(String, String, String)> = Vec::new();
+    for r in repos() {
+        if let Some(p) = &r.path {
+            let me = repo.is_some_and(|x| x.slug.eq_ignore_ascii_case(&r.slug));
+            v.push((p.display().to_string(), if me { String::new() } else { r.short().to_string() }, r.short().to_string()));
+        }
+    }
+    if let Some(r) = repo {
+        if let Some(p) = &r.path {
+            let p = p.display().to_string();
+            v.retain(|x| !x.0.eq_ignore_ascii_case(&p));
+            v.push((p, String::new(), r.short().to_string()));
+        }
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").map(|h| h.to_string_lossy().to_string()).filter(|h| h.len() > 3) {
+        for (sub, var) in [(r"\AppData\Local\Temp", "%TEMP%"), (r"\AppData\Local", "%LOCALAPPDATA%"), (r"\AppData\Roaming", "%APPDATA%"), ("", "%USERPROFILE%")] {
+            v.push((format!("{home}{sub}"), var.to_string(), var.to_string()));
+        }
+    }
+    // each also with / and as Git Bash writes it (/c/Users/...)
+    let mut all = Vec::new();
+    for (root, inside, alone) in v {
+        let root = root.trim_end_matches(['\\', '/']).to_string();
+        let fwd = root.replace('\\', "/");
+        let bash = match fwd.as_bytes() {
+            [d, b':', ..] => Some(format!("/{}{}", (*d as char).to_ascii_lowercase(), &fwd[2..])),
+            _ => None,
+        };
+        for r in [Some(root.clone()), Some(fwd), bash].into_iter().flatten() {
+            if !all.iter().any(|(x, _, _): &(String, String, String)| x.eq_ignore_ascii_case(&r)) {
+                all.push((r, inside.clone(), alone.clone()));
+            }
+        }
+    }
+    all.sort_by_key(|(r, _, _)| std::cmp::Reverse(r.len()));
+    all
+}
+
+fn path_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~' | '$' | '%' | '+' | '@')
+}
+
+/// Windows' own folders, fine to name.
+fn system_path(p: &str) -> bool {
+    let l = p.to_ascii_lowercase().replace('/', "\\");
+    ["c:\\windows", "c:\\program files"].iter().any(|s| l.starts_with(s))
+}
+
+/// Paths from this PC made fit for GitHub: inside the repository's checkout, relative to it; inside another of the
+/// user's checkouts, "<its name>\..."; in the user's profile, %USERPROFILE% (%LOCALAPPDATA%, %APPDATA%, %TEMP%); any
+/// other absolute path (Windows' own folders apart) shortened to "…\<its last part>" and listed in `shortened`.
+/// Pictures' paths are left alone (gh uploads the files and rewrites them).
+pub fn depersonalize(text: &str, repo: Option<&Repo>, shortened: &mut Vec<String>) -> String {
+    // the pictures' paths, out of the way
+    let pics = images(text);
+    let mut t = text.to_string();
+    for (i, (alt, path)) in pics.iter().enumerate() {
+        t = t.replacen(&format!("![{alt}]({path})"), &format!("![{alt}](\u{E000}{i}\u{E001})"), 1);
+    }
+    // known roots
+    let roots = roots(repo);
+    let lower = t.to_ascii_lowercase();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    'scan: while i < t.len() {
+        let prev_ok = i == 0 || !t[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric());
+        if prev_ok {
+            for (root, inside, alone) in &roots {
+                let lr = root.to_ascii_lowercase();
+                if !lower[i..].starts_with(&lr) {
+                    continue;
+                }
+                let j = i + root.len();
+                match t[j..].chars().next() {
+                    Some(sep @ ('\\' | '/')) => {
+                        if inside.is_empty() {
+                            i = j + 1; // relative
+                        } else {
+                            out.push_str(inside);
+                            out.push(sep);
+                            i = j + 1;
+                        }
+                        continue 'scan;
+                    }
+                    Some(c) if path_char(c) => {}
+                    _ => {
+                        out.push_str(alone);
+                        i = j;
+                        continue 'scan;
+                    }
+                }
+            }
+        }
+        let c = t[i..].chars().next().unwrap();
+        out.push(c);
+        i += c.len_utf8();
+    }
+    // absolute paths left: shortened to their last part
+    let t = out;
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    let mut i = 0;
+    while i < t.len() {
+        let at_drive = b[i].is_ascii_alphabetic()
+            && b.get(i + 1) == Some(&b':')
+            && matches!(b.get(i + 2), Some(b'\\') | Some(b'/'))
+            && (i == 0 || !(b[i - 1] as char).is_ascii_alphanumeric());
+        if at_drive {
+            let in_ticks = i > 0 && b[i - 1] == b'`';
+            let rest = &t[i..];
+            let mut end = if in_ticks {
+                rest.find(['`', '\n']).unwrap_or(rest.len())
+            } else {
+                rest.find(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '<' | '>' | '|' | '*' | '(' | ')' | '[' | ']' | ','))
+                    .unwrap_or(rest.len())
+            };
+            while end > 3 && rest[..end].ends_with(['.', ':', ';']) {
+                end -= 1;
+            }
+            let p = &rest[..end];
+            if system_path(p) {
+                out.push_str(p);
+            } else {
+                let trail = if p.ends_with(['\\', '/']) { "\\" } else { "" };
+                let last = p.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or("");
+                let last = if last.ends_with(':') { "" } else { last };
+                out.push_str(&format!("…\\{last}{trail}"));
+                if !shortened.iter().any(|x| x == p) {
+                    shortened.push(p.to_string());
+                }
+            }
+            i += end.max(1);
+            continue;
+        }
+        let c = t[i..].chars().next().unwrap();
+        out.push(c);
+        i += c.len_utf8();
+    }
+    for (i, (_, path)) in pics.iter().enumerate() {
+        out = out.replacen(&format!("\u{E000}{i}\u{E001}"), path, 1);
+    }
+    out
+}
+
+/// What in a text for GitHub still points at this PC or at the person who asked: absolute paths left after
+/// `depersonalize`, and "the user" / "usual routine" (fine only when "the user" means any user of the program).
+pub fn personal_hits(text: &str, repo: Option<&Repo>) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mapped = depersonalize(text, repo, &mut paths);
+    let mut hits: Vec<String> = paths.into_iter().map(|p| format!("a path from this PC: {p}")).collect();
+    let lower = mapped.to_lowercase();
+    for ph in ["the user", "usual routine"] {
+        let found = lower.match_indices(ph).any(|(i, _)| {
+            let before_ok = i == 0 || !lower[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric());
+            let after = lower[i + ph.len()..].chars().next();
+            before_ok && !after.is_some_and(|c| c.is_alphanumeric())
+        });
+        if found {
+            hits.push(format!("\"{ph}\""));
+        }
+    }
+    hits
+}
+
+/// A text as Mindoo files it: Screenshots on, the pictures on disk attached ((path, alt), paths from `folder`) and
+/// the others taken out; off, every picture taken out (and the "(omitted from GitHub)" lines); then `depersonalize`.
+fn for_github(text: &str, folder: Option<&Path>, screenshots: bool, repo: Option<&Repo>, shortened: &mut Vec<String>) -> (String, Vec<(String, String)>) {
+    let mut attach: Vec<(String, String)> = Vec::new();
+    let mut missing: Vec<(String, String)> = Vec::new();
+    for (alt, p) in images(text) {
+        let file = folder.map(|f| f.join(p.replace('/', "\\"))).unwrap_or_else(|| PathBuf::from(&p));
+        if screenshots && file.is_file() {
+            if !attach.iter().any(|(x, _)| *x == p) {
+                attach.push((p, alt));
+            }
+        } else {
+            missing.push((alt, p));
+        }
+    }
+    let body = if screenshots { without_pictures(text, Some(&missing)) } else { without_pictures(text, None) };
+    (depersonalize(&body, repo, shortened), attach)
 }
 
 // --- the wording (prompts\recodoo-github.md) ----------------------------------------------------------------
@@ -803,7 +1185,12 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
     let issues_text = if issues {
         let f = raw.join("open-issues.md");
         let _ = std::fs::write(&f, format!("# Open issues (read {})\n\n{open}", util::local().stamp()));
-        tpl(&all, "ai1-issues", &[("OPEN_ISSUES", &f.display().to_string())])
+        let shots = if info["screenshots"].as_bool().unwrap_or(false) {
+            " and the screenshots under it"
+        } else {
+            " without its screenshots (Screenshots is off: they stay on disk, so the text says what they show)"
+        };
+        tpl(&all, "ai1-issues", &[("OPEN_ISSUES", &f.display().to_string()), ("SCREENSHOTS", shots)])
     } else {
         String::new()
     };
@@ -894,31 +1281,69 @@ fn kind_of(v: &Value) -> String {
     .into()
 }
 
-/// The drafts of a recodoo's issues (and the parent's, first, when there are enough new ones).
-fn recodoo_drafts(folder: &Path, meta: &Value) -> Vec<(Value, Draft)> {
+/// The recodoo's title: recodoo.json's, else the parent issue's heading (GitHub layout), else recodoo.md's first
+/// heading.
+fn recodoo_title(md: &str, meta: &Value) -> String {
+    let num = meta["recodoo"].as_u64().unwrap_or(0);
+    meta["title"]
+        .as_str()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .or_else(|| layout(md).map(|l| l.parent_title).filter(|t| !t.is_empty()))
+        .or_else(|| Some(intro(md).0).filter(|t| !t.is_empty()))
+        .unwrap_or_else(|| format!("Recodoo {num:05}"))
+}
+
+/// The recodoo's screenshots go to GitHub with its issues (the menu's Screenshots button; a recodoo from before the
+/// button: yes, as then).
+fn screenshots_on(meta: &Value) -> bool {
+    meta["github"]["screenshots"].as_bool().unwrap_or(true)
+}
+
+/// What a recodoo's issues share, when no parent issue holds it: the Summary and the parent section (GitHub layout),
+/// or the intro and the Context (classic).
+fn shared_context(md: &str) -> String {
+    match layout(md) {
+        Some(l) => [l.summary, l.parent].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"),
+        None => {
+            let (_, intro_text) = intro(md);
+            let context = section(md, "Context");
+            [intro_text, if context.is_empty() { context } else { format!("## Context\n\n{context}") }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
+        }
+    }
+}
+
+/// The footer line of a recodoo's issues.
+fn made_by(meta: &Value) -> String {
+    let ai1 = &meta["ai1"];
+    format!(
+        "Filed by Mindoo from recodoo {:05}: a recorded session (voice, screen and actions) written up by AI1 ({}, {})",
+        meta["recodoo"].as_u64().unwrap_or(0),
+        ai1["model"].as_str().unwrap_or("?"),
+        ai1["effort"].as_str().unwrap_or("?")
+    )
+}
+
+/// The drafts of a recodoo's issues. `with_context`: no parent issue holds them, so each one carries what they share,
+/// folded. Absolute paths shortened on the way go to `shortened`.
+fn recodoo_drafts(folder: &Path, meta: &Value, with_context: bool, shortened: &mut Vec<String>) -> Vec<(Value, Draft)> {
     let md = std::fs::read_to_string(folder.join(meta["file"].as_str().unwrap_or(""))).unwrap_or_default();
     let reqs = requests(&md);
-    let (title, intro_text) = intro(&md);
-    let context = without_images(&section(&md, "Context"));
+    let heads: BTreeMap<u32, String> = layout(&md).map(|l| l.requests.into_iter().map(|(n, (t, _))| (n, t)).collect()).unwrap_or_default();
+    let title = recodoo_title(&md, meta);
     let gh_meta = &meta["github"];
     let entries = issue_entries(gh_meta);
     let num = meta["recodoo"].as_u64().unwrap_or(0);
-    let ai1 = &meta["ai1"];
+    let repo = gh_meta["repo"].as_str().and_then(find);
     let path = gh_meta["path"].as_str().map(PathBuf::from);
     let env = environment(path.as_deref(), None);
     let label = config::setting("github", "label");
     let labels: Vec<String> = if label.is_empty() { vec![] } else { vec![label] };
+    let shots = screenshots_on(meta);
     let total = reqs.len();
-    let made_by = format!(
-        "Filed by Mindoo from recodoo {num:05}, \"{title}\": a recorded session (the user's voice, screen and actions) written up by AI1 ({}, {})",
-        ai1["model"].as_str().unwrap_or("?"),
-        ai1["effort"].as_str().unwrap_or("?")
-    );
-    let context_block = if intro_text.is_empty() && context.is_empty() {
-        String::new()
-    } else {
-        format!("<details><summary>The recodoo's context</summary>\n\n{}\n\n{}\n\n</details>\n\n", without_images(&intro_text), context)
-    };
+    let made_by = made_by(meta);
+    let context = shared_context(&md);
+    let context_block = if with_context && !context.is_empty() { format!("<details><summary>Context</summary>\n\n{context}\n\n</details>\n\n") } else { String::new() };
     let mut out = Vec::new();
     for e in entries {
         let Some(r) = e["request"].as_u64() else { continue };
@@ -926,7 +1351,6 @@ fn recodoo_drafts(folder: &Path, meta: &Value) -> Vec<(Value, Draft)> {
         if text.is_empty() {
             continue;
         }
-        let attach: Vec<(String, String)> = images(&text).into_iter().filter(|(_, p)| folder.join(p.replace('/', "\\")).is_file()).map(|(a, p)| (p, a)).collect();
         let existing = e["existing"].as_u64();
         let body = if existing.is_some() {
             format!("Mentioned again in recodoo {num:05}, \"{title}\" (request {r}):\n\n{text}\n\n---\n<sub>{made_by}.</sub>\n\n{env}\n")
@@ -934,30 +1358,45 @@ fn recodoo_drafts(folder: &Path, meta: &Value) -> Vec<(Value, Draft)> {
             let later = if e["later"].as_bool().unwrap_or(false) { "Filed for later: not part of the session's own work.\n\n" } else { "" };
             format!("{text}\n\n---\n{later}<sub>{made_by}. Request {r} of {total}.</sub>\n\n{context_block}{env}\n")
         };
-        let title_i = e["title"].as_str().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| util::cut(text.lines().next().unwrap_or(""), 70));
+        let (body, attach) = for_github(&body, Some(folder), shots, repo.as_ref(), shortened);
+        let title_i = e["title"]
+            .as_str()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .or_else(|| heads.get(&(r as u32)).cloned().filter(|t| !t.is_empty()))
+            .unwrap_or_else(|| util::cut(text.lines().next().unwrap_or(""), 70));
+        let title_i = depersonalize(&title_i, repo.as_ref(), shortened);
         out.push((e.clone(), Draft { title: title_i, kind: kind_of(&e), body, attach, labels: labels.clone(), existing, parent: None }));
     }
     out
 }
 
-/// The parent issue's draft (the recodoo's intro and context), when it files at least [github] parent_min new ones.
-fn parent_draft(folder: &Path, meta: &Value, new_ones: usize) -> Option<Draft> {
+/// The parent issue's draft (the Summary and the parent section; classic: the intro and the Context), when the
+/// recodoo files at least [github] parent_min new ones.
+fn parent_draft(folder: &Path, meta: &Value, new_ones: usize, shortened: &mut Vec<String>) -> Option<Draft> {
     let min = config::setting_num("github", "parent_min");
     if min <= 0.0 || (new_ones as f64) < min {
         return None;
     }
     let md = std::fs::read_to_string(folder.join(meta["file"].as_str().unwrap_or(""))).unwrap_or_default();
-    let (title, intro_text) = intro(&md);
-    let context = without_images(&section(&md, "Context"));
+    let title = recodoo_title(&md, meta);
     let num = meta["recodoo"].as_u64().unwrap_or(0);
+    let repo = meta["github"]["repo"].as_str().and_then(find);
     let path = meta["github"]["path"].as_str().map(PathBuf::from);
     let label = config::setting("github", "label");
     let body = format!(
-        "{}\n\n## Context\n\n{context}\n\n---\n<sub>Filed by Mindoo from recodoo {num:05} (a recorded session written up by AI1); its tracked requests are this issue's sub-issues.</sub>\n\n{}\n",
-        without_images(&intro_text),
+        "{}\n\n---\n<sub>Filed by Mindoo from recodoo {num:05} (a recorded session written up by AI1); its tracked requests are this issue's sub-issues.</sub>\n\n{}\n",
+        shared_context(&md),
         environment(path.as_deref(), None)
     );
-    Some(Draft { title: if title.is_empty() { format!("Recodoo {num:05}") } else { title }, kind: "Task".into(), body, attach: vec![], labels: if label.is_empty() { vec![] } else { vec![label] }, existing: None, parent: None })
+    let (body, attach) = for_github(&body, Some(folder), screenshots_on(meta), repo.as_ref(), shortened);
+    let title = depersonalize(&title, repo.as_ref(), shortened);
+    Some(Draft { title, kind: "Task".into(), body, attach, labels: if label.is_empty() { vec![] } else { vec![label] }, existing: None, parent: None })
+}
+
+/// The new issues among a recodoo's drafts (not filed, not comments).
+fn new_count(drafts: &[(Value, Draft)]) -> usize {
+    drafts.iter().filter(|(e, _)| e["existing"].is_null() && e["number"].is_null()).count()
 }
 
 /// Files a recodoo's drafts not filed yet (recodoo.json "github" "issues" get their numbers): Ok(lines to print).
@@ -965,14 +1404,14 @@ pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
     let mpath = folder.join("recodoo.json");
     let mut meta = util::read_json(&mpath).ok_or("no recodoo.json")?;
     let slug = meta["github"]["repo"].as_str().ok_or("this recodoo has no repository (recodoo.json github.repo)")?.to_string();
-    let drafts = recodoo_drafts(folder, &meta);
+    let mut shortened = Vec::new();
+    let new_ones = new_count(&recodoo_drafts(folder, &meta, false, &mut Vec::new()));
     let label = config::setting("github", "label");
     ensure_label(&slug, &label);
-    let new_ones = drafts.iter().filter(|(e, _)| e["existing"].is_null() && e["number"].is_null()).count();
     let mut lines = Vec::new();
     let mut parent = meta["github"]["parent"]["number"].as_u64();
     if parent.is_none() {
-        if let Some(d) = parent_draft(folder, &meta, new_ones) {
+        if let Some(d) = parent_draft(folder, &meta, new_ones, &mut shortened) {
             let (n, url) = file(&slug, &d, Some(folder))?;
             meta["github"]["parent"] = json!({"number": n, "url": url, "title": d.title});
             lines.push(format!("issue: #{n} {url} (the recodoo, parent of the ones below)"));
@@ -980,6 +1419,7 @@ pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
             pause();
         }
     }
+    let drafts = recodoo_drafts(folder, &meta, parent.is_none(), &mut shortened);
     let mut failed = Vec::new();
     let mut posted: Vec<Value> = Vec::new();
     for (e, mut d) in drafts {
@@ -1012,8 +1452,17 @@ pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
         posted.push(e2);
         pause();
     }
+    // keep the ones drafts left out (a request with no text) as they were
+    for e in issue_entries(&meta["github"]) {
+        if !posted.iter().any(|p| p["request"] == e["request"]) {
+            posted.push(e);
+        }
+    }
     meta["github"]["issues"] = posted.into();
     meta["github"]["status"] = if failed.is_empty() { "filed" } else { "failed" }.into();
+    if !shortened.is_empty() {
+        meta["github"]["shortened"] = shortened.into();
+    }
     let _ = util::write_json(&mpath, &meta);
     write_section(folder, &meta);
     if failed.is_empty() { Ok(lines) } else { Err(format!("{} (filed: {})", failed.join("; "), lines.len())) }
@@ -1022,17 +1471,23 @@ pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
 /// issues.md: the drafts as they would be filed, for the user to read first.
 fn write_drafts_md(folder: &Path, meta: &Value) -> PathBuf {
     let slug = meta["github"]["repo"].as_str().unwrap_or("");
-    let mut t = format!("# Issues to file in {slug}\n\nDrafted by Mindoo from this recodoo; not filed yet. To file them as they are: `post-issues.cmd`, or `mindoo.exe gh post-recodoo \"{}\"`. Change them in recodoo.json (`github.issues`) and the recodoo's Requests first if needed.\n\n", folder.display());
-    let drafts = recodoo_drafts(folder, meta);
-    if let Some(p) = parent_draft(folder, meta, drafts.iter().filter(|(e, _)| e["existing"].is_null()).count()) {
+    let mut t = format!("# Issues to file in {slug}\n\nDrafted by Mindoo from this recodoo; not filed yet. To file them as they are: `post-issues.cmd`, or `mindoo.exe gh post-recodoo \"{}\"`. Change them in recodoo.json (`github.issues`) and the recodoo's requests first if needed.\n\n", folder.display());
+    let mut sh = Vec::new();
+    let new_ones = new_count(&recodoo_drafts(folder, meta, false, &mut sh));
+    let parent = parent_draft(folder, meta, new_ones, &mut sh);
+    let has_parent = parent.is_some() || meta["github"]["parent"]["number"].is_u64();
+    if let Some(p) = &parent {
         t.push_str(&format!("## Parent: {}\n\n{}\n\n", p.title, p.body));
     }
-    for (e, d) in drafts {
+    for (e, d) in recodoo_drafts(folder, meta, !has_parent, &mut sh) {
         let what = match d.existing {
             Some(n) => format!("Comment on #{n}"),
             None => format!("{} · {}", d.title, if d.kind.is_empty() { "issue" } else { &d.kind }),
         };
         t.push_str(&format!("## Request {}: {what}\n\n{}\n\n", e["request"], d.body));
+    }
+    if !sh.is_empty() {
+        t.push_str(&format!("---\n\nPaths from this PC shortened to their last part: {}\n", sh.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")));
     }
     let p = folder.join("issues.md");
     let _ = std::fs::write(&p, t);
@@ -1043,6 +1498,29 @@ fn write_drafts_md(folder: &Path, meta: &Value) -> PathBuf {
     p
 }
 
+/// Where Mindoo's GitHub section goes in a recodoo.md that has none yet: at the end of the Personal Setup part (GitHub
+/// layout: just before "# GitHub Content"), else before the raw stream's line at the end.
+fn section_at(md: &str) -> usize {
+    let mut fence: Option<&str> = None;
+    let mut pos = 0;
+    if layout(md).is_some() {
+        for l in md.split_inclusive('\n') {
+            let t = l.trim_start();
+            if let Some(f) = fence {
+                if t.starts_with(f) {
+                    fence = None;
+                }
+            } else if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+                fence = Some(f);
+            } else if l.starts_with("# ") && l[2..].trim().to_ascii_lowercase().starts_with("github content") {
+                return pos;
+            }
+            pos += l.len();
+        }
+    }
+    md.find("\n\n---\n\nRaw stream").or_else(|| md.find("\r\n\r\n---\r\n\r\nRaw stream")).unwrap_or(md.len())
+}
+
 /// The recodoo's "GitHub" section, made again from recodoo.json "github" (between its markers).
 fn write_section(folder: &Path, meta: &Value) {
     let mdp = folder.join(meta["file"].as_str().unwrap_or(""));
@@ -1051,8 +1529,14 @@ fn write_section(folder: &Path, meta: &Value) {
     let md = if let (Some(a), Some(b)) = (md.find(MARK_START), md.find(MARK_END)) {
         format!("{}{}{}", &md[..a], text, &md[b + MARK_END.len()..])
     } else {
-        let at = md.find("\n\n---\n\nRaw stream").unwrap_or(md.len());
-        format!("{}\n\n{}{}", md[..at].trim_end(), text, &md[at..])
+        let at = section_at(&md);
+        let before = md[..at].trim_end();
+        let after = &md[at..];
+        if after.starts_with('#') {
+            format!("{before}\n\n{text}\n\n{after}")
+        } else {
+            format!("{before}\n\n{text}{after}")
+        }
     };
     let _ = std::fs::write(&mdp, md);
 }
@@ -1098,7 +1582,8 @@ fn section_text(folder: &Path, meta: &Value) -> String {
                     list.push(format!("  - request {r}: not filed ({})", util::cut(err, 120)));
                 }
             }
-            out.push(tpl(&all, "issues-filed", &[("LIST", &list.join("\n"))]));
+            let with = if screenshots_on(meta) { "with their screenshots" } else { "without screenshots: those stay in this file" };
+            out.push(tpl(&all, "issues-filed", &[("LIST", &list.join("\n")), ("WITH", with)]));
             if g["status"] == "failed" {
                 out.push(tpl(&all, "issues-failed", &[("MINDOO", &exe), ("FOLDER", &folder.display().to_string())]));
             }
@@ -1149,6 +1634,7 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
     let mut g = json!({
         "repo": repo.slug, "path": repo.path.as_ref().map(|p| p.display().to_string()), "checked_out": co.branch, "dirty": co.dirty,
         "default": co.default, "pick": info["branch"], "ai1_branch": ai1["branch"], "issues_switch": issues, "issues": issue_entries(ai1),
+        "screenshots": info["screenshots"].as_bool().unwrap_or_else(crate::modes::screenshots_default),
     });
     if let Some(n) = &new {
         g["new_branch"] = n.clone().into();
@@ -1166,6 +1652,15 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
             None
         };
         g["branch_text"] = text.clone().into();
+        // Screenshots off: "(omitted from GitHub)" under each picture of the parts that are filed
+        if !g["screenshots"].as_bool().unwrap_or(true) {
+            let mdp = folder.join(meta["file"].as_str().unwrap_or(""));
+            if let Ok(md) = std::fs::read_to_string(&mdp) {
+                if layout(&md).is_some() {
+                    let _ = std::fs::write(&mdp, mark_omitted(&md));
+                }
+            }
+        }
         meta["github"] = g;
         let _ = util::write_json(&mpath, &meta);
         match review {
@@ -1182,6 +1677,9 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
             None => match post_recodoo(folder) {
                 Ok(l) => {
                     log(&format!("github: filed in {}: {}", repo.slug, l.join(" | ")));
+                    if let Some(sh) = util::read_json(&mpath).and_then(|m| m["github"]["shortened"].as_array().cloned()) {
+                        log(&format!("github: paths from this PC shortened in what was filed: {}", sh.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")));
+                    }
                     summary = format!("{} issue(s) filed in {}", l.len(), repo.slug);
                     lines.extend(l);
                 }
@@ -1280,7 +1778,8 @@ fn done_comment(path: Option<&Path>, slug: &str, since: Option<&str>, n: u64, no
         t.trim_end().to_string()
     };
     if !note.trim().is_empty() {
-        t.push_str(&format!("\n\n{}", note.trim()));
+        let repo = Some(Repo { slug: slug.to_string(), project: String::new(), path: path.map(Path::to_path_buf).or_else(|| find(slug).and_then(|r| r.path)), issues: "on".into() });
+        t.push_str(&format!("\n\n{}", depersonalize(note.trim(), repo.as_ref(), &mut Vec::new())));
     }
     t
 }
@@ -1291,11 +1790,12 @@ pub fn main(args: &[String]) -> i32 {
                  mindoo gh branches <PROJECT>                   the menu's Branch list for a project\n\
                  mindoo gh issues --repo <owner/name>           its open issues\n\
                  mindoo gh env [--path <checkout>] [--app <x>]  the environment line put in issues\n\
-                 mindoo gh post <drafts.json> [--yes]           files the issues of a drafts file (gh-i); numbers written back\n\
+                 mindoo gh post <drafts.json> [--yes] [--checked]  files the issues of a drafts file (gh-i), numbers written back; exit 5 = a text names this PC's paths or 'the user' (nothing filed)\n\
                  mindoo gh done <drafts.json> [n ...] [--note <text>] [--open]\n\
                  mindoo gh done --repo <owner/name> [--path <checkout>] [--since <sha>] <n> ... [--note <text>] [--open]\n\
                  \x20                                              comments (branch, commits, note) and closes (--open: only comments)\n\
-                 mindoo gh post-recodoo <recodoo folder>         files a recodoo's drafted issues (after the user read issues.md)";
+                 mindoo gh post-recodoo <recodoo folder>         files a recodoo's drafted issues (after the user read issues.md)\n\
+                 mindoo gh drafts <recodoo folder>              writes issues.md: what a recodoo's issues look like on GitHub (nothing filed)";
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("");
     let rest = &args[args.len().min(1)..];
     match cmd {
@@ -1357,6 +1857,23 @@ pub fn main(args: &[String]) -> i32 {
         }
         "post" => post_drafts(rest),
         "done" => done(rest),
+        "drafts" => {
+            let Some(f) = rest.first() else {
+                say(usage);
+                return 2;
+            };
+            let folder = std::path::absolute(f).unwrap_or_else(|_| PathBuf::from(f));
+            match util::read_json(&folder.join("recodoo.json")).filter(|m| m["github"]["repo"].is_string()) {
+                Some(meta) => {
+                    say(&write_drafts_md(&folder, &meta).display().to_string());
+                    0
+                }
+                None => {
+                    say("error: no recodoo.json with a github.repo in that folder");
+                    1
+                }
+            }
+        }
         "post-recodoo" => {
             let Some(f) = rest.first() else {
                 say(usage);
@@ -1388,7 +1905,9 @@ pub fn main(args: &[String]) -> i32 {
 /// version>" (optional), "labels": [...] (optional, every issue), "issues": [{"title", "type", "body", "images":
 /// [paths], "labels": [...], "existing": n (a comment on #n instead), "later": bool}]}`.
 /// Each issue gets "number" and "url" (or "comment"), the file "head" and "branch" (for `done`). A public repository,
-/// or one set to issues=ask, needs --yes (the user has read the drafts); issues=off refuses.
+/// or one set to issues=ask, needs --yes (the user has read the drafts); issues=off refuses. The texts go to GitHub
+/// depersonalized (2026-12-04): paths in the checkout made relative, the user's profile as %USERPROFILE% & co.; an
+/// absolute path left or "the user" stops it before anything is filed (exit 5) unless --checked.
 fn post_drafts(args: &[String]) -> i32 {
     let Some(file_arg) = args.iter().find(|a| !a.starts_with("--")) else {
         say("usage: mindoo gh post <drafts.json> [--yes]");
@@ -1410,6 +1929,28 @@ fn post_drafts(args: &[String]) -> i32 {
         return 4;
     }
     let path = j["path"].as_str().map(PathBuf::from).or_else(|| known.as_ref().and_then(|r| r.path.clone()));
+    // the texts go to GitHub depersonalized: paths relative to the repository, nothing about the person who asked
+    let repo = Some(Repo { slug: slug.clone(), project: known.as_ref().map(|r| r.project.clone()).unwrap_or_default(), path: path.clone(), issues: "on".into() });
+    if !args.iter().any(|a| a == "--checked") {
+        let mut hits = Vec::new();
+        for (i, e) in j["issues"].as_array().cloned().unwrap_or_default().iter().enumerate() {
+            if e["number"].is_u64() || e["comment"].is_string() {
+                continue;
+            }
+            for (what, t) in [("title", e["title"].as_str().unwrap_or("")), ("body", e["body"].as_str().unwrap_or(""))] {
+                for h in personal_hits(t, repo.as_ref()) {
+                    hits.push(format!("personal: issue {} {what}: {h}", i + 1));
+                }
+            }
+        }
+        if !hits.is_empty() {
+            for h in &hits {
+                say(h);
+            }
+            say("nothing filed: write the drafts for any reader of the repository (paths relative to it, %LOCALAPPDATA%-style for standard places, no \"the user\" for the person who asked, no routines), then run this again; --checked files them as they are when these hits are fine (\"the user\" meaning any user of the program; absolute paths are then shortened to their last part)");
+            return 5;
+        }
+    }
     if !args.iter().any(|a| a == "--yes") {
         let vis = visibility(&slug).unwrap_or_else(|_| "UNKNOWN".into());
         let ask = known.as_ref().is_some_and(|r| r.issues == "ask");
@@ -1459,10 +2000,13 @@ fn post_drafts(args: &[String]) -> i32 {
         let user_text = e["body"].as_str().unwrap_or("").trim().to_string();
         let later = if e["later"].as_bool().unwrap_or(false) { "Filed for later.\n\n" } else { "" };
         let body = match existing {
-            Some(_) => format!("{user_text}\n\n---\n<sub>Added with gh-i by {by}: the user's request, lightly edited.</sub>\n\n{env}\n"),
-            None => format!("{user_text}\n\n---\n{later}<sub>Filed with gh-i by {by}: the user's request, lightly edited.</sub>\n\n{env}\n"),
+            Some(_) => format!("{user_text}\n\n---\n<sub>Added with gh-i by {by}.</sub>\n\n{env}\n"),
+            None => format!("{user_text}\n\n---\n{later}<sub>Filed with gh-i by {by}.</sub>\n\n{env}\n"),
         };
-        let d = Draft { title: e["title"].as_str().unwrap_or("").trim().to_string(), kind: kind_of(&e), body, attach, labels: lab, existing, parent: None };
+        let mut sh = Vec::new();
+        let body = depersonalize(&body, repo.as_ref(), &mut sh);
+        let title = depersonalize(e["title"].as_str().unwrap_or("").trim(), repo.as_ref(), &mut sh);
+        let d = Draft { title, kind: kind_of(&e), body, attach, labels: lab, existing, parent: None };
         if d.title.is_empty() && existing.is_none() {
             say(&format!("error: issue {} has no title", i + 1));
             code = 1;
@@ -1622,7 +2166,83 @@ mod tests {
         assert_eq!((title.as_str(), intro_text.as_str()), ("Fix the popup", "The user wants the popup to behave."));
         assert!(section(MD, "Notes").starts_with("- sure.") && !section(MD, "Notes").contains("GitHub"));
         assert_eq!(images(&r[&1]), vec![("the popup open".to_string(), "screenshots/f0002-crop.jpg".to_string())]);
-        assert_eq!(without_images(&section(MD, "Context")), "- Umodo in `C:\\WORKSPACE\\UMOD`\n  *(screenshot: the popup)*");
+        assert_eq!(without_pictures(&section(MD, "Context"), None), "- Umodo in `C:\\WORKSPACE\\UMOD`");
+        assert!(layout(MD).is_none());
+    }
+
+    /// A recodoo.md in the GitHub layout, as AI1 writes it with Issues on (Mindoo's section already in it).
+    const GH_MD: &str = "---\nrecodoo: 00013\n---\n\n# Summary\n\nPictures crash Drawdoo.\n\n# Personal Setup\n\n## Local\n- Checkout `C:\\Fake\\Checkout`; the user backs up the AHK files first.\n\n<!-- mindoo:github -->\n## GitHub\n- x\n<!-- /mindoo:github -->\n\n# GitHub Content\n\n## Parent issue: Fix pictures and add a snip mode\n\nThe crash:\n\n```\n# not a heading\npanic at vertices.rs:70\n```\n\n### Request 1: Any picture crashes Drawdoo\n\nNow: it panics.\n![the dialog](screenshots/f0142.jpg)\n\n#### Open questions\n- none\n\n### Request 2: Snip mode\n\nDrag a rectangle.\n\n---\n\nRaw stream (...): `O:\\x`\n";
+
+    #[test]
+    fn github_layout() {
+        let l = layout(GH_MD).expect("the GitHub layout");
+        assert_eq!(l.summary, "Pictures crash Drawdoo.");
+        assert_eq!(l.parent_title, "Fix pictures and add a snip mode");
+        assert!(l.parent.starts_with("The crash:") && l.parent.contains("# not a heading") && !l.parent.contains("Request"), "{}", l.parent);
+        assert_eq!(l.requests.len(), 2);
+        assert_eq!(l.requests[&1].0, "Any picture crashes Drawdoo");
+        assert!(l.requests[&1].1.contains("#### Open questions\n- none") && l.requests[&1].1.contains("![the dialog]"), "{}", l.requests[&1].1);
+        assert_eq!(l.requests[&2].1, "Drag a rectangle.");
+        // Personal Setup and Mindoo's section are in no part that is filed
+        let all = format!("{} {} {:?}", l.summary, l.parent, l.requests);
+        assert!(!all.contains("AHK") && !all.contains("C:\\Fake") && !all.contains("mindoo:github"));
+        assert_eq!(requests(GH_MD)[&2], "Drag a rectangle.");
+        assert_eq!(shared_context(GH_MD), format!("Pictures crash Drawdoo.\n\n{}", l.parent));
+        // request headings in other spellings
+        assert_eq!(request_heading("Sub-issue 3 - Title"), Some((3, "Title".into())));
+        assert_eq!(request_heading("4. Title"), Some((4, "Title".into())));
+        assert_eq!(request_heading("Request #5: T"), Some((5, "T".into())));
+        assert_eq!(request_heading("3 things to know"), None);
+        assert_eq!(request_heading("Open questions"), None);
+    }
+
+    #[test]
+    fn omitted_screenshots() {
+        let md = "# Summary\n\nS\n\n# Personal Setup\n\n![mine](screenshots/a.jpg)\n\n# GitHub Content\n\n### Request 1: X\n\nText.\n   ![shot](screenshots/b.jpg)\n";
+        let m = mark_omitted(md);
+        assert!(m.contains("   ![shot](screenshots/b.jpg)\n   (omitted from GitHub)"), "{m}");
+        assert!(m.contains("![mine](screenshots/a.jpg)\n\n# GitHub"), "the personal part is not filed: {m}");
+        assert_eq!(mark_omitted(&m), m, "marked once");
+        assert_eq!(mark_omitted(&md.replace('\n', "\r\n")), m.replace('\n', "\r\n"));
+        // filed without them: the picture and its line go
+        let (body, attach) = for_github("Text.\n   ![shot](screenshots/b.jpg)\n   (omitted from GitHub)\nMore.", None, false, None, &mut Vec::new());
+        assert_eq!((body.as_str(), attach.len()), ("Text.\nMore.", 0));
+    }
+
+    #[test]
+    fn depersonalized() {
+        let repo = Repo { slug: "Me/Fake-App".into(), project: "X".into(), path: Some(PathBuf::from(r"C:\Fake\Checkout")), issues: "on".into() };
+        let mut sh = Vec::new();
+        let t = depersonalize(
+            "See `C:\\Fake\\Checkout\\crates\\a.rs` and C:/fake/checkout/README.md, the checkout `C:\\Fake\\Checkout`; not C:\\Fake\\Checkout2\\x.\n![pic](C:\\Fake\\Checkout\\shot.png) `O:\\Data\\My Files\\idex-13\\screen 1.png` and C:\\Windows\\System32\\cmd.exe.",
+            Some(&repo),
+            &mut sh,
+        );
+        assert!(t.contains("`crates\\a.rs`") && t.contains(" README.md,") && t.contains("`Fake-App`;"), "{t}");
+        assert!(t.contains("![pic](C:\\Fake\\Checkout\\shot.png)"), "pictures' paths stay (gh uploads them): {t}");
+        assert!(t.contains("`…\\screen 1.png`") && t.contains("C:\\Windows\\System32\\cmd.exe."), "{t}");
+        assert!(t.contains("not …\\x."), "{t}");
+        assert_eq!(sh, vec!["C:\\Fake\\Checkout2\\x".to_string(), "O:\\Data\\My Files\\idex-13\\screen 1.png".to_string()]);
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            let t = depersonalize(&format!("{home}\\.cargo\\x.rs, {home}\\AppData\\Local\\Umodo\\Drawdoo\\drawdoo.log"), None, &mut Vec::new());
+            assert_eq!(t, "%USERPROFILE%\\.cargo\\x.rs, %LOCALAPPDATA%\\Umodo\\Drawdoo\\drawdoo.log");
+        }
+        let hits = personal_hits("The user wants it; when the users click, the user's routine.", None);
+        assert_eq!(hits, vec!["\"the user\"".to_string()]);
+        assert!(personal_hits("Ctrl+V pastes the picture.", Some(&repo)).is_empty());
+        assert_eq!(personal_hits("Logs in `D:\\Logs\\a.txt`.", None), vec!["a path from this PC: D:\\Logs\\a.txt".to_string()]);
+    }
+
+    #[test]
+    fn section_goes_into_the_personal_part() {
+        let md = GH_MD.replace("<!-- mindoo:github -->
+## GitHub
+- x
+<!-- /mindoo:github -->
+
+", "");
+        assert_eq!(section_at(&md), md.find("# GitHub Content").unwrap());
+        assert_eq!(section_at(MD), MD.find("\n\n---\n\nRaw stream").unwrap());
     }
 
     #[test]

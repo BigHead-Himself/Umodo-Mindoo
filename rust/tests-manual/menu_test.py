@@ -84,15 +84,21 @@ def post(cmd):
     u.PostMessageW(daemon(), 0x8531, cmd, 0)
 
 
-# Layout at 100 % (menu.rs, 2026-12-02): margin 14, gap 5, the grip bar 8 high on top, the top row 32 high (buttons
-# 48.25 wide with gaps of 5), rows 24 high + 5; recodoo: the Dual Stage | Issues row (two halves), then two sections
-# 56 high + 5 (on) or two slider rows (off), then project, branch, name.
+# Layout at 100 % (menu.rs, 2026-12-04): margin 14, gap 5, the grip bar 16 high on top, the top row 32 high (buttons
+# 48.25 wide with gaps of 5), the line under it with a gap above and below, rows 24 high + 5; recodoo: the Dual
+# Stage | Issues | Screenshots buttons (66 wide, gaps of 5), then two sections 59 high + 5 (on) or one (off: SOLO
+# AI), then project, branch, name.
 M, P, G = 14, 8, 5
-GRIP_Y = M + G + 4
-TOP_Y = M + G + 8 + G + 16
-ROWS_Y = M + G + 8 + G + 32 + G          # the first row under the top row
+GRIP_Y = M + G + 8
+TOP_Y = M + G + 16 + G + 16
+ROWS_Y = M + G + 16 + G + 32 + G + G     # the first row under the top row's line
+SEC = 59 + G
 def top(i):
     return M + P + i * 53.25 + 24, TOP_Y
+
+
+def toggle(i):
+    return M + P + i * 71 + 33, ROWS_Y + 12
 
 
 def height():
@@ -102,7 +108,11 @@ def height():
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    p = subprocess.Popen([str(EXE), '--test'])
+    # the projects and repositories: a user.ini of the test's own (UMOD-General has no repository, UMOD-Drawdoo has)
+    ini = OUT / 'user.ini'
+    ini.write_text('[recodoo]\nprojects=UMOD-General, UMOD-Drawdoo, META\n\n[repo BigHead-Himself/Umodo-Drawdoo]\n'
+                   'project=UMOD-Drawdoo\npath=C:\\WORKSPACE\\UMOD\\apps\\drawdoo\nissues=on\n', encoding='utf-8')
+    p = subprocess.Popen([str(EXE), '--test'], env=dict(os.environ, MINDOO_USER_INI=str(ini)))
     PID[0] = p.pid
     state = ROOT / 'state-test' / 'menu.json'
     state.unlink(missing_ok=True)           # Dual Stage starts as config.ini says (on)
@@ -120,32 +130,37 @@ def main():
         click(*top(2))                       # recodoo
         shot('2-recodoo-dual')
         h_dual = height()
-        DUAL_X, ISSUES_X = M + P + 50, M + P + 101.5 + G + 50
-        click(DUAL_X, ROWS_Y + 12)           # Dual Stage: off
+        click(*toggle(0))                    # Dual Stage: off (SOLO AI)
         shot('2b-recodoo-single')
         h_single = height()
         assert h_tidy < h_single < h_dual, f'heights tidydoo {h_tidy} < single {h_single} < dual {h_dual}'
         assert '"dual":false' in state.read_text().replace(' ', ''), 'Dual Stage off kept in menu.json'
-        click(DUAL_X, ROWS_Y + 12)           # on again
+        click(*toggle(0))                    # on again
         assert height() == h_dual, 'Dual Stage on again'
         click(110, GRIP_Y)                   # a click on the grip: nothing changes
         assert height() == h_dual and u.IsWindowVisible(menu()), 'the grip does nothing on a click'
-        # the project box: after the Dual Stage row and the two sections
-        y_proj = ROWS_Y + 29 + 2 * 61 + 12
+        # the project box: after the buttons' row and the two sections
+        y_proj = ROWS_Y + 29 + 2 * SEC + 12
         click(110, y_proj)
         shot('3-project-list')
-        click(110, y_proj + 24 + 20 * 2 + 3)   # the third item (META: no GitHub repository)
+        click(110, y_proj + 24 + 20 * 1 + 3)   # the second item (UMOD-General: no GitHub repository)
         shot('4-project-chosen')
-        # Issues starts off ([github] issues); META has no GitHub repository: a click changes nothing
-        click(ISSUES_X, ROWS_Y + 12)
+        # Issues starts off ([github] issues); UMOD-General has no GitHub repository: a click changes nothing
+        click(*toggle(1))
         time.sleep(0.3)
         assert '"issues":false' in state.read_text().replace(' ', ''), 'Issues stays off without a repository'
-        click(110, y_proj)                   # the project list again: UMOD (the second item)
-        click(110, y_proj + 24 + 20 * 1 + 3)
-        click(ISSUES_X, ROWS_Y + 12)         # Issues on (UMOD has repositories)
+        click(*toggle(2))                    # Screenshots: only with Issues on
+        time.sleep(0.3)
+        assert '"screenshots":false' in state.read_text().replace(' ', ''), 'Screenshots stays off without Issues'
+        click(110, y_proj)                   # the project list again: UMOD-Drawdoo (the third item)
+        click(110, y_proj + 24 + 20 * 2 + 3)
+        click(*toggle(1))                    # Issues on (UMOD-Drawdoo has a repository)
         time.sleep(0.3)
         assert '"issues":true' in state.read_text().replace(' ', ''), 'Issues on kept in menu.json'
-        shot('4b-issues-on')
+        click(*toggle(2))                    # Screenshots on
+        time.sleep(0.3)
+        assert '"screenshots":true' in state.read_text().replace(' ', ''), 'Screenshots on kept in menu.json'
+        shot('4b-issues-screenshots-on')
         y_branch = y_proj + 29
         click(110, y_branch)                 # the Branch list (read in the background: open it again once read)
         time.sleep(2.5)
@@ -162,7 +177,7 @@ def main():
         shot('6-full-again')
         assert rect(menu())[2] - rect(menu())[0] > 100, 'full menu again'
         # Quit (the left bottom button while nothing records): y = bottom row centre
-        y_btn = ROWS_Y + 29 + 2 * 61 + 4 * 29 + 16
+        y_btn = ROWS_Y + 29 + 2 * SEC + 4 * 29 + 16
         click(M + P + 30, y_btn)
         time.sleep(0.3)
         assert not u.IsWindowVisible(menu()), 'Quit hides the menu'

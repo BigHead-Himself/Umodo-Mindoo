@@ -67,6 +67,7 @@ pub mod icon {
     pub const SEND: char = '\u{E724}';
     pub const BOLT: char = '\u{E945}';
     pub const WARN: char = '\u{E7BA}';
+    pub const CAMERA: char = '\u{E722}';
 }
 
 pub fn mode_icon(m: Mode) -> char {
@@ -93,10 +94,12 @@ pub enum Hit {
     Grip,
     Mode(Mode),
     Eye,
-    /// recodoo: the Dual Stage switch (the left half of its row).
+    /// recodoo: the Dual Stage button (the first of the three on/off buttons under the top row).
     DualStage,
-    /// recodoo: the Issues switch (the right half of the Dual Stage row).
+    /// recodoo: the Issues button (the second).
     Issues,
+    /// recodoo: the Screenshots button (the third): the recodoo's screenshots go to GitHub with its issues.
+    Screenshots,
     ModelSlider(Slot),
     ModelReset(Slot),
     EffortSlider(Slot),
@@ -162,14 +165,16 @@ pub struct View {
     /// The writer's (tidydoo, markodoo) or AI2's (recodoo) model and effort.
     pub model: Steps,
     pub effort: Steps,
-    /// recodoo: AI1's model and effort, and the Dual Stage switch (off: AI1 carries the task out itself, and only
-    /// its sliders show, without the section frames).
+    /// recodoo: AI1's model and effort, and the Dual Stage button (off: one AI files the recodoo and carries it out
+    /// itself: only the AI2 section shows, as "SOLO AI", and its sliders choose that AI's model and effort).
     pub ai1_model: Steps,
     pub ai1_effort: Steps,
     pub dual: bool,
-    /// recodoo: the Issues switch, and whether it can be on (the project has a GitHub repository that files issues).
+    /// recodoo: the Issues button, and whether it can be on (the project has a GitHub repository that files issues).
     pub issues: bool,
     pub issues_enabled: bool,
+    /// recodoo: the Screenshots button (the screenshots go to GitHub with the issues); it counts only with Issues on.
+    pub screenshots: bool,
     /// recodoo: the Branch list (AUTO first), the chosen entry, the list open, the entry under the pointer.
     pub branches: Vec<ListItem>,
     pub branch: usize,
@@ -332,23 +337,28 @@ const TOP_H: f32 = 32.0;
 const ROW_H: f32 = 24.0;
 const BTN_H: f32 = 32.0;
 const LABEL_W: f32 = 52.0;
-/// The bevelled bar on top: a third of a row.
-const GRIP_H: f32 = ROW_H / 3.0;
-/// recodoo with Dual Stage on: the AI1 / AI2 sections (two rows each, a frame, the vertical title at the left).
+/// The bevelled bar on top: two thirds of a row (2026-12-04: twice the first third, the user's choice).
+const GRIP_H: f32 = 2.0 * ROW_H / 3.0;
+/// recodoo: the AI sections (two rows each, a frame, the vertical title at the left): AI1 and AI2 with Dual Stage
+/// on, SOLO AI alone with it off.
 const SEC_PAD: f32 = 3.0;
 const SEC_H: f32 = 2.0 * ROW_H + GAP + 2.0 * SEC_PAD;
 const SEC_LABEL_W: f32 = 16.0;
-/// The sections' colours: AI1 (the filter) amber, AI2 (the task) recodoo's mint.
-pub const AI1_COLOR: Color = rgb(0xffc857);
+/// The sections' colours: AI1 (the filter) purple, AI2 (the task; SOLO AI with Dual Stage off) recodoo's mint.
+pub const AI1_COLOR: Color = rgb(0xb08bff);
 pub const AI2_COLOR: Color = rgb(0x42dbad);
+/// recodoo's on/off buttons (Dual Stage, Issues, Screenshots) shine in this orange when on, as the chosen mode's
+/// button does in its colour: OKLCH lightness 0.75, chroma 0.16, hue 60 (the user's "60/360, 16 ... orange").
+pub const TOGGLE_COLOR: Color = rgb(0xf6922e);
 
-/// The panel's height at 100 %: 182 for tidydoo / markodoo; recodoo 298, or 368 with Dual Stage on.
+/// The panel's height at 100 %: 195 for tidydoo / markodoo; recodoo 317, or 381 with Dual Stage on.
 pub fn panel_h(reco_rows: bool, dual: bool) -> f32 {
     let row = ROW_H + GAP;
-    let mut h = GAP + GRIP_H + GAP + TOP_H + GAP;
+    // the grip, the top row, and the line under it with a gap above and below
+    let mut h = GAP + GRIP_H + GAP + TOP_H + GAP + GAP;
     if reco_rows {
-        h += row; // Dual Stage, Issues
-        h += if dual { 2.0 * (SEC_H + GAP) } else { 2.0 * row };
+        h += row; // Dual Stage, Issues, Screenshots
+        h += if dual { 2.0 } else { 1.0 } * (SEC_H + GAP);
         h += 3.0 * row; // project, branch, name
     } else {
         h += 2.0 * row;
@@ -372,8 +382,8 @@ impl Ctx<'_> {
         (self.v.hover == Some(hit), self.v.pressed == Some(hit))
     }
 
-    /// A raised icon button. `on`: chosen (tinted with `tint`); `enabled` false: dim.
-    fn button(&mut self, hit: Hit, r: [f32; 4], glyph: char, tint: Color, on: bool, enabled: bool) {
+    /// A raised button's face. `on`: chosen (it shines in `tint`); `enabled` false: dim. Returns its icon's colour.
+    fn button_face(&mut self, hit: Hit, r: [f32; 4], tint: Color, on: bool, enabled: bool) -> Color {
         let (hover, press) = self.state(hit);
         let s = self.s;
         let rr = RRect::new_rect_xy(rect(r), 7.0 * s, 7.0 * s);
@@ -389,9 +399,26 @@ impl Ctx<'_> {
         self.c.draw_rrect(rr, &paint(back));
         let edge = if on { soft(tint, 0xC0) } else if hover && enabled { BORDER_STRONG } else { BORDER };
         self.c.draw_rrect(RRect::new_rect_xy(rect(r).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(edge, s));
-        let col = if !enabled { FAINT } else if on { tint } else if hover { TEXT } else { TEXT2 };
-        centred(self.c, &glyph.to_string(), &icon_font(15.0 * s), col, r);
         self.regions.push((hit, r));
+        if !enabled { FAINT } else if on { tint } else if hover { TEXT } else { TEXT2 }
+    }
+
+    /// A raised icon button. `on`: chosen (tinted with `tint`); `enabled` false: dim.
+    fn button(&mut self, hit: Hit, r: [f32; 4], glyph: char, tint: Color, on: bool, enabled: bool) {
+        let col = self.button_face(hit, r, tint, on, enabled);
+        centred(self.c, &glyph.to_string(), &icon_font(15.0 * self.s), col, r);
+    }
+
+    /// One of recodoo's on/off buttons (Dual Stage, Issues, Screenshots): an icon, no title; on, it shines orange as
+    /// the chosen mode's button does in its colour. Dim (and never shining) when it can't be on.
+    fn toggle(&mut self, hit: Hit, r: [f32; 4], on: bool, enabled: bool) {
+        let col = self.button_face(hit, r, TOGGLE_COLOR, on && enabled, enabled);
+        let s = self.s;
+        match hit {
+            Hit::DualStage => stages_icon(self.c, r, col, s),
+            Hit::Issues => issue_icon(self.c, r, col, s),
+            _ => centred(self.c, &icon::CAMERA.to_string(), &icon_font(13.5 * s), col, r),
+        }
     }
 
     fn slider(&mut self, hit: Hit, reset: Hit, r: [f32; 4], st: &Steps, tint: Color) {
@@ -493,32 +520,6 @@ impl Ctx<'_> {
         self.regions.push((Hit::Grip, r));
     }
 
-    /// A title at the left and an on / off switch at the right (the whole row toggles it; `enabled` false: dim).
-    fn switch_row(&mut self, hit: Hit, r: [f32; 4], title: &str, on: bool, tint: Color, enabled: bool) {
-        let s = self.s;
-        let (hover, press) = self.state(hit);
-        let (hover, press, on) = (hover && enabled, press && enabled, on && enabled);
-        if hover || press {
-            self.c.draw_rrect(RRect::new_rect_xy(rect(r), 6.0 * s, 6.0 * s), &paint(if press { PRESS } else { soft(HOVER, 0xA0) }));
-        }
-        let f = ui_font(12.5 * s);
-        text_left(self.c, title, &f, if !enabled { FAINT } else if hover { TEXT } else { TEXT2 }, r[0] + 4.0 * s, r);
-        let (tw, th) = (34.0 * s, 18.0 * s);
-        let tr = [r[0] + r[2] - tw - 3.0 * s, r[1] + (r[3] - th) / 2.0, tw, th];
-        let track = RRect::new_rect_xy(rect(tr), th / 2.0, th / 2.0);
-        self.c.draw_rrect(track, &paint(if on { soft(tint, if hover { 0x70 } else { 0x58 }) } else { INSET }));
-        self.c.draw_rrect(
-            RRect::new_rect_xy(rect(tr).with_inset((0.5 * s, 0.5 * s)), th / 2.0, th / 2.0),
-            &stroke(if on { soft(tint, 0xD0) } else if hover { BORDER_STRONG } else { BORDER }, s),
-        );
-        let kr = th / 2.0 - 3.0 * s;
-        let kx = if on { tr[0] + tr[2] - th / 2.0 } else { tr[0] + th / 2.0 };
-        let ky = tr[1] + th / 2.0;
-        self.c.draw_circle((kx, ky + 0.6 * s), kr + 0.6 * s, &paint(soft(Color::BLACK, 0x70)));
-        self.c.draw_circle((kx, ky), kr, &paint(if on { tint } else if hover { TEXT2 } else if enabled { MUTED } else { FAINT }));
-        self.regions.push((hit, r));
-    }
-
     /// An open drop-down list under (or over, near the panel's bottom) its box: the chosen entry marked, each one's
     /// note at the right.
     #[allow(clippy::too_many_arguments)]
@@ -597,6 +598,33 @@ fn branch_icon(c: &skia_safe::Canvas, r: [f32; 4], col: Color, s: f32) {
     }
 }
 
+/// Dual Stage: two stages, a rounded square each, the first one's arrow pointing at the second.
+fn stages_icon(c: &skia_safe::Canvas, r: [f32; 4], col: Color, s: f32) {
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let (side, half) = (6.5 * s, 12.0 * s);
+    let line = stroke(col, 1.2 * s);
+    for x in [cx - half, cx + half - side] {
+        c.draw_rrect(RRect::new_rect_xy(Rect::from_xywh(x, cy - side / 2.0, side, side), 1.8 * s, 1.8 * s), &line);
+    }
+    let (x0, x1) = (cx - half + side + 2.0 * s, cx + half - side - 1.8 * s);
+    let mut arrow = stroke(col, 1.2 * s);
+    arrow.set_stroke_cap(skia_safe::paint::Cap::Round);
+    c.draw_line((x0, cy), (x1, cy), &arrow);
+    let mut p = skia_safe::PathBuilder::new();
+    p.move_to((x1 - 2.2 * s, cy - 2.2 * s));
+    p.line_to((x1, cy));
+    p.line_to((x1 - 2.2 * s, cy + 2.2 * s));
+    arrow.set_stroke_join(skia_safe::paint::Join::Round);
+    c.draw_path(&p.detach(), &arrow);
+}
+
+/// Issues: GitHub's open-issue mark, a ring with a dot in its middle.
+fn issue_icon(c: &skia_safe::Canvas, r: [f32; 4], col: Color, s: f32) {
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    c.draw_circle((cx, cy), 5.6 * s, &stroke(col, 1.3 * s));
+    c.draw_circle((cx, cy), 1.5 * s, &paint(col));
+}
+
 fn capital(s: &str) -> String {
     if s == "xhigh" {
         return "xHigh".into();
@@ -645,7 +673,8 @@ pub fn full(v: &View) -> Picture {
     let inner_w = pw - 2.0 * PAD * s;
     let mut y = m + GAP * s;
 
-    // The bevelled bar on top: a free place to drag the menu by.
+    // The bevelled bar on top: a free place to drag the menu by. The rows below are a gap apart, as the project
+    // and branch boxes are; the line under the top row has a whole gap above and below it.
     x.grip([inner_x, y, inner_w, GRIP_H * s]);
     y += (GRIP_H + GAP) * s;
 
@@ -660,36 +689,38 @@ pub fn full(v: &View) -> Picture {
     let er = [inner_x + 3.0 * (bw + GAP * s), y, bw, TOP_H * s];
     x.button(Hit::Eye, er, icon::EYE, ACCENT, false, true);
     y += (TOP_H + GAP) * s;
-    // A thin line under the top row.
-    x.c.draw_line((inner_x, y - GAP * s / 2.0), (inner_x + inner_w, y - GAP * s / 2.0), &stroke(BORDER, s));
+    // A thin line under the top row, a gap above it and a gap below.
+    x.c.draw_line((inner_x, y), (inner_x + inner_w, y), &stroke(BORDER, s));
+    y += GAP * s;
 
-    // Model and effort: the writer's (tidydoo, markodoo); recodoo: the Dual Stage switch, then AI1's and AI2's in
-    // two framed sections, or AI1's alone (Dual Stage off: AI1 carries the task out itself).
+    // Model and effort: the writer's (tidydoo, markodoo); recodoo: the Dual Stage, Issues and Screenshots buttons,
+    // then AI1's and AI2's in two framed sections, or (Dual Stage off: one AI files the recodoo and carries it out)
+    // only the AI2 section, as SOLO AI.
     let row = |y: f32| [inner_x, y, inner_w, ROW_H * s];
     if reco {
-        // Dual Stage at the left, Issues at the right.
-        let half = (inner_w - GAP * s) / 2.0;
-        x.switch_row(Hit::DualStage, [inner_x, y, half, ROW_H * s], "Dual Stage", v.dual, tint, true);
-        x.switch_row(Hit::Issues, [inner_x + half + GAP * s, y, half, ROW_H * s], "Issues", v.issues, tint, v.issues_enabled);
+        let bw = (inner_w - 2.0 * GAP * s) / 3.0;
+        let tr = |i: usize| [inner_x + i as f32 * (bw + GAP * s), y, bw, ROW_H * s];
+        x.toggle(Hit::DualStage, tr(0), v.dual, true);
+        x.toggle(Hit::Issues, tr(1), v.issues, v.issues_enabled);
+        x.toggle(Hit::Screenshots, tr(2), v.screenshots, v.issues && v.issues_enabled);
         y += (ROW_H + GAP) * s;
         let (a1m, a1e) = (v.ai1_model.clone(), v.ai1_effort.clone());
+        let (m2, e2) = (v.model.clone(), v.effort.clone());
+        let mut secs = vec![("AI2: Task", AI2_COLOR, Slot::Main, &m2, &e2)];
         if v.dual {
-            let (m2, e2) = (v.model.clone(), v.effort.clone());
-            for (title, col, slot, md, ef) in [("AI1: Filter", AI1_COLOR, Slot::Ai1, &a1m, &a1e), ("AI2: Task", AI2_COLOR, Slot::Main, &m2, &e2)] {
-                let sr = [inner_x, y, inner_w, SEC_H * s];
-                x.section(sr, title, col);
-                let sx = sr[0] + (SEC_PAD + SEC_LABEL_W + GAP) * s;
-                let sw = sr[0] + sr[2] - SEC_PAD * s - sx;
-                let y0 = sr[1] + SEC_PAD * s;
-                x.slider(Hit::ModelSlider(slot), Hit::ModelReset(slot), [sx, y0, sw, ROW_H * s], md, col);
-                x.slider(Hit::EffortSlider(slot), Hit::EffortReset(slot), [sx, y0 + (ROW_H + GAP) * s, sw, ROW_H * s], ef, col);
-                y += (SEC_H + GAP) * s;
-            }
+            secs.insert(0, ("AI1: Filter", AI1_COLOR, Slot::Ai1, &a1m, &a1e));
         } else {
-            x.slider(Hit::ModelSlider(Slot::Ai1), Hit::ModelReset(Slot::Ai1), row(y), &a1m, tint);
-            y += (ROW_H + GAP) * s;
-            x.slider(Hit::EffortSlider(Slot::Ai1), Hit::EffortReset(Slot::Ai1), row(y), &a1e, tint);
-            y += (ROW_H + GAP) * s;
+            secs[0].0 = "SOLO AI";
+        }
+        for (title, col, slot, md, ef) in secs {
+            let sr = [inner_x, y, inner_w, SEC_H * s];
+            x.section(sr, title, col);
+            let sx = sr[0] + (SEC_PAD + SEC_LABEL_W + GAP) * s;
+            let sw = sr[0] + sr[2] - SEC_PAD * s - sx;
+            let y0 = sr[1] + SEC_PAD * s;
+            x.slider(Hit::ModelSlider(slot), Hit::ModelReset(slot), [sx, y0, sw, ROW_H * s], md, col);
+            x.slider(Hit::EffortSlider(slot), Hit::EffortReset(slot), [sx, y0 + (ROW_H + GAP) * s, sw, ROW_H * s], ef, col);
+            y += (SEC_H + GAP) * s;
         }
     } else {
         let model = v.model.clone();
@@ -929,13 +960,14 @@ mod tests {
     fn the_full_menu_has_its_controls_where_they_are_found() {
         let v = view();
         let p = full(&v);
-        assert!((360.0..=375.0).contains(&p.panel[3]), "{}", p.panel[3]);
+        assert!((p.panel[3] - 381.0).abs() < 0.01, "{}", p.panel[3]);
         for hit in [
             Hit::Grip,
             Hit::Mode(Mode::Tidy),
             Hit::Eye,
             Hit::DualStage,
             Hit::Issues,
+            Hit::Screenshots,
             Hit::Branch,
             Hit::ModelSlider(Slot::Ai1),
             Hit::EffortReset(Slot::Ai1),
@@ -950,21 +982,35 @@ mod tests {
             let r = p.region(hit).unwrap_or_else(|| panic!("{hit:?} has a place"));
             assert_eq!(p.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(hit));
         }
-        // The grip is a third of a row, on top.
+        // The grip is two thirds of a row, on top.
         let g = p.region(Hit::Grip).unwrap();
-        assert!((g[3] - ROW_H / 3.0).abs() < 0.01 && g[1] < p.region(Hit::Eye).unwrap()[1]);
-        // Dual Stage and Issues share a row, side by side.
-        let (d, i) = (p.region(Hit::DualStage).unwrap(), p.region(Hit::Issues).unwrap());
-        assert!(d[1] == i[1] && d[0] + d[2] <= i[0]);
+        assert!((g[3] - 2.0 * ROW_H / 3.0).abs() < 0.01 && g[1] < p.region(Hit::Eye).unwrap()[1]);
+        // Dual Stage, Issues and Screenshots: three buttons a row high, side by side, a gap apart; the top row's
+        // line has a gap above and below it.
+        let (d, i, sc) = (p.region(Hit::DualStage).unwrap(), p.region(Hit::Issues).unwrap(), p.region(Hit::Screenshots).unwrap());
+        assert!(d[1] == i[1] && i[1] == sc[1] && d[0] + d[2] < i[0] && i[0] + i[2] < sc[0]);
+        assert!([d, i, sc].iter().all(|r| (r[3] - ROW_H).abs() < 0.01 && (r[2] - d[2]).abs() < 0.01));
+        assert!((i[0] - (d[0] + d[2]) - GAP).abs() < 0.01);
+        let e = p.region(Hit::Eye).unwrap();
+        assert!((d[1] - (e[1] + e[3]) - 2.0 * GAP).abs() < 0.01);
         // The branch list opens under its box, its entries clickable.
         let items = vec![ListItem { label: "AUTO".into(), ..Default::default() }, ListItem { label: "main".into(), note: "default".into(), dim: false }];
         let open = full(&View { branches: items, branch_open: true, ..v.clone() });
         let r = open.region(Hit::BranchItem(1)).expect("the second entry has a place");
         assert_eq!(open.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(Hit::BranchItem(1)));
-        // Dual Stage off: AI1's sliders only.
+        // Dual Stage off: the AI2 section alone (SOLO AI), its sliders AI2's.
         let single = full(&View { dual: false, ..v.clone() });
-        assert!(single.region(Hit::ModelSlider(Slot::Ai1)).is_some() && single.region(Hit::ModelSlider(Slot::Main)).is_none());
-        assert!(single.panel[3] < p.panel[3]);
+        assert!(single.region(Hit::ModelSlider(Slot::Ai1)).is_none() && single.region(Hit::ModelSlider(Slot::Main)).is_some());
+        assert!((single.panel[3] - 317.0).abs() < 0.01, "{}", single.panel[3]);
+        // An on button shines orange, as the chosen mode's button does in its colour.
+        let lit = |p: &Picture, h: Hit| {
+            let r = p.region(h).unwrap();
+            let (x, y) = ((r[0] + 3.0) as usize, (r[1] + r[3] / 2.0) as usize);
+            let px = &p.pixels[(y * p.width as usize + x) * 4..][..3]; // B, G, R
+            px[2] as i32 - px[0] as i32
+        };
+        let on = full(&View { issues: true, issues_enabled: true, screenshots: true, ..v.clone() });
+        assert!(lit(&on, Hit::Issues) > 15 && lit(&on, Hit::Screenshots) > 15 && lit(&p, Hit::Issues) < 5, "{} {}", lit(&on, Hit::Issues), lit(&p, Hit::Issues));
         // The corner is see-through (the shadow's margin), the panel is not.
         assert_eq!(p.pixels[3], 0);
         let (cx, cy) = ((p.panel[0] + 30.0) as usize, (p.panel[1] + p.panel[3] - 3.0) as usize);
@@ -972,7 +1018,7 @@ mod tests {
         // Without the recodoo rows it is shorter.
         let mut t = v.clone();
         t.mode = Some(Mode::Tidy);
-        assert!(full(&t).panel[3] < p.panel[3]);
+        assert!((full(&t).panel[3] - 195.0).abs() < 0.01);
     }
 
     #[test]

@@ -1437,7 +1437,22 @@ fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
     let which = if single { "single" } else { "dual" };
     let part = |k: &str| stage_text(&stages, &format!("{which}-{k}")).ok_or_else(|| format!("recodoo-stages.md has no {which}-{k}"));
     let exe = std::env::current_exe().ok().filter(|p| p.exists()).unwrap_or_else(|| config::root().join(r"bin\mindoo.exe"));
+    // recodoo.md's layout: Summary / Personal Setup / GitHub Content when it files issues, else the classic one
+    let layouts = std::fs::read_to_string(config::prompts().join("recodoo-structure.md")).map_err(|e| format!("no prompt: {e}"))?;
+    let layouts = format!("\n{}", layouts.replace("\r\n", "\n"));
+    let key = if github::files_issues(&s.info) { "github" } else { "classic" };
+    let raw_part = |k: &str| {
+        layouts.split("\n=== ").skip(1).find_map(|sec| {
+            let (head, body) = sec.split_once('\n')?;
+            (head.trim() == k).then(|| body.trim_matches('\n').trim_end().to_string())
+        })
+    };
+    let shots = if s.info["screenshots"].as_bool().unwrap_or(false) { "screenshots-on" } else { "screenshots-off" };
+    let structure = raw_part(key)
+        .ok_or_else(|| format!("recodoo-structure.md has no {key}"))?
+        .replace("{{SCREENSHOTS}}", raw_part(shots).unwrap_or_default().trim());
     Ok(tpl
+        .replace("{{STRUCTURE}}", &structure)
         .replace("{{ROLE}}", &part("role")?)
         .replace("{{FINISH}}", &part("finish")?)
         .replace("{{TRIGGERS}}", &triggers_text(&triggers()))

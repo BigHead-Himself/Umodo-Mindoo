@@ -182,13 +182,14 @@ pub struct MenuWin {
     /// The writer's (tidydoo, markodoo) or AI2's (recodoo) model and effort, per mode.
     model: [usize; 3],
     effort: [usize; 3],
-    /// recodoo's AI1, and the Dual Stage switch (kept in state\menu.json).
+    /// recodoo's AI1, and the Dual Stage button (kept in state\menu.json; off: SOLO AI, with AI2's sliders).
     ai1_model: usize,
     ai1_effort: usize,
     dual: bool,
-    /// recodoo's Issues switch (state\menu.json), and the branch chosen ("" = AUTO, "+new", "<owner/name>:<branch>";
-    /// one recodoo's, as the project and the name are).
+    /// recodoo's Issues and Screenshots buttons (state\menu.json), and the branch chosen ("" = AUTO, "+new",
+    /// "<owner/name>:<branch>"; one recodoo's, as the project and the name are).
     issues: bool,
+    screenshots: bool,
     branch: String,
     branch_open: bool,
     branch_hover: Option<usize>,
@@ -235,6 +236,7 @@ impl MenuWin {
         };
         let dual = saved["dual"].as_bool().unwrap_or_else(modes::dual_default);
         let issues = saved["issues"].as_bool().unwrap_or_else(modes::issues_default);
+        let screenshots = saved["screenshots"].as_bool().unwrap_or_else(modes::screenshots_default);
         let mut m = MenuWin {
             hwnd,
             tip_hwnd,
@@ -251,6 +253,7 @@ impl MenuWin {
             ai1_effort: 0,
             dual,
             issues,
+            screenshots,
             branch: String::new(),
             branch_open: false,
             branch_hover: None,
@@ -361,7 +364,13 @@ impl MenuWin {
         let issues = self.issues && github::issues_available(&self.project_name());
         let mut ch: [Choice; 3] = Default::default();
         let chosen = |st: &Steps| if st.pos == st.default { String::new() } else { st.label().to_string() };
-        let (a1m, a1e) = (chosen(&self.steps(Slot::Ai1, true)), chosen(&self.steps(Slot::Ai1, false)));
+        // Dual Stage off: the one AI (AI1 in the processing: it files the recodoo and carries it out) takes the
+        // SOLO AI sliders, which are AI2's.
+        let (a1m, a1e) = if self.dual {
+            (chosen(&self.steps(Slot::Ai1, true)), chosen(&self.steps(Slot::Ai1, false)))
+        } else {
+            (self.steps_model(Mode::Reco).label().to_string(), self.steps_effort(Mode::Reco).label().to_string())
+        };
         for md in [Mode::Tidy, Mode::Marko, Mode::Reco] {
             let reco = md == Mode::Reco;
             ch[md.index()] = Choice {
@@ -373,6 +382,7 @@ impl MenuWin {
                 ai1_effort: if reco { a1e.clone() } else { String::new() },
                 dual: reco && self.dual,
                 issues: reco && issues,
+                screenshots: reco && issues && self.screenshots,
                 branch: if reco { self.branch.clone() } else { String::new() },
             };
         }
@@ -382,7 +392,7 @@ impl MenuWin {
     }
 
     fn save(&self) {
-        let mut j = serde_json::json!({"mode": self.mode.name(), "dual": self.dual, "issues": self.issues});
+        let mut j = serde_json::json!({"mode": self.mode.name(), "dual": self.dual, "issues": self.issues, "screenshots": self.screenshots});
         if let Some((x, y)) = self.widget_pos {
             j["widget"] = serde_json::json!([x, y]);
         }
@@ -536,6 +546,7 @@ impl MenuWin {
             dual: self.dual,
             issues: self.issues,
             issues_enabled: github::issues_available(&project),
+            screenshots: self.screenshots,
             branches,
             branch,
             branch_open: self.branch_open,
@@ -577,9 +588,10 @@ impl MenuWin {
                     v.mode, v.phase, v.model.pos, v.effort.pos, v.project, v.hover, v.pressed, v.name, v.caret, v.project_hover, v.cancel_armed, v.timer, v.project_open, v.dot_on
                 ) + &format!("{}{}|{}|{}|{}", v.caret_on && v.name_editing, v.auto_ai2, v.dual, v.ai1_model.pos, v.ai1_effort.pos)
                     + &format!(
-                        "|{}{}|{}|{}|{:?}|{}|{}",
+                        "|{}{}{}|{}|{}|{:?}|{}|{}",
                         v.issues,
                         v.issues_enabled,
+                        v.screenshots,
                         v.branch,
                         v.branch_open,
                         v.branch_hover,
@@ -674,7 +686,8 @@ impl MenuWin {
         let whose = match (mode, slot) {
             (Mode::Reco, Slot::Ai1) if self.dual => "AI1's (it filters the session into the recodoo)",
             (Mode::Reco, Slot::Ai1) => "AI1's (it files the recodoo, then carries it out)",
-            (Mode::Reco, Slot::Main) => "AI2's (it carries the recodoo out)",
+            (Mode::Reco, Slot::Main) if self.dual => "AI2's (it carries the recodoo out)",
+            (Mode::Reco, Slot::Main) => "SOLO AI's (it files the recodoo, then carries it out)",
             _ => "The writer's",
         };
         match hit {
@@ -684,9 +697,9 @@ impl MenuWin {
             Hit::Grip => "Drag to move the menu".into(),
             Hit::Eye => "Reduce to the widget\n(right-click it to come back; drag it to move it)".into(),
             Hit::DualStage if self.dual => {
-                "Dual Stage: on\nAI1 filters the session into a recodoo, AI2 (another chat) carries it out\nclick: off (AI1 does both, in a visible chat)".into()
+                "Dual Stage: on\nAI1 filters the session into a recodoo, AI2 (another chat) carries it out\nclick: off (SOLO AI does both, in a visible chat)".into()
             }
-            Hit::DualStage => "Dual Stage: off\nAI1 files the recodoo, then carries it out itself in a visible chat\nclick: on (AI1 filters, AI2 carries out)".into(),
+            Hit::DualStage => "Dual Stage: off\nSOLO AI files the recodoo, then carries it out itself in a visible chat\nclick: on (AI1 filters, AI2 carries out)".into(),
             Hit::ModelSlider(_) => format!("{whose} model: {}\n(drag, click or scroll)", model.label()),
             Hit::ModelReset(_) => format!("Back to the default model ({})", model.labels.get(model.default).cloned().unwrap_or_default()),
             Hit::EffortSlider(_) => format!("{whose} effort: {}\n(drag, click or scroll)", effort.label()),
@@ -705,6 +718,16 @@ impl MenuWin {
                     "Issues: off (nothing goes to GitHub)\nclick: on (requests worth tracking become GitHub issues)".into()
                 }
             }
+            Hit::Screenshots => {
+                let project = if self.project == 0 { String::new() } else { modes::projects().get(self.project).cloned().unwrap_or_default() };
+                let state = if self.screenshots {
+                    "on\nthe issues carry the recodoo's screenshots\nclick: off (they stay on disk; the issues describe them in words)"
+                } else {
+                    "off\nthe screenshots stay on disk; the issues describe them in words\nclick: on (the issues carry them)"
+                };
+                let note = if self.issues && github::issues_available(&project) { "" } else { "\n(counts only with Issues on)" };
+                format!("Screenshots on GitHub: {state}{note}")
+            }
             Hit::Branch | Hit::BranchItem(_) => {
                 "Branch to work on: AUTO = AI chooses (the checked-out one\nwhen the task continues it, else a new one; never the default\nbranch unless you pick it here) · click or scroll".into()
             }
@@ -720,7 +743,7 @@ impl MenuWin {
                 _ => "Pause: no voice or capture until Continue".into(),
             },
             Hit::Send if reco && self.dual => "Send to AI1 (Esc+Space)\nright-click: send, then AI2 starts by itself".into(),
-            Hit::Send if reco => "Send to AI1 (Esc+Space): it files the recodoo,\nthen carries it out in a visible chat (Dual Stage off)".into(),
+            Hit::Send if reco => "Send to SOLO AI (Esc+Space): it files the recodoo,\nthen carries it out in a visible chat (Dual Stage off)".into(),
             Hit::Send => "Send (Esc+Space)".into(),
             Hit::Widget => {
                 let what = if running { format!("{} {} · {}", mode.emoji(), mode.name(), util::mmss(run.elapsed().as_secs())) } else { "Mindoo".into() };
@@ -990,6 +1013,16 @@ impl MenuWin {
                     self.shared.lock().unwrap().flash(format!("{p} has no GitHub repository for issues (user.ini [repo ...])"), 2.5);
                 }
                 self.tip_for = Some((Hit::Issues, Instant::now()));
+            }
+            Hit::Screenshots => {
+                if self.issues && github::issues_available(&self.project_name()) {
+                    self.screenshots = !self.screenshots;
+                    self.save();
+                    self.publish();
+                } else {
+                    self.shared.lock().unwrap().flash("Screenshots go to GitHub only with Issues on", 2.0);
+                }
+                self.tip_for = Some((Hit::Screenshots, Instant::now()));
             }
             Hit::Project => {
                 self.project_open = !self.project_open;

@@ -80,28 +80,7 @@ touches its topic. Words the speech recognition often gets wrong are in
 1. `recodoo.md` - the task, in Markdown, written to AI2 (in English unless the user spoke another language
    throughout):
 
-   ```
-   # <a short title>
-
-   <One or two paragraphs: what the user wants and why, as they put it.>
-
-   ## Context
-   - <the project, programs, files and folders (full paths), URLs, selections, copied text that matter>
-
-   ## Requests
-   1. <one request: concrete and self-contained, with the exact names AI2 needs>
-      ![<what it shows>](frames/f0012-crop.jpg)
-   2. ...
-
-   ## Notes
-   - <what you inferred and how sure you are, ambiguities AI2 should check with the user, anything you
-     dropped on purpose>
-   ```
-
-   Requests are numbered in a sensible order; put the screenshots that help AI2 right under the request they
-   belong to (usually 1 to 8 in all), with the path exactly as `frames/<file>` (they are copied next to the
-   recodoo and the links fixed afterwards). Don't add the raw session's path or a file list: that is added for
-   you.
+{{STRUCTURE}}
 
 2. `recodoo.json` -
    `{"project": "...", "name": "...", "title": "...", "summary": "...", "cwd": "..."}` (plus `"github"`, only when a
@@ -111,7 +90,8 @@ touches its topic. Words the speech recognition often gets wrong are in
      - UNKW - when you can't tell for certain
    - name: 3 to 6 lowercase words joined by hyphens that name this task uniquely, e.g.
      `fix-adhoc-marker-numbering` (it becomes the folder name and AI2's chat name)
-   - title: the title of recodoo.md; summary: one sentence
+   - title: the task's title (recodoo.md's first heading; with the Summary / Personal Setup / GitHub Content
+     layout, the parent issue's); summary: one sentence
    - cwd: the folder AI2 should work in (and start in, unless the user's settings start every chat in one folder):
      the repository or project folder the task is about when there
      is one (e.g. C:\WORKSPACE\UMOD\umodo_web), otherwise C:\Users\Anon

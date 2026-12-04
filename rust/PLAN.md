@@ -150,6 +150,18 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   request, 1 "for later" issue filed, 1 duplicate added to the open issue as a comment, new branch via gh issue
   develop), single-stage `process --file` with issues=ask (drafts, then gh post-recodoo), parent + 3 sub-issues.
   Not tested live: a real recorded recodoo with Issues on, AI2 following the GitHub section.
+- 2026-12-04 (user's request, branch `recodoo-github-depersonalize`): **GitHub depersonalized**. With Issues on,
+  recodoo.md has three parts (`prompts\recodoo-structure.md`): `# Summary` (filed), `# Personal Setup` (never filed;
+  Mindoo's GitHub section at its end), `# GitHub Content` (`## Parent issue: <title>`, `### Request <n>: <title>`,
+  filed as written). `github::layout` reads it (classic recodoos still work), `github::depersonalize` makes every
+  filed text's paths general (checkout -> relative, profile -> %USERPROFILE% & co., others -> `…\last`), `gh post`
+  (gh-i) refuses texts with this PC's paths or "the user" (exit 5, `--checked`), footers without "the user's".
+  Screenshots button (`[github] screenshots`, the user's user.ini on): off = pictures out of the issues and
+  "(omitted from GitHub)" under each in recodoo.md. `mindoo gh drafts <folder>` = issues.md without filing. Menu:
+  Dual Stage / Issues / Screenshots as icon buttons in one row (orange when on), AI1 purple, Dual Stage off = the AI2
+  section alone as SOLO AI (its sliders = the solo chat's model/effort), grip 16 px, a whole gap around the top
+  line. Tests: cargo test 20/20, tests-manual\menu_test.py PASS (new layout, Screenshots kept in menu.json), AI1
+  (opus high) on a copy of recodoo 00007's session with issues=ask: the new layout, depersonalized drafts.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).
