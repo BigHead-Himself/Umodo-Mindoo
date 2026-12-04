@@ -1,7 +1,7 @@
 import type { Register } from 'claude-code'
 
 // speech2text-claude: the mod of the hidden dictation chats of Mindoo (installed in %LOCALAPPDATA%\Umodo\Mindoo, code
-// in the Umodo repository, apps/mindoo; README.md there).
+// in the Umodo-Mindoo repository; README.md there).
 // Loaded only in those chats: their session settings (settings.json there) set CLAUDE_CODE_PLUGIN_DIRS to
 // this folder, and the daemon (rust\src\chats.rs, bin\mindoo.exe) sets S2T_ID, the chat's id. Without S2T_ID the mod does
 // nothing.

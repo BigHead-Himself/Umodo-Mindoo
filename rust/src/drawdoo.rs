@@ -1,4 +1,5 @@
-//! Drawdoo, as recodoo sees it (C:\WORKSPACE\UMOD\crates\drawdoo, built 2026-11-29; as python\recodoo\drawdoo.py).
+//! Drawdoo, as recodoo sees it (the Umodo-Drawdoo repository, checked out in C:\WORKSPACE\UMOD\apps\drawdoo; built
+//! 2026-11-29; as python\recodoo\drawdoo.py).
 //!
 //! Drawdoo draws points, lines, arrows, rectangles, ellipses and free-hand lines over the screen (CapsLock & d on and
 //! off, CapsLock & f hide / show, CapsLock & g a new file). While a recodoo session records, its drawing window is in
@@ -92,8 +93,8 @@ pub fn data_dir() -> Option<PathBuf> {
 pub fn exe() -> Option<PathBuf> {
     let mut c: Vec<PathBuf> = info()["exe"].as_str().map(PathBuf::from).into_iter().collect();
     c.push(app_dir().join("drawdoo.exe"));
-    c.push(PathBuf::from(r"C:\WORKSPACE\UMOD\target\release\drawdoo.exe"));
-    c.push(PathBuf::from(r"C:\WORKSPACE\UMOD\target\debug\drawdoo.exe"));
+    c.push(PathBuf::from(r"C:\WORKSPACE\UMOD\apps\drawdoo\target\release\drawdoo.exe"));
+    c.push(PathBuf::from(r"C:\WORKSPACE\UMOD\apps\drawdoo\target\debug\drawdoo.exe"));
     c.into_iter().find(|p| p.is_file())
 }
 

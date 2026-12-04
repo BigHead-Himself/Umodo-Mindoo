@@ -51,13 +51,32 @@ const DRAWN: [&str; 21] = [
 /// said while pointing: a frame (and a crop around the pointer) then
 const POINTING: [&str; 4] = ["this", "these", "those", "here"];
 
-/// [recodoo] projects in config.ini (UNKW always among them).
+/// [recodoo] projects (the user's, in their user.ini; UNKW always among them), spelt as there (until 2026-12-03 they
+/// were made upper case: UMOD, BIGH; since then names such as UMOD-Core keep their capitals). Compared ignoring case.
 pub fn projects() -> Vec<String> {
-    let mut ps: Vec<String> = config::setting_list("recodoo", "projects").iter().map(|p| p.to_uppercase()).collect();
-    if !ps.iter().any(|p| p == "UNKW") {
+    let mut ps: Vec<String> = config::setting_list("recodoo", "projects").iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    if !ps.iter().any(|p| p.eq_ignore_ascii_case("UNKW")) {
         ps.push("UNKW".into());
     }
     ps
+}
+
+/// A project as the user spells it in [recodoo] projects (`p` in any case), else `p` in upper case.
+pub fn canonical_project(p: &str) -> String {
+    let p = p.trim();
+    projects().into_iter().find(|x| x.eq_ignore_ascii_case(p)).unwrap_or_else(|| p.to_uppercase())
+}
+
+/// What AI1 is told about each project: `- NAME - about` from the user's `[project <NAME>]` sections (`about=`), one
+/// line each, in the order of [recodoo] projects (UNKW left out: the prompt has it).
+fn projects_text() -> String {
+    let about = config::sections("project ");
+    let mut t = String::new();
+    for p in projects().iter().filter(|p| !p.eq_ignore_ascii_case("UNKW")) {
+        let a = about.iter().find(|(n, _)| n.eq_ignore_ascii_case(p)).and_then(|(_, kv)| kv.iter().rev().find(|(k, _)| k == "about").map(|(_, v)| v.trim().to_string())).unwrap_or_default();
+        t.push_str(&if a.is_empty() { format!("     - {p}\n") } else { format!("     - {p} - {a}\n") });
+    }
+    t
 }
 
 fn dead_mark(accent: &str) -> &'static str {
@@ -1429,6 +1448,7 @@ fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
         .replace("{{SESSION}}", &s.id())
         .replace("{{START}}", s.info["start_local"].as_str().unwrap_or(""))
         .replace("{{DURATION}}", &s.info["duration_s"].as_f64().map(|d| d.to_string()).unwrap_or_default())
+        .replace("{{PROJECT_LIST}}", projects_text().trim_end_matches('\n'))
         .replace("{{PROJECTS}}", &projects().join(", ")))
 }
 
@@ -1697,15 +1717,10 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     let meta = read_meta(&src.join("recodoo.json"));
     let ps = projects();
     // The project and name chosen in Mindoo's menu win over AI1's.
-    let chosen_p = s.info["project"].as_str().unwrap_or("").trim().to_uppercase();
-    let mut project = if !chosen_p.is_empty() && chosen_p != "AUTO" {
-        chosen_p
-    } else {
-        meta["project"].as_str().unwrap_or("UNKW").trim().to_uppercase()
-    };
-    if !ps.contains(&project) {
-        project = "UNKW".into();
-    }
+    let chosen_p = s.info["project"].as_str().unwrap_or("").trim().to_string();
+    let wanted = if !chosen_p.is_empty() && !chosen_p.eq_ignore_ascii_case("AUTO") { chosen_p } else { meta["project"].as_str().unwrap_or("UNKW").trim().to_string() };
+    // As the user spells it in [recodoo] projects (e.g. UMOD-Core), whatever the case AI1 wrote it in.
+    let project = ps.iter().find(|p| p.eq_ignore_ascii_case(&wanted)).cloned().unwrap_or_else(|| "UNKW".into());
     let chosen_n = s.info["name"].as_str().unwrap_or("").trim().to_string();
     let name_src = if !chosen_n.is_empty() {
         chosen_n

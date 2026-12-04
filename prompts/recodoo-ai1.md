@@ -106,17 +106,8 @@ touches its topic. Words the speech recognition often gets wrong are in
 2. `recodoo.json` -
    `{"project": "...", "name": "...", "title": "...", "summary": "...", "cwd": "..."}` (plus `"github"`, only when a
    GitHub section below asks for it)
-   - project: one of {{PROJECTS}} (the list is in config.ini, [recodoo] projects); the ones known so far:
-     - UMOD - Umodo, the user's planned universal desktop app (C:\WORKSPACE\UMOD, notes in
-       C:\WORKSPACE\N-ALL\UMOD), including its Web extension, Mindoo, Curator, Ideator, Explorer
-     - BIGH - the BigHead YouTube channel and its tooling (C:\WORKSPACE\BIGH: Monitor/GlitchGrid videos,
-       thumbnails, scripts)
-     - HPPY - thisismylife.lol (C:\WORKSPACE\HPPY)
-     - POLO - the politics project (C:\WORKSPACE\POLO, political graph categories)
-     - OPNX - Opinix, the social platform of live, scored debates (C:\WORKSPACE\OPNX: its avatars, notes in
-       C:\WORKSPACE\N-ALL\OPNX)
-     - META - the user's own system and thinking: AutoHotkey, Claude Code setup, Obsidian/AdHoc, personal
-       management, metaphysics (C:\WORKSPACE\N-ALL\META, C:\PRINCIPAL)
+   - project: one of {{PROJECTS}} (the user's projects, from their own settings), spelt exactly so:
+{{PROJECT_LIST}}
      - UNKW - when you can't tell for certain
    - name: 3 to 6 lowercase words joined by hyphens that name this task uniquely, e.g.
      `fix-adhoc-marker-numbering` (it becomes the folder name and AI2's chat name)

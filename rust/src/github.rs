@@ -60,7 +60,7 @@ fn repo_from(slug: &str, kv: &[(String, String)]) -> Repo {
     };
     Repo {
         slug: slug.trim().to_string(),
-        project: get("project").to_uppercase(),
+        project: crate::process::canonical_project(&get("project")),
         path: Some(PathBuf::from(get("path"))).filter(|p| !p.as_os_str().is_empty()),
         issues: issues.into(),
     }
@@ -84,7 +84,7 @@ pub fn repos() -> Vec<Repo> {
 /// The repositories of a project ("" or AUTO: all of them).
 pub fn repos_of(project: &str) -> Vec<Repo> {
     let p = project.trim().to_uppercase();
-    repos().into_iter().filter(|r| p.is_empty() || p == "AUTO" || r.project == p).collect()
+    repos().into_iter().filter(|r| p.is_empty() || p == "AUTO" || r.project.eq_ignore_ascii_case(&p)).collect()
 }
 
 pub fn find(slug: &str) -> Option<Repo> {

@@ -2,8 +2,9 @@
 # the files it runs with (config.ini, settings.json, ai1-settings.json, README.md, prompts\, scripts\, mod\, python\).
 # What Mindoo keeps there itself (state\, out\, state-test\, out-test\, .old\) is left alone. Then it (re)starts the
 # daemon so it outlives this shell.
-#   pwsh -File apps\mindoo\install.ps1 [-NoBuild] [-NoStart] [-Dest <folder>]
-# The code is in the Umodo repository (apps\mindoo) since 2026-12-03; until then Mindoo ran from its own folder,
+#   pwsh -File install.ps1 [-NoBuild] [-NoStart] [-Dest <folder>]
+# The code is in the Umodo-Mindoo repository since 2026-12-03 (checked out in C:\WORKSPACE\UMOD\apps\mindoo);
+# until then Mindoo ran from its own folder,
 # C:\Users\Anon\speech2text-claude (rust\install.ps1 installed bin\mindoo.exe there).
 # The running daemon (whichever folder it runs from: they all own the window class S2T_Daemon) is asked to quit first
 # (command 9); its ready chats stay and the new daemon takes them over when they share its state\ folder.

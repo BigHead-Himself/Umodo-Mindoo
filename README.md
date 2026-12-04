@@ -15,15 +15,20 @@ file mindoo-#####.md became recodoo-#####.md), ported to Rust 2026-12-01/02 with
 `rust\`, `rust\PLAN.md`). Only Whisper's word times are still Python (`python\recodoo_words.pyw`); the old Python is in
 `.old\2026-12-02 python before rust process\`.
 
-**Since 2026-12-03 Mindoo is an official Umodo app** (`C:\WORKSPACE\N-ALL\UMOD\Planning.md`, "Official Apps" and
-"Mindoos"): first-party, its own process, not part of the Umodo core. Where it is:
+**Since 2026-12-03 Mindoo is a main app of Umodo** (`C:\WORKSPACE\N-ALL\UMOD\Planning.md`, "Main Apps" and
+"Mindoos"): first-party, its own process, not part of the Umodo core, no privileges beyond a user app's. It will
+move to Umodo's chrome and SDK once those are mature. Where it is:
 
-- **Code**: the Umodo repository (BigHead-Himself/Umodo), `apps\mindoo\` (this folder; its history came along).
-  The Rust crate in `rust\` is a Cargo workspace of its own (own `Cargo.lock` and `target\`).
+- **Code**: its own repository, [Umodo-Mindoo](https://github.com/BigHead-Himself/Umodo-Mindoo) (private), checked
+  out on the user's PC in `C:\WORKSPACE\UMOD\apps\mindoo` (inside the Umodo-Core checkout, which ignores `apps\`).
+  Its history came along (2026-12-03 it was briefly `apps/mindoo` in the Umodo repository, now Umodo-Core). The
+  Rust crate in `rust\` is a Cargo workspace of its own (own `Cargo.lock` and `target\`).
 - **Installed** (what runs): `%LOCALAPPDATA%\Umodo\Mindoo` - `bin\mindoo.exe` and the files it runs with, put there by
-  `pwsh -File apps\mindoo\install.ps1`, plus its own `state\`, `out\` and `.old\` (earlier versions). The daemon finds
-  that folder from its exe (`MINDOO_ROOT` overrides it) and passes it to the chats' mod and to Python.
-- **Your settings**: `%APPDATA%\Mindoo\user.ini`. **Your mindoos**: `O:\Mindoos` (config.ini `[recodoo]`).
+  `pwsh -File install.ps1` (in this repository), plus its own `state\`, `out\` and `.old\` (earlier versions). The
+  daemon finds that folder from its exe (`MINDOO_ROOT` overrides it) and passes it to the chats' mod and to Python.
+- **Your settings**: `%APPDATA%\Mindoo\user.ini`, your projects included (`[recodoo] projects`, a
+  `[project <NAME>]` section with `about=` for each: what AI1 is told about it). **Your mindoos**: `O:\Mindoos`
+  (config.ini `[recodoo]`).
 
 Until then everything was one folder, `C:\Users\Anon\speech2text-claude` (with a local git repository), whose
 name the skill, the config section `[speech2text-claude]` and the `S2T_*` / `s2t` code names keep.
@@ -212,7 +217,7 @@ with the most usage left. A setting can be overridden for one process with the e
 
 ## How it works
 
-One program, `bin\mindoo.exe` (Rust, `rust\src\`; build and install: `pwsh -File apps\mindoo\install.ps1`), with
+One program, `bin\mindoo.exe` (Rust, `rust\src\`; build and install: `pwsh -File install.ps1`), with
 subcommands for the processes a recodoo session needs:
 
 | Command | Does (source) |
@@ -351,8 +356,8 @@ In the installed folder (`%LOCALAPPDATA%\Umodo\Mindoo`) unless said; the reposit
 
 | Path | What |
 | --- | --- |
-| `bin\mindoo.exe` | The program (installed by `install.ps1` in the repository's `apps\mindoo`, which asks the running daemon to quit, copies the files below and starts the new one) |
-| `install.ps1` | (repository) Build + install: `pwsh -File apps\mindoo\install.ps1 [-NoBuild] [-NoStart] [-Dest <folder>]` |
+| `bin\mindoo.exe` | The program (installed by `install.ps1` in the repository, which asks the running daemon to quit, copies the files below and starts the new one) |
+| `install.ps1` | (repository) Build + install: `pwsh -File install.ps1 [-NoBuild] [-NoStart] [-Dest <folder>]` |
 | `rust\src\` | Its code: `main.rs`, `controller.rs`, `ui.rs`, `menu.rs`, `menuwin.rs`, `tooltip.rs`, `meter.rs`, `selection.rs`, `chats.rs`, `hold.rs`, `deliver.rs`, `obsidian.rs`, `accounts.rs`, `config.rs`, `modes.rs`, `shared.rs`, `util.rs`, `win.rs`; recodoo: `recodoo.rs`, `capture.rs`, `screen.rs`, `uia.rs`, `explorer.rs`, `drawdoo.rs`, `process.rs`, `words.rs`, `ai2.rs`, `trust.rs` |
 | `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`recodoo_test.py`, `capture_test.py`) |
 | `python\recodoo_words.pyw`, `python\recodoo\words.py`, `python\s2t\common.py` | Whisper's word times, the one Python part (`C:\Anaconda\envs\py312`) |
@@ -389,7 +394,7 @@ Elsewhere:
   - `whisper_language`: `auto` for other languages.
   - `whisper_align=on`: WhisperX's wav2vec2 alignment instead of Whisper's own word times: steadier, but
     0.1 s late in the test.
-- Restart the daemon: `pwsh -File apps\mindoo\install.ps1 -NoBuild` (or post command 9; the next hotkey starts it again).
+- Restart the daemon: `pwsh -File install.ps1 -NoBuild` (or post command 9; the next hotkey starts it again).
   A chat left over from a daemon that died is reused, but end the leftover chats after changing the mod (they run
   the old one).
 - `disableAllHooks` in a chat's settings would also turn the mod off (tested); AI1 uses it on purpose.

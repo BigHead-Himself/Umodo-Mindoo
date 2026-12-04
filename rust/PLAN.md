@@ -24,8 +24,9 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
 
 ## Decisions (mine, stated to the user)
 
-- **2026-12-03 (user's request): moved into the Umodo repository**, `apps\mindoo` (an official app with its own
-  process, not part of the core; history imported), installed by `apps\mindoo\install.ps1` in
+- **2026-12-03 (user's request): its own repository, Umodo-Mindoo** (a main app of Umodo: first-party, its own
+  process, not part of the core; history kept; checked out in `C:\WORKSPACE\UMOD\apps\mindoo`). The same day it
+  was first `apps\mindoo` in the Umodo repository (now Umodo-Core). Installed by `install.ps1` in
   `%LOCALAPPDATA%\Umodo\Mindoo` (config::root: MINDOO_ROOT, else the exe's `bin\..`, else that folder). The lines
   below about C:\Users\Anon\speech2text-claude are history.
 - Code: `C:\Users\Anon\speech2text-claude\rust` (crate `mindoo`, one exe with subcommands). Local git repo for the

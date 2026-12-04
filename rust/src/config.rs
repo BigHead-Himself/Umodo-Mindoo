@@ -5,8 +5,8 @@ use std::sync::OnceLock;
 
 /// Where Mindoo is installed (config.ini, prompts, the chats' mod and settings, state\): `MINDOO_ROOT`, else the
 /// folder above the exe's `bin\` when it holds config.ini (the installed exe), else `%LOCALAPPDATA%\Umodo\Mindoo`
-/// (a build in the repository's target\ uses the installed files). Since 2026-12-03 the code is in the Umodo
-/// repository (apps\mindoo) and install.ps1 puts the app there; until then everything was C:\Users\Anon\speech2text-claude.
+/// (a build in the repository's target\ uses the installed files). Since 2026-12-03 the code is in the Umodo-Mindoo
+/// repository and install.ps1 puts the app there; until then everything was C:\Users\Anon\speech2text-claude.
 pub fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -141,7 +141,7 @@ fn default(section: &str, key: &str) -> &'static str {
         ("recodoo", "ai1_effort") => "xhigh",
         ("recodoo", "ai1_timeout_minutes") => "45",
         ("recodoo", "ai2_default_cwd") => r"C:\Users\Anon",
-        ("recodoo", "projects") => "UMOD, META, HPPY, POLO, BIGH, OPNX, UNKW",
+        ("recodoo", "projects") => "UNKW",
         ("github", "issues") => "off",
         ("github", "label") => "from-recodoo",
         ("github", "parent_min") => "3",
