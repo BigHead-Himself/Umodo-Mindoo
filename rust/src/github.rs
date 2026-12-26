@@ -92,6 +92,12 @@ pub fn repos_of(project: &str) -> Vec<Repo> {
     repos().into_iter().filter(|r| p.is_empty() || p == "AUTO" || r.project.eq_ignore_ascii_case(&p)).collect()
 }
 
+/// A project (not AUTO) has a repository: the menu gives it a Branch list, and its icon says so.
+pub fn has_repo(project: &str) -> bool {
+    let p = project.trim();
+    !p.is_empty() && !p.eq_ignore_ascii_case("AUTO") && !repos_of(p).is_empty()
+}
+
 pub fn find(slug: &str) -> Option<Repo> {
     repos().into_iter().find(|r| r.slug.eq_ignore_ascii_case(slug.trim()))
 }

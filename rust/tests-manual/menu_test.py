@@ -87,13 +87,15 @@ def post(cmd):
 # Layout at 100 % (menu.rs, 2026-12-04): margin 14, gap 5, the grip bar 16 high on top, the top row 32 high (buttons
 # 48.25 wide with gaps of 5), the line under it with a gap above and below, rows 24 high + 5; recodoo: the Dual
 # Stage | Issues | Screenshots | Recording buttons (as wide as the top row's), then two sections 59 high + 5 (on) or one (off: SOLO
-# AI), then a frame 59 high + 5 per project/branch pair (its two rows 3 px in; with several pairs a remove button 16
-# wide at its right), the plus button 16 high + 5, and the name.
+# AI), then a frame per project/branch pair, 30 high + 5, or 59 + 5 with the Branch box, which only a project with a
+# repository has (2026-12-26; its rows 3 px in; with several pairs a remove button 16 wide at its right), the plus
+# button 16 high + 5, and the name. The functions below take the pairs above as a string: r = with a repository, n = not.
 M, P, G = 14, 8, 5
 GRIP_Y = M + G + 8
 TOP_Y = M + G + 16 + G + 16
 ROWS_Y = M + G + 16 + G + 32 + G + G     # the first row under the top row's line
 SEC = 59 + G
+PAIR = {'n': 30 + G, 'r': SEC}
 PAIRS_Y = ROWS_Y + 29 + 2 * SEC          # the first pair's frame (Dual Stage on)
 PLUS = 16 + G
 def top(i):
@@ -104,16 +106,27 @@ def toggle(i):
     return top(i)[0], ROWS_Y + 12
 
 
-def project_y(i=0):
-    return PAIRS_Y + i * SEC + 3 + 12
+def project_y(above=''):
+    return PAIRS_Y + sum(PAIR[p] for p in above) + 3 + 12
 
 
-def branch_y(i=0):
-    return project_y(i) + 29
+def branch_y(above=''):
+    return project_y(above) + 29
 
 
 def plus_y(pairs):
-    return PAIRS_Y + pairs * SEC + 8
+    return PAIRS_Y + sum(PAIR[p] for p in pairs) + 8
+
+
+def wheel(x, y, steps):
+    """The wheel over a place of the menu (steps > 0: down the list)."""
+    h = menu()
+    s = u.GetDpiForWindow(h) / 96
+    l, t, _, _ = rect(h)
+    lp = (((t + int(y * s)) & 0xFFFF) << 16) | ((l + int(x * s)) & 0xFFFF)
+    for _ in range(abs(steps)):
+        u.PostMessageW(h, 0x020A, ((-120 if steps > 0 else 120) & 0xFFFF) << 16, lp)
+        time.sleep(0.15)
 
 
 def height():
@@ -160,6 +173,7 @@ def main():
         shot('3-project-list')
         click(110, y_proj + 24 + 20 * 1 + 3)   # the second item (UMOD-General: no GitHub repository)
         shot('4-project-chosen')
+        assert height() == h_dual, 'AUTO and a project without a repository: no Branch box'
         # Issues starts off ([github] issues); UMOD-General has no GitHub repository: a click changes nothing
         click(*toggle(1))
         time.sleep(0.3)
@@ -169,6 +183,11 @@ def main():
         assert '"screenshots":false' in state.read_text().replace(' ', ''), 'Screenshots stays off without Issues'
         click(110, y_proj)                   # the project list again: UMOD-Drawdoo (the third item)
         click(110, y_proj + 24 + 20 * 2 + 3)
+        time.sleep(0.2)
+        s = u.GetDpiForWindow(menu()) / 96
+        tall = lambda pairs: h_dual + (sum(PAIR[p] for p in pairs) - PAIR['n']) * s     # the height with these pairs
+        fits = lambda pairs: abs(height() - tall(pairs)) <= 2
+        assert fits('r'), f'the Branch box comes with a repository: {h_dual} -> {height()}'
         click(*toggle(1))                    # Issues on (UMOD-Drawdoo has a repository)
         time.sleep(0.3)
         assert '"issues":true' in state.read_text().replace(' ', ''), 'Issues on kept in menu.json'
@@ -185,32 +204,45 @@ def main():
         shot('4c-branch-list')
         click(110, y_branch + 24 + 20 * 2 + 3)   # the third entry: the branch checked out
         shot('4d-branch-chosen')
-        # The plus button: a second pair (64 px more), its project chosen, a third, and that one taken out again
-        s = u.GetDpiForWindow(menu()) / 96
-        click(110, plus_y(1))
+        # The plus button: a second pair, its project chosen (META, no repository), a third, and that one taken out
+        click(110, plus_y('r'))
         time.sleep(0.2)
-        assert abs(height() - h_dual - SEC * s) <= 2, f'one pair more: {h_dual} -> {height()}'
-        click(110, project_y(1))
+        assert fits('rn'), f'one pair more: {h_dual} -> {height()}'
+        click(110, project_y('r'))
         shot('4e-second-project-list')
-        click(110, project_y(1) + 24 + 20 * 3 + 3)   # the fourth item (META)
-        click(110, plus_y(2))
+        click(110, project_y('r') + 24 + 20 * 3 + 3)   # the fourth item (META)
+        assert fits('rn'), 'no Branch box for META'
+        # The wheel over the second pair's project: back to UMOD-Drawdoo, then to UMOD-General
+        wheel(110, project_y('r'), -1)
         time.sleep(0.2)
-        assert abs(height() - h_dual - 2 * SEC * s) <= 2, 'a third pair'
+        shot('4e2-second-project-by-wheel')
+        assert fits('rr'), 'the wheel to UMOD-Drawdoo brings the Branch box'
+        wheel(110, project_y('r'), -1)
+        time.sleep(0.2)
+        assert fits('rn'), 'the wheel to UMOD-General takes it away'
+        click(110, plus_y('rn'))
+        time.sleep(0.2)
+        assert fits('rnn'), 'a third pair'
         shot('4f-three-pairs')
-        click(M + P + 208 - 3 - 8, project_y(2) + 14)    # its remove button
+        click(M + P + 208 - 3 - 8, project_y('rn') + 2)    # its remove button
         time.sleep(0.2)
-        assert abs(height() - h_dual - SEC * s) <= 2, 'two pairs again'
+        assert fits('rn'), 'two pairs again'
         shot('4g-two-pairs')
+        pairs = 'rn'
         for _ in range(8):                   # never more than six
-            n = round((height() - h_dual) / s / SEC) + 1
-            click(110, plus_y(n))
-        assert abs(height() - h_dual - 5 * SEC * s) <= 2, 'six pairs at most'
+            click(110, plus_y(pairs))
+            pairs = (pairs + 'n')[:6]
+        assert fits('rnnnnn'), 'six pairs at most'
         shot('4h-six-pairs')
         for i in range(5, 0, -1):
-            click(M + P + 208 - 3 - 8, project_y(i) + 14)
+            click(M + P + 208 - 3 - 8, project_y('rnnnn'[:i]) + 2)
         time.sleep(0.2)
-        assert abs(height() - h_dual) <= 1, 'one pair again'
+        assert fits('r'), 'one pair again'
         shot('4i-one-pair-again')
+        click(110, y_proj)                   # AUTO again: the Branch box goes
+        click(110, y_proj + 24 + 3)
+        time.sleep(0.2)
+        assert height() == h_dual, 'no Branch box for AUTO'
         click(*top(3))                       # the eye: reduced
         shot('5-widget')
         l, t, r, b = rect(menu())
@@ -218,7 +250,7 @@ def main():
         shot('6-full-again')
         assert rect(menu())[2] - rect(menu())[0] > 100, 'full menu again'
         # Quit (the left bottom button while nothing records): y = bottom row centre
-        y_btn = PAIRS_Y + SEC + PLUS + 2 * 29 + 16
+        y_btn = PAIRS_Y + PAIR['n'] + PLUS + 2 * 29 + 16
         click(M + P + 30, y_btn)
         time.sleep(0.3)
         assert not u.IsWindowVisible(menu()), 'Quit hides the menu'

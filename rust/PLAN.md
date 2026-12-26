@@ -174,6 +174,10 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   screen) while they hide it: `src\behind.rs` + `behind_thread` in capture.rs, behind.jsonl / behind.md, 🔎 in the timeline,
   clicks on them ("pin", "behind" records). Needs Drawdoo's `covers` (its branch snip-clipboard); without it nothing is
   written. tests-manual\behind_test.py.
+- 2026-12-26 (branch recodoo-repo-icons): the Branch box shows only under a project with a repository (`menu::Kind`,
+  `github::has_repo`), and the project's icon says whether it has one (book / folder; a robot for AUTO), in the list and in
+  its box. The menu opens with room below for the Branch boxes to come, so that it stays where it is; the wheel goes on
+  turning the same control when the menu moves under the pointer. Tests: cargo test, tests-manual\menu_test.py.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

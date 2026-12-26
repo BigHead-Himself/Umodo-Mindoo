@@ -13,7 +13,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::menu::{self, Hit, ListItem, PairView, Phase, Picture, RecItem, Slot, Steps, View};
+use crate::menu::{self, Hit, Kind, ListItem, PairView, Phase, Picture, RecItem, Slot, Steps, View};
 use crate::meter::Meter;
 use crate::modes::{self, Choice, Mode};
 use crate::shared::{Action, MenuCmd, SharedRef};
@@ -269,6 +269,19 @@ impl Pair {
     }
 }
 
+fn kind_of(project: &str) -> Kind {
+    match project {
+        "" | "AUTO" => Kind::Auto,
+        p if github::has_repo(p) => Kind::Repo,
+        _ => Kind::NoRepo,
+    }
+}
+
+/// The project list: AUTO and [recodoo] projects, each with its icon.
+pub fn project_items() -> Vec<ListItem> {
+    modes::projects().into_iter().map(|p| ListItem { kind: Some(kind_of(&p)), label: p, ..Default::default() }).collect()
+}
+
 pub struct MenuWin {
     hwnd: F::HWND,
     tip_hwnd: F::HWND,
@@ -303,6 +316,9 @@ pub struct MenuWin {
     pressed: Option<Hit>,
     drag: Option<Drag>,
     slider: Option<Hit>,
+    /// What the wheel turned last, and where the pointer was: it goes on turning that while the pointer rests there,
+    /// also when the menu moved under it (a Branch box came, and the menu had to stay inside the screen).
+    wheel_on: Option<(Hit, (i32, i32))>,
     tracking: bool,
     cancel_armed: Option<Instant>,
     project_open: Option<usize>,
@@ -371,6 +387,7 @@ impl MenuWin {
             pressed: None,
             drag: None,
             slider: None,
+            wheel_on: None,
             tracking: false,
             cancel_armed: None,
             project_open: None,
@@ -471,17 +488,28 @@ impl MenuWin {
         if v.is_empty() { "no project".into() } else { v.join(", ") }
     }
 
-    /// Another pair fits: under the most there can be, and the menu still inside the screen.
+    /// Another pair fits: under the most there can be, and the menu still inside the screen (with every pair's Branch
+    /// box, which a project with a repository brings).
     fn can_add(&self, scale: f32) -> bool {
         let [_, t, _, b] = win::work_area(self.pos.0 + 20, self.pos.1 + 20, false);
-        self.pairs.len() < targets::MAX && menu::panel_h(true, self.dual, self.pairs.len() + 1) * scale + 8.0 <= (b - t) as f32
+        self.pairs.len() < targets::MAX && menu::panel_h(true, self.dual, &vec![true; self.pairs.len() + 1]) * scale + 8.0 <= (b - t) as f32
     }
 
-    /// A pair's project set (its branch, one of the old project's, back to AUTO).
+    /// The panel's top, kept inside a screen's `t`..`b` with room below for the Branch boxes not shown yet, so that the
+    /// menu stays where it is when one comes.
+    fn top_inside(&self, v: &View, py: i32, ph: i32, t: i32, b: i32) -> i32 {
+        let most = (menu::panel_h(v.reco_rows(), v.dual, &vec![true; v.pairs.len()]) * v.scale).ceil() as i32;
+        py.min(b - ph.max(most) - 4).max(t + 4)
+    }
+
+    /// A pair's project set (its branch, one of the old project's, back to AUTO; no Branch list without a repository).
     fn set_project(&mut self, pair: usize, project: usize) {
         let Some(p) = self.pairs.get_mut(pair) else { return };
         if p.project != project {
             *p = Pair { project, branch: String::new() };
+            if self.branch_open == Some(pair) && kind_of(&self.pairs[pair].project_name()) != Kind::Repo {
+                self.branch_open = None;
+            }
         }
         self.publish();
     }
@@ -590,7 +618,7 @@ impl MenuWin {
         let [l, t, r, b] = win::work_area(x, y, false);
         let (pw, ph) = (pic.width - 2 * m, pic.height - 2 * m);
         let px = (x - pw / 2).clamp(l + 4, (r - pw - 4).max(l));
-        let py = (y + 12).min(b - ph - 4).max(t + 4);
+        let py = self.top_inside(&v, y + 12, ph, t, b);
         self.pos = (px - m, py - m);
         self.pic = pic;
         show(self.hwnd, &self.pic, self.pos);
@@ -608,6 +636,7 @@ impl MenuWin {
         self.end_edit(true);
         self.project_open = None;
         self.branch_open = None;
+        self.wheel_on = None;
         self.form = Form::Reduced;
         self.hide_tip();
         self.redraw(true);
@@ -626,7 +655,7 @@ impl MenuWin {
         let wsize = (menu::WIDGET as f32 * s) as i32;
         let px = if wx + pw > r - 4 { wx + wsize - pw } else { wx };
         let py = if wy + ph > b - 4 { wy + wsize - ph } else { wy };
-        self.pos = (px.clamp(l + 4, (r - pw - 4).max(l)) - m, py.clamp(t + 4, (b - ph - 4).max(t)) - m);
+        self.pos = (px.clamp(l + 4, (r - pw - 4).max(l)) - m, self.top_inside(&v, py, ph, t, b) - m);
         self.pic = pic;
         show(self.hwnd, &self.pic, self.pos);
         self.hide_tip();
@@ -638,6 +667,7 @@ impl MenuWin {
         self.project_open = None;
         self.branch_open = None;
         self.rec_open = false;
+        self.wheel_on = None;
         self.form = Form::Hidden;
         self.hide_tip();
         hide(self.hwnd);
@@ -655,20 +685,21 @@ impl MenuWin {
         let secs = run.elapsed().as_secs();
         let pair_view = |p: &Pair| {
             let project = p.project_name();
+            let kind = kind_of(&project);
             let listed = github::menu_items(&project);
             let values: Vec<String> = listed.iter().map(|b| b.value.clone()).collect();
-            let mut branches: Vec<ListItem> = listed.into_iter().map(|b| ListItem { label: b.label, note: b.note, dim: b.dim }).collect();
+            let mut branches: Vec<ListItem> = listed.into_iter().map(|b| ListItem { label: b.label, note: b.note, dim: b.dim, kind: None }).collect();
             let branch = match values.iter().position(|v| *v == p.branch) {
                 Some(i) => i,
                 None if p.branch.is_empty() => 0,
                 None => {
                     // chosen, but not in the list (yet): shown as it is
                     let label = p.branch.split_once(':').map(|x| x.1.to_string()).unwrap_or_else(|| p.branch.clone());
-                    branches.push(ListItem { label, note: String::new(), dim: false });
+                    branches.push(ListItem { label, ..Default::default() });
                     branches.len() - 1
                 }
             };
-            PairView { project, branches, branch }
+            PairView { project, kind, branches, branch }
         };
         View {
             scale,
@@ -687,7 +718,7 @@ impl MenuWin {
             can_add: self.can_add(scale),
             branch_open: self.branch_open,
             branch_hover: self.branch_hover,
-            projects: modes::projects(),
+            projects: project_items(),
             project_open: self.project_open,
             project_hover: self.project_hover,
             name: self.name.clone(),
@@ -746,7 +777,7 @@ impl MenuWin {
                         v.screenshots,
                         v.branch_open,
                         v.branch_hover,
-                        v.pairs.iter().map(|p| format!("{},{},{};", p.project, p.branch, p.branches.len())).collect::<String>(),
+                        v.pairs.iter().map(|p| format!("{},{:?},{},{};", p.project, p.kind, p.branch, p.branches.len())).collect::<String>(),
                         github::generation()
                     )
                     + &format!("|{}|{:?}|{}", v.rec_open, v.rec_hover, v.rec_items.iter().map(|i| format!("{}{}", i.on as u8, i.enabled as u8)).collect::<String>());
@@ -757,13 +788,13 @@ impl MenuWin {
                 self.last_sig = sig;
                 let old_h = self.pic.height;
                 self.pic = menu::full(&v);
-                // Grown (the recodoo rows): still inside the screen.
+                // Grown (the recodoo rows, a Branch box): still inside the screen.
                 if self.pic.height != old_h && self.drag.is_none() {
                     let m = menu::margin(s) as i32;
                     let [l, t, r, b] = win::work_area(self.pos.0 + m, self.pos.1 + m, false);
                     let (pw, ph) = (self.pic.width - 2 * m, self.pic.height - 2 * m);
                     let px = (self.pos.0 + m).clamp(l + 4, (r - pw - 4).max(l));
-                    let py = (self.pos.1 + m).clamp(t + 4, (b - ph - 4).max(t));
+                    let py = self.top_inside(&v, self.pos.1 + m, ph, t, b);
                     self.pos = (px - m, py - m);
                 }
             }
@@ -857,9 +888,9 @@ impl MenuWin {
             Hit::EffortSlider(_) => format!("{whose} effort: {}\n(drag, click or scroll)", effort.label()),
             Hit::EffortReset(_) => format!("Back to the default effort ({})", effort.labels.get(effort.default).cloned().unwrap_or_default()),
             Hit::Project(_) | Hit::ProjectItem(_) if self.pairs.len() > 1 => {
-                "Project: AUTO = AI1 chooses this one (it leaves the pair out\nwhen the task works on no other project) · click or scroll".into()
+                "Project: AUTO = AI1 chooses this one (it leaves the pair out\nwhen the task works on no other project) · click or scroll\nbook: has a repository, its branch shows below · folder: has none".into()
             }
-            Hit::Project(_) | Hit::ProjectItem(_) => "Project: AUTO = AI1 chooses\n(click or scroll)".into(),
+            Hit::Project(_) | Hit::ProjectItem(_) => "Project: AUTO = AI1 chooses · click or scroll\nbook: has a repository, its branch shows below · folder: has none".into(),
             Hit::AddPair if self.pairs.len() >= targets::MAX => format!("{} project/branch pairs at most", targets::MAX),
             Hit::AddPair => "Add another project and branch\none recodoo for several projects, or several branches of one\n(AUTO in any of them: AI chooses that one)".into(),
             Hit::RemovePair(_) => "Take this project and branch out".into(),
@@ -1020,6 +1051,7 @@ impl MenuWin {
                 }
             }
             Mouse::Down(x, y, right) => {
+                self.wheel_on = None;
                 self.hide_tip();
                 self.tip_for = None;
                 let hit = self.pic.hit(x as f32, y as f32);
@@ -1091,7 +1123,12 @@ impl MenuWin {
             }
             Mouse::Wheel(x, y, delta) => {
                 let step = if delta > 0 { -1 } else { 1 };
-                let hit = self.pic.hit(x as f32, y as f32);
+                let at = win::cursor();
+                let hit = match self.wheel_on {
+                    Some((h, p)) if p == at && self.pic.region(h).is_some() => Some(h),
+                    _ => self.pic.hit(x as f32, y as f32),
+                };
+                self.wheel_on = hit.map(|h| (h, at));
                 // the pair under the pointer, or whose list is
                 let pair = match hit {
                     Some(Hit::Project(i) | Hit::Branch(i)) => i,

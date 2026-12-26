@@ -137,7 +137,7 @@ fn shot(args: &[String]) -> i32 {
         mode: Some(Mode::Tidy),
         model: models.clone(),
         effort: efforts.clone(),
-        projects: modes::projects(),
+        projects: menuwin::project_items(),
         timer: "0:00".into(),
         levels: (0..90).map(|i| ((i as f32 * 0.37).sin().abs() * 0.8 + 0.1) * if i % 7 == 0 { 0.3 } else { 1.0 }).collect(),
         ..Default::default()
@@ -187,9 +187,13 @@ fn shot(args: &[String]) -> i32 {
         ("theme-editor", "on GitHub only", true),
     ]
     .iter()
-    .map(|(l, n, d)| menu::ListItem { label: l.to_string(), note: n.to_string(), dim: *d })
+    .map(|(l, n, d)| menu::ListItem { label: l.to_string(), note: n.to_string(), dim: *d, kind: None })
     .collect();
-    let pair = |project: &str, n: usize, branch: usize| menu::PairView { project: project.into(), branches: branches[..n].to_vec(), branch };
+    // A project with branches besides AUTO and New branch has a repository.
+    let pair = |project: &str, n: usize, branch: usize| {
+        let kind = if project.is_empty() { menu::Kind::Auto } else if n > 2 { menu::Kind::Repo } else { menu::Kind::NoRepo };
+        menu::PairView { project: project.into(), kind, branches: branches[..n].to_vec(), branch }
+    };
     let gh = View { issues: true, issues_enabled: true, screenshots: true, pairs: vec![pair("UMOD", 6, 2)], ..reco.clone() };
     shots.push(("full-recodoo-issues", menu::full(&View { hover: Some(Hit::Issues), ..gh.clone() })));
     shots.push(("full-recodoo-issues-no-screenshots", menu::full(&View { screenshots: false, hover: Some(Hit::Screenshots), ..gh.clone() })));
@@ -202,7 +206,7 @@ fn shot(args: &[String]) -> i32 {
     shots.push(("full-recodoo-three-pairs-remove", menu::full(&View { hover: Some(Hit::RemovePair(1)), dual: false, ..three })));
     shots.push(("full-recodoo-six-pairs", menu::full(&View { pairs: vec![pair("", 2, 0); targets::MAX], can_add: false, hover: None, ..two })));
     shots.push(("full-recodoo-no-repo", menu::full(&View { issues: true, issues_enabled: false, pairs: vec![pair("META", 2, 0)], ..reco.clone() })));
-    shots.push(("full-recodoo-project-list", menu::full(&View { project_open: Some(0), project_hover: Some(2), pairs: vec![pair("HPPY", 2, 0)], ..reco.clone() })));
+    shots.push(("full-recodoo-project-list", menu::full(&View { project_open: Some(0), project_hover: Some(2), pairs: vec![pair("HPPY", 6, 0)], ..reco.clone() })));
     shots.push((
         "full-recodoo-paused-name",
         menu::full(&View { phase: Phase::Paused, name: "fix-adhoc-markers".into(), name_editing: true, caret: 9, caret_on: true, ..reco.clone() }),

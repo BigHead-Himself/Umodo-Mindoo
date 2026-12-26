@@ -69,6 +69,7 @@ pub mod icon {
     pub const WARN: char = '\u{E7BA}';
     pub const CAMERA: char = '\u{E722}';
     pub const ADD: char = '\u{E710}';
+    pub const ROBOT: char = '\u{E99A}';
 }
 
 pub fn mode_icon(m: Mode) -> char {
@@ -113,7 +114,7 @@ pub enum Hit {
     /// recodoo: a project/branch pair's project (the pair's number, from 0), and the open list's items.
     Project(usize),
     ProjectItem(usize),
-    /// recodoo: the pair's branch to work on (under its project).
+    /// recodoo: the pair's branch to work on (under its project, when that has a repository).
     Branch(usize),
     BranchItem(usize),
     /// recodoo, with more than one pair: takes the pair out.
@@ -143,12 +144,24 @@ pub enum Phase {
     Paused,
 }
 
-/// An entry of a drop-down list: its text, a note at the right (dim), and whether it is dimmed itself.
+/// An entry of a drop-down list: its text, a note at the right (dim), whether it is dimmed itself, and (the project
+/// list) its icon.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListItem {
     pub label: String,
     pub note: String,
     pub dim: bool,
+    pub kind: Option<Kind>,
+}
+
+/// What an entry of the project list is, told by its icon (2026-12-26): AUTO (a robot: AI1 chooses), a project with a
+/// GitHub repository (a book, as GitHub's own mark for one, in the mode's colour), one without (a grey folder).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Auto,
+    Repo,
+    NoRepo,
 }
 
 /// One step slider's state.
@@ -165,11 +178,12 @@ impl Steps {
     }
 }
 
-/// recodoo: a project/branch pair as it shows: the project ("" = AUTO), its Branch list (AUTO first), the chosen
-/// entry.
+/// recodoo: a project/branch pair as it shows: the project ("" = AUTO), what it is (only one with a repository has the
+/// Branch box under it), its Branch list (AUTO first), the chosen entry.
 #[derive(Clone, Debug, Default)]
 pub struct PairView {
     pub project: String,
+    pub kind: Kind,
     pub branches: Vec<ListItem>,
     pub branch: usize,
 }
@@ -201,7 +215,8 @@ pub struct View {
     /// The pair whose Branch list is open; the entry under the pointer.
     pub branch_open: Option<usize>,
     pub branch_hover: Option<usize>,
-    pub projects: Vec<String>,
+    /// The project list: AUTO first.
+    pub projects: Vec<ListItem>,
     /// The pair whose project list is open; the item under the pointer.
     pub project_open: Option<usize>,
     pub project_hover: Option<usize>,
@@ -396,21 +411,25 @@ pub const AI2_COLOR: Color = rgb(0x42dbad);
 /// button does in its colour: OKLCH lightness 0.75, chroma 0.16, hue 60 (the user's "60/360, 16 ... orange").
 pub const TOGGLE_COLOR: Color = rgb(0xf6922e);
 
-/// recodoo: a project/branch pair (two rows in a frame, as high as an AI section), and the plus button under them (as
-/// high as the bar on top).
-const PAIR_H: f32 = SEC_H;
+/// recodoo: a project/branch pair in its frame: the project's row, and the branch's (as high as an AI section then)
+/// when the project has a repository.
+fn pair_h(repo: bool) -> f32 {
+    if repo { SEC_H } else { ROW_H + 2.0 * SEC_PAD }
+}
+/// The plus button under the pairs (as high as the bar on top).
 const ADD_H: f32 = GRIP_H;
 
-/// The panel's height at 100 %: 195 for tidydoo / markodoo; recodoo 344, or 408 with Dual Stage on, and 64 more for
-/// each project/branch pair after the first.
-pub fn panel_h(reco_rows: bool, dual: bool, pairs: usize) -> f32 {
+/// The panel's height at 100 %: 195 for tidydoo / markodoo; recodoo 315, or 379 with Dual Stage on, 35 more for each
+/// project/branch pair after the first, and 29 more for each pair with a Branch box. `pairs`: whether each has one.
+pub fn panel_h(reco_rows: bool, dual: bool, pairs: &[bool]) -> f32 {
     let row = ROW_H + GAP;
     // the grip, the top row, and the line under it with a gap above and below
     let mut h = GAP + GRIP_H + GAP + TOP_H + GAP + GAP;
     if reco_rows {
         h += row; // Dual Stage, Issues, Screenshots
         h += if dual { 2.0 } else { 1.0 } * (SEC_H + GAP);
-        h += pairs.max(1) as f32 * (PAIR_H + GAP) + ADD_H + GAP;
+        let pairs = if pairs.is_empty() { &[false] } else { pairs };
+        h += pairs.iter().map(|repo| pair_h(*repo) + GAP).sum::<f32>() + ADD_H + GAP;
         h += row; // name
     } else {
         h += 2.0 * row;
@@ -623,7 +642,7 @@ impl Ctx<'_> {
     }
 
     /// An open drop-down list under (or over, near the panel's bottom) its box: the chosen entry marked, each one's
-    /// note at the right.
+    /// icon (the project list) before its text and its note at the right.
     #[allow(clippy::too_many_arguments)]
     fn list(&mut self, anchor: [f32; 4], items: &[ListItem], chosen: usize, hover: Option<usize>, hit: fn(usize) -> Hit, tint: Color, bottom: f32, top: f32) {
         let s = self.s;
@@ -656,9 +675,15 @@ impl Ctx<'_> {
                 let shown = fit(&nf, &it.note, note_w + 0.5);
                 text_left(self.c, &shown, &nf, FAINT, ir[0] + ir[2] - note_w - 6.0 * s, ir);
             }
-            let room = ir[2] - 24.0 * s - if note_w > 0.0 { note_w + 10.0 * s } else { 0.0 };
+            let icon_w = if let Some(kind) = it.kind {
+                kind_icon(self.c, kind, [ir[0] + 15.0 * s, ir[1], 16.0 * s, ir[3]], tint, s);
+                19.0 * s
+            } else {
+                0.0
+            };
+            let room = ir[2] - 24.0 * s - icon_w - if note_w > 0.0 { note_w + 10.0 * s } else { 0.0 };
             let col = if is_chosen { tint } else if it.dim { MUTED } else { TEXT };
-            text_left(self.c, &fit(&f, &it.label, room), &f, col, ir[0] + 18.0 * s, ir);
+            text_left(self.c, &fit(&f, &it.label, room), &f, col, ir[0] + 18.0 * s + icon_w, ir);
             self.regions.push((hit(i), ir));
         }
     }
@@ -688,6 +713,45 @@ impl Ctx<'_> {
 fn pair_frame(c: &skia_safe::Canvas, r: [f32; 4], s: f32) {
     c.draw_rrect(RRect::new_rect_xy(rect(r), 7.0 * s, 7.0 * s), &paint(soft(MUTED, 0x12)));
     c.draw_rrect(RRect::new_rect_xy(rect(r).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(soft(MUTED, 0x60), s));
+}
+
+/// A project's icon (`Kind`), in the list and in its box.
+fn kind_icon(c: &skia_safe::Canvas, kind: Kind, r: [f32; 4], tint: Color, s: f32) {
+    match kind {
+        Kind::Repo => repo_icon(c, r, tint, s),
+        Kind::NoRepo => centred(c, &icon::FOLDER.to_string(), &icon_font(11.5 * s), FAINT, r),
+        Kind::Auto => centred(c, &icon::ROBOT.to_string(), &icon_font(11.5 * s), MUTED, r),
+    }
+}
+
+/// A repository: a closed book with a ribbon hanging out at the bottom, as GitHub marks one.
+fn repo_icon(c: &skia_safe::Canvas, r: [f32; 4], col: Color, s: f32) {
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let (l, t, rt, b) = (cx - 4.5 * s, cy - 5.5 * s, cx + 4.5 * s, cy + 4.5 * s);
+    let line = stroke(col, 1.2 * s);
+    let mut p = skia_safe::PathBuilder::new();
+    // the cover: round at the spine (left), its lower edge open where the ribbon is
+    p.move_to((cx - 2.0 * s, b));
+    p.line_to((l + 1.5 * s, b));
+    p.quad_to((l, b), (l, b - 1.5 * s));
+    p.line_to((l, t + 1.5 * s));
+    p.quad_to((l, t), (l + 1.5 * s, t));
+    p.line_to((rt, t));
+    p.line_to((rt, b));
+    p.line_to((cx + 2.5 * s, b));
+    c.draw_path(&p.detach(), &line);
+    // the pages' edge
+    c.draw_line((l, b - 3.0 * s), (rt, b - 3.0 * s), &line);
+    // the ribbon
+    let mut p = skia_safe::PathBuilder::new();
+    let (x0, x1, y1) = (cx - 1.7 * s, cx + 1.7 * s, b + 2.2 * s);
+    p.move_to((x0, b - 1.4 * s));
+    p.line_to((x1, b - 1.4 * s));
+    p.line_to((x1, y1));
+    p.line_to((cx, y1 - 1.4 * s));
+    p.line_to((x0, y1));
+    p.close();
+    c.draw_path(&p.detach(), &paint(col));
 }
 
 /// A small git branch: two commits on a line and one on a branch off it.
@@ -765,7 +829,8 @@ fn read_pixels(surface: &mut skia_safe::Surface, w: i32, h: i32) -> Vec<u8> {
 pub fn full(v: &View) -> Picture {
     let s = v.scale.max(0.5);
     let reco = v.reco_rows();
-    let (pw, ph, m) = (PANEL_W * s, panel_h(reco, v.dual, v.pairs.len()) * s, MARGIN * s);
+    let has_branch: Vec<bool> = v.pairs.iter().map(|p| p.kind == Kind::Repo).collect();
+    let (pw, ph, m) = (PANEL_W * s, panel_h(reco, v.dual, &has_branch) * s, MARGIN * s);
     // recodoo's recording pop-up hangs under its button (the row under the top one), below the panel if it must.
     let rec_top = m + (GAP + GRIP_H + GAP + TOP_H + GAP + GAP + ROW_H) * s + 2.0 * s;
     let rec_bottom = if reco && v.rec_open { rec_top + (rec_popup_h(&v.rec_items) + 6.0) * s } else { 0.0 };
@@ -850,14 +915,16 @@ pub fn full(v: &View) -> Picture {
         y += (ROW_H + GAP) * s;
     }
 
-    // recodoo: the project/branch pairs, each in its frame (with a button at its right to take it out, when there is
-    // more than one), the plus button for one more, and the name.
+    // recodoo: the project/branch pairs, each in its frame (the branch only for a project with a repository; a button
+    // at the frame's right to take the pair out, when there is more than one), the plus button for one more, and the
+    // name.
     let one = [PairView::default()];
     let pairs: &[PairView] = if v.pairs.is_empty() { &one } else { &v.pairs };
     let mut boxes = Vec::new();
     if reco {
         for (i, p) in pairs.iter().enumerate() {
-            let fr = [inner_x, y, inner_w, PAIR_H * s];
+            let repo = p.kind == Kind::Repo;
+            let fr = [inner_x, y, inner_w, pair_h(repo) * s];
             pair_frame(x.c, fr, s);
             let mut fw = inner_w - 2.0 * SEC_PAD * s;
             if pairs.len() > 1 {
@@ -868,13 +935,16 @@ pub fn full(v: &View) -> Picture {
                 fw -= (SEC_LABEL_W + SEC_PAD) * s;
             }
             let pr = [fr[0] + SEC_PAD * s, fr[1] + SEC_PAD * s, fw, ROW_H * s];
-            let auto = p.project.is_empty() || p.project == "AUTO";
-            x.field(Hit::Project(i), pr, icon::FOLDER, if auto { "AUTO" } else { &p.project }, auto, v.project_open == Some(i), tint);
-            let br = [pr[0], pr[1] + (ROW_H + GAP) * s, fw, ROW_H * s];
-            let shown = p.branches.get(p.branch).map(|b| b.label.clone()).unwrap_or_else(|| "AUTO".into());
-            x.field(Hit::Branch(i), br, ' ', &shown, p.branch == 0, v.branch_open == Some(i), tint);
+            let auto = p.kind == Kind::Auto;
+            x.field(Hit::Project(i), pr, ' ', if auto { "AUTO" } else { &p.project }, auto, v.project_open == Some(i), tint);
+            kind_icon(x.c, p.kind, [pr[0] + 2.0 * s, pr[1], pr[3], pr[3]], tint, s);
+            let br = repo.then(|| [pr[0], pr[1] + (ROW_H + GAP) * s, fw, ROW_H * s]);
+            if let Some(br) = br {
+                let shown = p.branches.get(p.branch).map(|b| b.label.clone()).unwrap_or_else(|| "AUTO".into());
+                x.field(Hit::Branch(i), br, ' ', &shown, p.branch == 0, v.branch_open == Some(i), tint);
+            }
             boxes.push((pr, br));
-            y += (PAIR_H + GAP) * s;
+            y += fr[3] + GAP * s;
         }
         let ar = [inner_x, y, inner_w, ADD_H * s];
         let col = x.button_face(Hit::AddPair, ar, tint, false, v.can_add);
@@ -959,11 +1029,10 @@ pub fn full(v: &View) -> Picture {
 
     // The open project or branch list, over the rows below (or above) its box.
     if let Some((i, (pb, _))) = v.project_open.and_then(|i| Some((i, *boxes.get(i)?))) {
-        let items: Vec<ListItem> = v.projects.iter().map(|p| ListItem { label: p.clone(), ..Default::default() }).collect();
-        let chosen = v.projects.iter().position(|p| *p == pairs[i].project).unwrap_or(0);
-        x.list(pb, &items, chosen, v.project_hover, Hit::ProjectItem, tint, m + ph, m);
+        let chosen = v.projects.iter().position(|p| p.label == pairs[i].project).unwrap_or(0);
+        x.list(pb, &v.projects, chosen, v.project_hover, Hit::ProjectItem, tint, m + ph, m);
     }
-    if let Some((i, (_, bb))) = v.branch_open.and_then(|i| Some((i, *boxes.get(i)?))) {
+    if let Some((i, bb)) = v.branch_open.and_then(|i| Some((i, boxes.get(i)?.1?))) {
         x.list(bb, &pairs[i].branches, pairs[i].branch, v.branch_hover, Hit::BranchItem, tint, m + ph, m);
     }
     if reco && v.rec_open {
@@ -1088,7 +1157,7 @@ mod tests {
             ai1_model: Steps { labels: vec!["haiku".into(), "sonnet".into(), "opus".into(), "fable".into()], pos: 2, default: 2 },
             ai1_effort: Steps { labels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()], pos: 3, default: 3 },
             dual: true,
-            projects: vec!["AUTO".into(), "UMOD".into()],
+            projects: [("AUTO", Kind::Auto), ("UMOD", Kind::Repo), ("META", Kind::NoRepo)].map(|(l, k)| ListItem { label: l.into(), kind: Some(k), ..Default::default() }).to_vec(),
             pairs: vec![PairView::default()],
             can_add: true,
             timer: "0:00".into(),
@@ -1100,7 +1169,7 @@ mod tests {
     fn the_full_menu_has_its_controls_where_they_are_found() {
         let v = view();
         let p = full(&v);
-        assert!((p.panel[3] - 408.0).abs() < 0.01, "{}", p.panel[3]);
+        assert!((p.panel[3] - 379.0).abs() < 0.01, "{}", p.panel[3]);
         for hit in [
             Hit::Grip,
             Hit::Mode(Mode::Tidy),
@@ -1108,7 +1177,6 @@ mod tests {
             Hit::DualStage,
             Hit::Issues,
             Hit::Screenshots,
-            Hit::Branch(0),
             Hit::AddPair,
             Hit::ModelSlider(Slot::Ai1),
             Hit::EffortReset(Slot::Ai1),
@@ -1153,17 +1221,26 @@ mod tests {
         let tall = full(&View { rec_open: true, rec_items: many, ..v.clone() });
         assert!(tall.height > p.height);
         // The branch list opens under its box, its entries clickable.
-        let items = vec![ListItem { label: "AUTO".into(), ..Default::default() }, ListItem { label: "main".into(), note: "default".into(), dim: false }];
-        let pair = PairView { project: "UMOD".into(), branches: items, branch: 1 };
+        let items = vec![ListItem { label: "AUTO".into(), ..Default::default() }, ListItem { label: "main".into(), note: "default".into(), ..Default::default() }];
+        let pair = PairView { project: "UMOD".into(), kind: Kind::Repo, branches: items, branch: 1 };
         let open = full(&View { pairs: vec![pair.clone()], branch_open: Some(0), ..v.clone() });
         let r = open.region(Hit::BranchItem(1)).expect("the second entry has a place");
         assert_eq!(open.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(Hit::BranchItem(1)));
-        // One pair: no button to take it out. Three: each 64 px more, with one, and the second one's list under its
-        // own box; the plus button under the last one, above the name.
+        // Only a project with a repository has the Branch box (29 px more), not AUTO, nor a project without one, also
+        // when its list was left open.
+        assert!((open.panel[3] - 379.0 - 29.0).abs() < 0.01, "{}", open.panel[3]);
+        let none = full(&View { pairs: vec![PairView { project: "META".into(), kind: Kind::NoRepo, ..pair.clone() }], branch_open: Some(0), ..v.clone() });
+        for q in [&p, &none] {
+            assert!(q.region(Hit::Branch(0)).is_none() && q.region(Hit::BranchItem(0)).is_none() && q.region(Hit::Project(0)).is_some());
+        }
+        assert_eq!(none.panel[3], p.panel[3]);
+        // One pair: no button to take it out. Three: each 35 px more (29 more with a Branch box), with one, and the
+        // second one's list under its own box; the plus button under the last one, above the name.
         assert!(p.region(Hit::RemovePair(0)).is_none());
         let three = View { pairs: vec![PairView::default(), pair.clone(), pair], ..v.clone() };
         let p3 = full(&three);
-        assert!((p3.panel[3] - 408.0 - 128.0).abs() < 0.01, "{}", p3.panel[3]);
+        assert!((p3.panel[3] - 379.0 - 2.0 * 64.0).abs() < 0.01, "{}", p3.panel[3]);
+        assert!(p3.region(Hit::Branch(0)).is_none());
         for hit in [Hit::RemovePair(0), Hit::Project(1), Hit::Branch(1), Hit::RemovePair(2), Hit::Branch(2), Hit::AddPair, Hit::Name] {
             let r = p3.region(hit).unwrap_or_else(|| panic!("{hit:?} has a place"));
             assert_eq!(p3.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(hit));
@@ -1176,7 +1253,7 @@ mod tests {
         // Dual Stage off: the AI2 section alone (SOLO AI), its sliders AI2's.
         let single = full(&View { dual: false, ..v.clone() });
         assert!(single.region(Hit::ModelSlider(Slot::Ai1)).is_none() && single.region(Hit::ModelSlider(Slot::Main)).is_some());
-        assert!((single.panel[3] - 344.0).abs() < 0.01, "{}", single.panel[3]);
+        assert!((single.panel[3] - 315.0).abs() < 0.01, "{}", single.panel[3]);
         // An on button shines orange, as the chosen mode's button does in its colour.
         let lit = |p: &Picture, h: Hit| {
             let r = p.region(h).unwrap();
@@ -1194,6 +1271,26 @@ mod tests {
         let mut t = v.clone();
         t.mode = Some(Mode::Tidy);
         assert!((full(&t).panel[3] - 195.0).abs() < 0.01);
+    }
+
+    /// The project list's icons: a repository's in the mode's colour, the others grey.
+    #[test]
+    fn projects_with_a_repository_stand_out() {
+        let p = full(&View { project_open: Some(0), ..view() });
+        // how much greener than red the icon's strongest pixel is
+        let tinted = |r: [f32; 4], x0: f32| {
+            let (l, t) = ((r[0] + x0) as usize, r[1] as usize);
+            (t..t + r[3] as usize)
+                .flat_map(|y| (l..l + 16).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let px = &p.pixels[(y * p.width as usize + x) * 4..][..3]; // B, G, R
+                    px[1] as i32 - px[2] as i32
+                })
+                .max()
+                .unwrap()
+        };
+        let [auto, repo, none] = [0, 1, 2].map(|i| tinted(p.region(Hit::ProjectItem(i)).unwrap(), 15.0));
+        assert!(repo > 80 && auto < 30 && none < 30, "{auto} {repo} {none}");
     }
 
     #[test]

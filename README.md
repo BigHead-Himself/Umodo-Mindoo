@@ -87,10 +87,13 @@ clipboard is put back. `[selection]` in config.ini.
     and 33 (its widgets in / out of the screen copy for a snip), answered at once by the daemon's window.
   The choices go into session.json (`dual_stage`, `issues`, `screenshots`, `ai1_model`, `ai1_effort`, `ai2_model`,
   `ai2_effort`) and the recodoo's recodoo.json; they can change until the session is sent.
-- recodoo only: a frame with the project (AUTO = AI1 chooses) and the **branch** to work on (the branch icon; AUTO =
-  AI chooses, New branch = AI names it, or a branch of the project's checkouts: the checked-out one, the default one,
-  the other local ones, then the ones only on GitHub, dimmed; `repo · branch` when the project has two repositories;
-  read in the background with a `git fetch` at most every `[github] fetch_minutes`).
+- recodoo only: a frame with the project (AUTO = AI1 chooses). Its icon, in the list and in the box, says what it is: a
+  green book for a project with a repository (a `[repo ...]` section of your user.ini names it), a grey folder for one
+  without, a robot for AUTO.
+  - Under a project with a repository (2026-12-26: only there) the **branch** to work on (the branch icon; AUTO = AI
+    chooses, New branch = AI names it, or a branch of the project's checkouts: the checked-out one, the default one, the
+    other local ones, then the ones only on GitHub, dimmed; `repo · branch` when the project has two repositories; read
+    in the background with a `git fetch` at most every `[github] fetch_minutes`). Without the box it is AUTO.
   - The **plus button** under it adds another project/branch pair (2026-12-25), so one recodoo can work on several
     projects, or on several branches of one: six pairs at most, fewer when the menu would no longer fit the screen.
     With more than one, each has a button at its right (×) that takes it out.
