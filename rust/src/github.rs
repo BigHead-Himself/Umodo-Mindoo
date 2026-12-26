@@ -2052,7 +2052,7 @@ pub fn main(args: &[String]) -> i32 {
                 return 2;
             };
             let folder = std::path::absolute(f).unwrap_or_else(|_| PathBuf::from(f));
-            let meta = files::recodoo(folder).unwrap_or_default();
+            let meta = files::recodoo(&folder).unwrap_or_default();
             let gs: Vec<Value> = gh_repos(&meta["github"]).into_iter().filter(|g| g["repo"].is_string()).collect();
             if gs.is_empty() {
                 say("error: no _.recodoo with a GitHub repository in that folder");

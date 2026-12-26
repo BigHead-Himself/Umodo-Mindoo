@@ -3,32 +3,32 @@
 //!
 //! mindoo process <session folder> [--no-ai1] [--again]   (--again: word times, timeline and frames anew)
 //! mindoo process --file <raw session folder>              (the single-stage AI1 files its recodoo: step 8)
-//! 1. words.jsonl/.md/.json: Whisper on voice.flac (python recodoo_words.pyw: Whisper stays Python) on the least
+//! 1. words.tcore/.md: Whisper on voice.flac (python recodoo_words.pyw: Whisper stays Python) on the least
 //!    burdened GPU, for when each word was said
 //! 2. transcript.md/.json from voice\ (the chats' logs: interim text with times, then the final text per chunk);
 //!    each sentence timed by Whisper's times of its words (else by when it showed in the live transcription)
 //! 3. timeline.md: speech, windows, web pages, Explorer selections, clicks (with the UI element), typing,
 //!    shortcuts, the clipboard, pauses and the drawings made with Drawdoo (✏️) in one list, with the frames taken at
-//!    those moments; drawdoos.md, drawdoo-ops.jsonl and drawdoos\: what was drawn in the session
+//!    those moments; drawdoos.md, drawdoo-steps.tcore and drawdoos\: what was drawn in the session
 //! 4. frames\ + frames.md: screenshots from screen.mkv at clicks (+ a crop around the pointer), window changes,
 //!    sentences, the words "this / these / those / here" (+ a crop around the pointer) and every 20 s (not in pauses)
 //! 5. voice.flac into screen.mkv as its sound track (in sync), for watching
 //! 6. the folder moves from the staging dir on C: to [recodoo] raw_dir (O:\Mindoos\raw)
 //! 7. AI1: `claude -p` with [recodoo] ai1_model / ai1_effort on the account with the most usage left, no
 //!    transcript kept (--no-session-persistence), no hooks or mods, reading anything and writing only into
-//!    raw\<id>\recodoo (prompts\recodoo-ai1.md, with [recodoo] projects): recodoo.md (the task), recodoo.json
+//!    raw\<id>\recodoo (prompts\recodoo-ai1.md, with [recodoo] projects): recodoo.md (the task), _.recodoo
 //!    (projects, name, title, cwd), maybe more files
 //! 8. O:\Mindoos\<PROJECT>__<name>\: recodoo-#####.md (numbers go on rising across all the folders: one more than
 //!    the highest ever given, kept in O:\Mindoos\.last-recodoo-number), screenshots\, AI1's other files,
-//!    recodoo.json, start-ai2.cmd (double-click: AI2, a visible chat named <name>), and "raw stream.lnk"; a balloon
-//!    says it's ready. The project and name chosen in Mindoo's menu (session.json) win over AI1's.
-//! 9. A session started with the menu's right-click on Send (session.json auto_ai2): AI2 starts on it by itself
+//!    _.recodoo, start-ai2.cmd (double-click: AI2, a visible chat named <name>), and "raw stream.lnk"; a balloon
+//!    says it's ready. The project and name chosen in Mindoo's menu (the session's _.recodoo) win over AI1's.
+//! 9. A session started with the menu's right-click on Send (the session's _.recodoo auto_ai2): AI2 starts on it by itself
 //!    (ai2.rs: a new tab in the Windows Terminal window with the most tabs, the focus left where it is)
 //!
-//! Dual Stage off in the menu (session.json dual_stage false, 2026-12-02): no hidden AI1 and no AI2. Steps 7-9 become
+//! Dual Stage off in the menu (the session's _.recodoo dual_stage false, 2026-12-02): no hidden AI1 and no AI2. Steps 7-9 become
 //! one visible chat (scripts\ai1.ps1 in a new tab, as AI2's; the menu's AI1 model and effort): it writes recodoo.md
-//! and recodoo.json as AI1 does, files them with `mindoo process --file <raw>` (step 8; it prints the folder), then
-//! carries the task out itself. The AI1 model and effort chosen in the menu (session.json ai1_model / ai1_effort) are
+//! and _.recodoo as AI1 does, files them with `mindoo process --file <raw>` (step 8; it prints the folder), then
+//! carries the task out itself. The AI1 model and effort chosen in the menu (the session's _.recodoo ai1_model / ai1_effort) are
 //! used in both cases.
 
 use std::collections::{BTreeMap, HashMap};
@@ -41,12 +41,12 @@ use serde_json::{Map, Value, json};
 
 use crate::util::{cut, jsonl, show, truthy};
 use crate::words::{fmt_t, match_words, norm};
-use crate::{accounts, ai2, behind, config, drawdoo, github, screen, targets, util, win};
+use crate::{accounts, ai2, behind, config, drawdoo, files, github, screen, targets, util, win};
 
 /// Drawdoo operations that change what is drawn (a frame is taken once each is done)
 const DRAWN: [&str; 21] = [
     "drew", "extended", "inserted", "moved", "rotated", "scaled", "deleted-points", "deleted-segments", "pasted", "joined",
-    "closed", "arrow", "aligned", "colour", "thickness", "curvature", "undo", "redo", "dissolved", "simplified", "names",
+    "closed", "arrow", "aligned", "colour", "thickness", "curvature", "took back", "did again", "dissolved", "simplified", "names",
 ];
 /// said while pointing: a frame (and a crop around the pointer) then
 const POINTING: [&str; 4] = ["this", "these", "those", "here"];
@@ -238,14 +238,23 @@ pub struct Session {
 
 impl Session {
     pub fn new(dir: &Path) -> Session {
-        let info = util::read_json(&dir.join("session.json")).unwrap_or_else(|| json!({}));
-        let cap = util::read_json(&dir.join("capture.json")).unwrap_or_else(|| json!({}));
+        let info = files::session(dir).unwrap_or_else(|| json!({}));
+        let cap = files::capture(dir).unwrap_or_else(|| json!({}));
         let epoch0 = cap["epoch0"].as_f64().or(info["start"].as_f64()).unwrap_or(0.0);
         Session { dir: dir.to_path_buf(), info, cap, epoch0, words: None, mouse: None }
     }
 
     fn log(&self, what: &str) {
         util::log_in(&self.dir, "process.log", what);
+    }
+
+    /// The records of one of its tracks, their times in milliseconds since it began.
+    fn records(&self, name: &str) -> Vec<Value> {
+        files::records(&files::track(&self.dir, name), files::micros(self.epoch0))
+    }
+
+    fn write_track(&self, name: &str, records: &[Value]) {
+        let _ = files::write_track(&self.dir, name, records, files::micros(self.epoch0));
     }
 
     fn id(&self) -> String {
@@ -264,7 +273,7 @@ impl Session {
         self.cap["voice"]["start"].as_f64().or_else(|| screen::voice_start(&self.dir))
     }
 
-    /// The pauses (session ms): the capture's, else the daemon's (session.json).
+    /// The pauses (session ms): the capture's, else the daemon's (the session's _.recodoo).
     fn pauses(&self) -> Vec<(f64, f64)> {
         let mut out = Vec::new();
         if let Some(a) = self.cap["pauses"].as_array().filter(|a| !a.is_empty()) {
@@ -287,11 +296,11 @@ impl Session {
     // --- word times (Whisper) -----------------------------------------------------------------------------------
 
     /// python recodoo_words.pyw (a process of its own: CUDA, and the GPU's memory is freed when it ends; it picks
-    /// the least burdened GPU, or the CPU): words.jsonl / words.md / words.json. Without them everything else still
+    /// the least burdened GPU, or the CPU): words.tcore / words.md. Without them everything else still
     /// works.
     fn run_words(&mut self) {
         self.words = None;
-        for n in ["words.jsonl", "words.md", "words.json"] {
+        for n in ["words.tcore", "words.md"] {
             let _ = std::fs::remove_file(self.dir.join(n));
         }
         if !self.dir.join("voice.flac").exists() {
@@ -323,13 +332,13 @@ impl Session {
                     if t0.elapsed().as_secs_f64() >= limit - 1.0 {
                         ("timeout".to_string(), false)
                     } else {
-                        // 0 done, 1 failed with its error in words.json; anything else: the process died (2026-12-04:
+                        // 0 done, 1 failed with its error in words.tcore's first line; anything else: the process died (2026-12-04:
                         // -1073740791, 0xC0000409, an abort inside CTranslate2 before anything was written).
                         (code.to_string(), *code != 0 && *code != 1)
                     }
                 }
             };
-            let i = util::read_json(&self.dir.join("words.json")).unwrap_or_else(|| json!({}));
+            let i = files::source(&files::track(&self.dir, "words")).unwrap_or_else(|| json!({}));
             let mut line = format!(
                 "words: exit {code} after {:.0} s: {} words, {} placed by the alignment, on {} ({})",
                 t0.elapsed().as_secs_f64(),
@@ -353,19 +362,19 @@ impl Session {
         }
     }
 
-    /// words.jsonl: [{t, end, w, p, src, seg}], ms on the session clock; [] when Whisper didn't run.
+    /// words.tcore: [{t, end, w, p, src, seg}], ms on the session clock; [] when Whisper didn't run.
     fn load_words(&mut self) -> &Vec<Value> {
         if self.words.is_none() {
-            self.words = Some(jsonl(&self.dir.join("words.jsonl")).into_iter().filter(|w| w.get("t").is_some()).collect());
+            self.words = Some(self.records("words"));
         }
         self.words.as_ref().unwrap()
     }
 
-    /// Where the mouse pointer was at t (mouse.jsonl: [t, x, y] while it moves).
+    /// Where the mouse pointer was at t (mouse.tcore: [t, x, y] while it moves).
     fn pointer_at(&mut self, t: f64) -> Option<(i64, i64)> {
         if self.mouse.is_none() {
             self.mouse = Some(
-                jsonl(&self.dir.join("mouse.jsonl"))
+                self.records("mouse")
                     .iter()
                     .filter_map(|r| {
                         let a = r.as_array()?;
@@ -406,7 +415,12 @@ impl Session {
     /// about 0.5-1 s late; no end).
     fn transcript(&mut self) -> Vec<Value> {
         let mut chunks: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-        for r in jsonl(&self.dir.join(r"voice\chunks.jsonl")) {
+        let voice = self.dir.join("voice");
+        for mut r in files::records(&files::track(&voice, "chunks"), 0) {
+            // When it began to listen, and when it ended, in seconds.
+            let at = f(&r["t"]) / 1000.0;
+            let when = if r["ev"] == "ended" { "end" } else { "start" };
+            r[when] = at.into();
             let Some(chat) = r["chat"].as_str() else { continue };
             let c = chunks.entry(chat.to_string()).or_insert_with(|| {
                 let mut m = Map::new();
@@ -430,14 +444,14 @@ impl Session {
             let mut snaps: Vec<(f64, String)> = Vec::new();
             let mut text: Vec<char> = Vec::new();
             let mut fin: Option<String> = None;
-            for r in jsonl(&self.dir.join("voice").join(format!("{chat}.jsonl"))) {
+            for r in files::records(&files::track(&voice, chat), 0) {
                 if let Some(k) = r.get("k").and_then(|k| k.as_u64()) {
                     text.truncate(k as usize);
                     text.extend(r["add"].as_str().unwrap_or("").chars());
-                    snaps.push((f(&r["ms"]), text.iter().collect()));
+                    snaps.push((f(&r["t"]), text.iter().collect()));
                 } else if let Some(fv) = r.get("final") {
                     let s = fv.as_str().unwrap_or("").to_string();
-                    snaps.push((f(&r["ms"]), s.clone()));
+                    snaps.push((f(&r["t"]), s.clone()));
                     fin = Some(s);
                 }
             }
@@ -460,7 +474,7 @@ impl Session {
             let c0 = (c_start.unwrap_or(epoch0) - epoch0) * 1000.0 - 3000.0;
             let c1 = c.get("end").and_then(|v| v.as_f64()).map(|e| (e - epoch0) * 1000.0 + 5000.0).unwrap_or(f64::INFINITY);
             let heard: Vec<&Value> = words.iter().filter(|w| (c0..=c1).contains(&f(&w["t"]))).collect();
-            let hw: Vec<String> = heard.iter().map(|w| w["w"].as_str().unwrap_or("").to_string()).collect();
+            let hw: Vec<String> = heard.iter().map(|w| w["word"].as_str().unwrap_or("").to_string()).collect();
             let pairs: HashMap<usize, usize> = if heard.is_empty() { HashMap::new() } else { match_words(&said, &hw).into_iter().collect() };
             let (mut k, mut used) = (0usize, -1i64);
             for sent in sentences(&fin) {
@@ -526,7 +540,7 @@ impl Session {
         }
         self.log(&format!("transcript: {} sentences, {timed} timed by Whisper", out.len()));
         let _ = util::write_text(&self.dir.join("transcript.md"), &(md.join("\n") + "\n"));
-        let _ = util::write_json(&self.dir.join("transcript.json"), &Value::Array(out.clone()));
+        self.write_track("transcript", &out);
         out
     }
 
@@ -650,80 +664,67 @@ impl Session {
     // --- Drawdoo --------------------------------------------------------------------------------------------------
 
     /// What was drawn on the screen with Drawdoo during the session: the intervals it was on (session ms), its
-    /// operations (with 'ts', session ms), drawdoo-ops.jsonl, drawdoos\<file>.json (each file as it was when the
-    /// session ended) and drawdoos.md.
+    /// steps (with 'ts', session ms), drawdoo-steps.tcore, drawdoos\<name>.draw (each as it was when the session ended)
+    /// and drawdoos.md.
     fn drawdoo(&self) -> Drawn {
         let start = self.epoch0 * 1000.0;
         let end = self.ended() * 1000.0;
         let found = drawdoo::for_session(start, end);
-        let stream = jsonl(&self.dir.join("drawdoo.jsonl"));
+        let stream = self.records("drawdoo");
         let mut out = Drawn::default();
         let mut on: Option<f64> = None;
-        for r in &stream {
-            let active = truthy(&r["active"]);
+        let mut turn = |t: f64, active: bool| {
             if active && on.is_none() {
-                on = Some(f(&r["t"]));
+                on = Some(t);
             } else if !active && on.is_some() {
-                out.intervals.push((on.take().unwrap(), f(&r["t"])));
+                out.intervals.push((on.take().unwrap(), t));
             }
-        }
-        let empty = Vec::new();
-        let found_events = found["events"].as_array().unwrap_or(&empty);
+        };
         if stream.is_empty() {
-            // no stream from the capture: Drawdoo's own events
-            for e in found_events {
-                let t = f(&e["t"]) - start;
-                if e["ev"] == "activated" && on.is_none() {
-                    on = Some(t.max(0.0));
-                } else if e["ev"] == "deactivated" && on.is_some() {
-                    out.intervals.push((on.take().unwrap(), t));
-                }
-            }
+            // no stream from the capture: what Drawdoo noted itself
+            found.on.iter().for_each(|(t, on)| turn((t - start).max(0.0), *on));
+        } else {
+            stream.iter().for_each(|r| turn(f(&r["t"]), truthy(&r["active"])));
         }
         if let Some(o) = on {
             out.intervals.push((o, end - start));
         }
-        let with_ts = |v: &Value| -> Value {
-            let mut v = v.clone();
+        let with_ts = |mut v: Value| -> Value {
             v["ts"] = r1(f(&v["t"]) - start).into();
             v
         };
-        out.ops = found["ops"].as_array().unwrap_or(&empty).iter().map(with_ts).collect();
-        out.events = found_events.iter().map(with_ts).collect();
-        // Files shown during the session (old drawings on screen) count too, even without operations.
-        let mut files: Map<String, Value> = found["files"].as_object().cloned().unwrap_or_default();
+        out.ops = found.steps.into_iter().map(with_ts).collect();
+        out.events = found.selections.into_iter().map(with_ts).collect();
+        // Drawdoos shown during the session (old drawings on screen) count too, even without steps.
+        let mut shown = found.files;
         for r in &stream {
-            if let (Some(file), Some(path)) = (r["file"].as_str(), r["path"].as_str()) {
-                if truthy(&r["visible"]) && truthy(&r["objects"]) && !files.contains_key(file) {
-                    files.insert(file.into(), json!({"snapshot": path}));
+            if let Some(path) = r["drawdoo"].as_str() {
+                if truthy(&r["visible"]) && truthy(&r["objects"]) {
+                    shown.entry(drawdoo::name_of(path)).or_insert_with(|| path.into());
                 }
             }
         }
-        for n in ["drawdoo-ops.jsonl", "drawdoos.md"] {
+        for n in ["drawdoo-steps.tcore", "drawdoos.md"] {
             let _ = std::fs::remove_file(self.dir.join(n));
         }
-        if out.ops.is_empty() && files.is_empty() && out.intervals.is_empty() {
+        if out.ops.is_empty() && shown.is_empty() && out.intervals.is_empty() {
             return out;
         }
         if !out.ops.is_empty() {
-            let text: String = out.ops.iter().map(|op| format!("{}\n", util::py_json(op))).collect();
-            let _ = std::fs::write(self.dir.join("drawdoo-ops.jsonl"), text);
+            let _ = files::write_steps(&self.dir, &out.ops);
         }
-        let mut described: Vec<(String, Value)> = Vec::new();
-        if !files.is_empty() {
+        let mut described: Vec<(String, Value, usize)> = Vec::new();
+        for (name, path) in &shown {
             let _ = std::fs::create_dir_all(self.dir.join("drawdoos"));
-            for (name, fi) in &files {
-                let dst = self.dir.join("drawdoos").join(format!("{name}.json"));
-                let snap = PathBuf::from(fi["snapshot"].as_str().unwrap_or(""));
-                if snap.exists() && drawdoo::describe(&snap, end, &dst) {
-                    described.push((name.clone(), util::read_json(&dst).unwrap_or_else(|| json!({}))));
-                }
+            let dst = self.dir.join("drawdoos").join(format!("{name}.draw"));
+            if path.exists() && drawdoo::describe(path, end, &dst) {
+                described.push((name.clone(), util::read_json(&dst).unwrap_or_else(|| json!({})), drawdoo::later(path, end)));
             }
         }
         // What each object pointed at, as found right after it was drawn or moved.
-        for op in &out.ops {
-            if op["action"] == "targets" && truthy(&op["data"]) {
-                out.targets.insert(target_key(&op["file"], &op["data"]["object"]), op["data"]["targets"].clone());
+        for op in out.ops.iter().filter(|op| op["did"] == "targets") {
+            for c in op["changes"].as_array().into_iter().flatten() {
+                out.targets.insert(target_key(&op["file"], &c["id"]), c["now"]["points-at"].clone());
             }
         }
         let mut md = vec![
@@ -747,11 +748,10 @@ impl Session {
             ));
             md.push(String::new());
         }
-        for (name, snap) in &described {
-            let back = snap["operations_taken_back"].as_i64().unwrap_or(0);
+        for (name, snap, back) in &described {
             md.push(format!(
                 "## {name} (as it was when the session ended{})",
-                if back > 0 { format!("; {back} later changes not shown") } else { String::new() }
+                if *back > 0 { format!("; {back} later changes not shown") } else { String::new() }
             ));
             md.push(String::new());
             let objs = snap["objects"].as_array().cloned().unwrap_or_default();
@@ -759,18 +759,15 @@ impl Session {
                 md.push("(empty)".into());
             }
             for o in objs {
-                let dv = &o["derived"];
-                let tw = drawdoo::target_words(&dv["targets"]);
-                let col: Vec<f64> = o["color"].as_array().map(|a| a.iter().map(f).collect()).unwrap_or_else(|| vec![0.0, 0.0, 100.0, 100.0]);
-                let colour = if col.len() < 3 || (col[1] < 10.0 && col[2] > 90.0) {
-                    String::new()
-                } else {
-                    format!(", colour HSV {}/{}/{}", col[0].round_ties_even(), col[1].round_ties_even(), col[2].round_ties_even())
+                let tw = drawdoo::target_words(&o["points-at"]);
+                let colour = match o["color"].as_str() {
+                    None | Some("#ffffff") => String::new(),
+                    Some(c) => format!(", colour {c}"),
                 };
                 md.push(format!(
                     "- {}: {}{colour}{}",
                     show(&o["name"]),
-                    dv["looks_like"].as_str().unwrap_or(""),
+                    o["looks"]["like"].as_str().unwrap_or(""),
                     if tw.is_empty() { String::new() } else { format!(" — points at {tw}") }
                 ));
             }
@@ -779,7 +776,7 @@ impl Session {
         if !out.ops.is_empty() {
             md.extend(["## What was done, in order".to_string(), String::new()]);
             for op in &out.ops {
-                if op["action"] == "targets" {
+                if op["did"] == "targets" {
                     continue;
                 }
                 md.push(format!("- [{}] {}", fmt_t(f(&op["ts"])), op_words(op, &out.targets)));
@@ -828,7 +825,7 @@ impl Session {
         }
         for op in &dd.ops {
             // Once a shape is drawn (or changed), a frame that shows it; the crop around it.
-            if DRAWN.contains(&op["action"].as_str().unwrap_or("")) {
+            if DRAWN.contains(&op["did"].as_str().unwrap_or("")) {
                 let mut w = Want { t: f(&op["ts"]) + 250.0, pri: 0, why: format!("✏️ {}", op["note"].as_str().unwrap_or("")), xy: None };
                 let pts = op["changes"].as_array().and_then(|cs| {
                     cs.iter().find_map(|c| c["after"]["points"].as_array().filter(|p| !p.is_empty()).cloned())
@@ -844,7 +841,7 @@ impl Session {
         }
         let words = self.load_words().clone();
         for w in &words {
-            let n = norm(w["w"].as_str().unwrap_or(""));
+            let n = norm(w["word"].as_str().unwrap_or(""));
             if POINTING.contains(&n.as_str()) {
                 let t = f(&w["t"]);
                 let mut x = Want { t, pri: 1, why: format!("said \"{n}\""), xy: None };
@@ -942,7 +939,7 @@ impl Session {
             ));
         }
         let _ = util::write_text(&self.dir.join("frames.md"), &(md.join("\n") + "\n"));
-        let _ = util::write_json(&self.dir.join("frames.json"), &Value::Array(out.clone()));
+        self.write_track("frames", &out);
         out
     }
 
@@ -1042,11 +1039,11 @@ impl Session {
     // --- timeline -------------------------------------------------------------------------------------------------
 
     fn timeline(&mut self) {
-        let inputs = jsonl(&self.dir.join("input.jsonl"));
-        let windows = jsonl(&self.dir.join("windows.jsonl"));
-        let browser = jsonl(&self.dir.join("browser.jsonl"));
-        let explorer = jsonl(&self.dir.join("explorer.jsonl"));
-        let clip = jsonl(&self.dir.join("clipboard.jsonl"));
+        let inputs = self.records("input");
+        let windows = self.records("windows");
+        let browser = self.records("browser");
+        let explorer = self.records("explorer");
+        let clip = self.records("clipboard");
         let speech = self.transcript();
         let typing = Session::typing(&inputs, &windows);
         let dd = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.drawdoo())) {
@@ -1063,7 +1060,7 @@ impl Session {
         let under: HashMap<String, &Value> = inputs.iter().filter(|r| r["ev"] == "behind").map(|r| (r["t"].to_string(), r)).collect();
         let mut ev: Vec<(f64, String)> = Vec::new();
         let _ = std::fs::remove_file(self.dir.join("behind.md"));
-        if let Some((md, lines)) = behind::report(&jsonl(&self.dir.join("behind.jsonl")), &fmt_t) {
+        if let Some((md, lines)) = behind::report(&self.records("behind"), &fmt_t) {
             let _ = util::write_text(&self.dir.join("behind.md"), &md);
             ev.extend(lines);
         }
@@ -1103,7 +1100,7 @@ impl Session {
             }
         }
         for op in &dd.ops {
-            if op["action"] != "targets" {
+            if op["did"] != "targets" {
                 ev.push((f(&op["ts"]), format!("✏️ {}  [{}]", op_words(op, &dd.targets), show(&op["file"]))));
             }
         }
@@ -1282,9 +1279,6 @@ fn active_lines(events: &[Value]) -> Vec<(f64, String)> {
     let mut last: Option<String> = None;
     let mut file: Option<String> = None;
     for e in events {
-        if e["ev"] != "selection" {
-            continue;
-        }
         // A new file gets its name at its first save: the same drawing before and after (None, then the name).
         let was = file.clone();
         if let Some(fl) = e["file"].as_str().filter(|s| !s.is_empty()) {
@@ -1292,7 +1286,7 @@ fn active_lines(events: &[Value]) -> Vec<(f64, String)> {
         }
         let a = &e["active"];
         let sel: Vec<Value> = e["selected"].as_array().cloned().unwrap_or_default();
-        let mut ids: Vec<i64> = sel.iter().map(|x| x["object"].as_i64().unwrap_or(0)).collect();
+        let mut ids: Vec<&str> = sel.iter().map(|x| x["object"].as_str().unwrap_or("")).collect();
         ids.sort();
         let key = format!("{}|{:?}", show(&a["object"]), ids);
         if last.as_deref() == Some(key.as_str()) && (was.is_none() || was == file) {
@@ -1300,12 +1294,12 @@ fn active_lines(events: &[Value]) -> Vec<(f64, String)> {
         }
         last = Some(key);
         let others: Vec<&Value> = sel.iter().filter(|x| x["object"] != a["object"]).collect();
-        let pts = |x: &Value| format!("{} ({} of {} points)", show(&x["name"]), show(&x["selected"]), show(&x["of"]));
+        let pts = |x: &Value| format!("{} ({} of {} points)", show(&x["name"]), show(&x["selected"]), show(&x["points"]));
         let mut text = if truthy(a) {
             let mut t = format!(
                 "✏️ active: {} (point {} of {})",
                 show(&a["name"]),
-                a["index"].as_i64().unwrap_or(0) + 1,
+                a["point"].as_i64().unwrap_or(0) + 1,
                 show(&a["points"])
             );
             if !others.is_empty() {
@@ -1330,13 +1324,13 @@ fn active_lines(events: &[Value]) -> Vec<(f64, String)> {
 
 /// 'drew circle-4 around (812, 440), 120 x 120 — on "Fat" (slider) in "Blender" (blender.exe)'.
 fn op_words(op: &Value, targets: &HashMap<String, Value>) -> String {
-    let mut text = op["note"].as_str().filter(|s| !s.is_empty()).or(op["action"].as_str()).unwrap_or("").to_string();
-    if op["action"] == "file" {
-        return format!("{text} (Drawdoo)");
+    let mut text = op["note"].as_str().filter(|s| !s.is_empty()).or(op["did"].as_str()).unwrap_or("").to_string();
+    // Taking a step back is told by what it was.
+    if matches!(op["did"].as_str(), Some("took back" | "did again")) {
+        text = format!("{}: {text}", op["did"].as_str().unwrap_or(""));
     }
-    let ch: Vec<&Value> = op["changes"].as_array().map(|a| a.iter().filter(|c| truthy(&c["after"])).collect()).unwrap_or_default();
-    if ch.len() == 1 && DRAWN.contains(&op["action"].as_str().unwrap_or("")) {
-        let o = &ch[0]["after"];
+    let o = &op["object"];
+    if o.is_object() && DRAWN.contains(&op["did"].as_str().unwrap_or("")) {
         let where_ = drawdoo::shape_words(o);
         if !where_.is_empty() {
             text.push_str(&format!(" {where_}"));
@@ -1366,7 +1360,7 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 fn move_to_raw(src: &Path) -> PathBuf {
-    let info = util::read_json(&src.join("session.json")).unwrap_or_else(|| json!({}));
+    let info = files::session(src).unwrap_or_else(|| json!({}));
     let dst = info["raw"]
         .as_str()
         .map(PathBuf::from)
@@ -1392,13 +1386,13 @@ fn move_to_raw(src: &Path) -> PathBuf {
     }
 }
 
-/// session.json's choice (the menu's) for a [recodoo] setting (ai1_model, ai1_effort, ai2_model, ai2_effort), else
+/// the session's _.recodoo's choice (the menu's) for a [recodoo] setting (ai1_model, ai1_effort, ai2_model, ai2_effort), else
 /// config.ini's.
 fn ai1_choice(info: &Value, key: &str) -> String {
     info[key].as_str().filter(|x| !x.trim().is_empty()).map(String::from).unwrap_or_else(|| config::setting("recodoo", key))
 }
 
-/// Dual Stage (session.json dual_stage; a session from before the switch: on).
+/// Dual Stage (the session's _.recodoo dual_stage; a session from before the switch: on).
 fn dual_stage(info: &Value) -> bool {
     info["dual_stage"].as_bool().unwrap_or(true)
 }
@@ -1449,7 +1443,7 @@ fn triggers_text(ts: &[Trigger]) -> String {
          The user has set up these spoken trigger words (in their own settings). Speech recognition may write them a\n\
          little differently (a space for a hyphen, a plural, a near-miss, other capitals): go by what the user means.\n\
          When the user says one as an instruction about this task (not just mentioning the word), put its key in\n\
-         recodoo.json as `\"triggers\": [\"<key>\"]` (leave it out otherwise), write the requests so that they suit it,\n\
+         _.recodoo as `\"triggers\": [\"<key>\"]` (leave it out otherwise), write the requests so that they suit it,\n\
          and say in recodoo.md's Notes that the trigger was said. Mindoo then starts the chat that carries the recodoo\n\
          out with the trigger's command.\n\n",
     );
@@ -1468,7 +1462,7 @@ fn triggers_text(ts: &[Trigger]) -> String {
     t
 }
 
-/// The triggers AI1 listed in recodoo.json that the user has set up (by key, any case), in AI1's order.
+/// The triggers AI1 listed in _.recodoo that the user has set up (by key, any case), in AI1's order.
 fn fired(meta: &Value, ts: &[Trigger]) -> Vec<Trigger> {
     let mut out: Vec<Trigger> = Vec::new();
     for k in meta["triggers"].as_array().map(|a| a.to_vec()).unwrap_or_default() {
@@ -1542,7 +1536,10 @@ fn start_single(s: &Session) -> Result<String, String> {
         // the user's words for the end of the prompt (user.ini [recodoo] chat_words, e.g. a hook's word)
         "chat_words": config::setting("recodoo", "chat_words"),
     });
-    util::write_json(&s.dir.join("ai1-chat.json"), &chat).map_err(|e| e.to_string())?;
+    // (scripts\ai1.ps1 reads it there.)
+    let mut info = files::session(&s.dir).unwrap_or_else(|| s.info.clone());
+    info["chat"] = chat;
+    files::set_session(&s.dir, &info).map_err(|e| e.to_string())?;
     s.log(&format!("AI1 (single stage): {model} {effort} on account {acct} ({:.0} % left), a visible chat \"{name}\"", accounts::usage_left(&acct)));
     let log = |w: &str| s.log(w);
     let where_ = ai2::open_tab("AI1 (single stage)", &config::ai1_ps1(), &s.dir, &cwd, &log, true, false);
@@ -1551,7 +1548,7 @@ fn start_single(s: &Session) -> Result<String, String> {
 
 /// mindoo process --file <raw session folder>: the single-stage AI1 has written raw\<id>\recodoo\recodoo.md and
 /// .json; the recodoo folder is made as after a hidden AI1 (step 8). Prints the folder, the recodoo file and the
-/// folder to work in, and writes the same into raw\<id>\recodoo\filed.json.
+/// folder to work in.
 fn file_single(raw: &Path) -> i32 {
     use std::io::Write;
     let s = Session::new(raw);
@@ -1563,7 +1560,7 @@ fn file_single(raw: &Path) -> i32 {
         say(&format!("error: no recodoo.md in {}", raw.join("recodoo").display()));
         return 1;
     }
-    let chat = util::read_json(&raw.join("ai1-chat.json")).unwrap_or_else(|| json!({}));
+    let chat = s.info["chat"].clone();
     let acct = chat["account"].as_str().unwrap_or("").to_string();
     // The recodoo goes where the processing meant it to (its out_dir, a test's too: this runs from the chat's shell,
     // without the processing's environment).
@@ -1575,18 +1572,14 @@ fn file_single(raw: &Path) -> i32 {
         Ok(folder) => {
             // GitHub: the branch, and the issues filed (or drafted for the user to read first)
             let log = |w: &str| s.log(w);
-            let (gh_lines, gh_summary) = github::after_folder(&s.info, raw, &folder, &read_meta(&raw.join(r"recodoo\recodoo.json")), &log);
-            let meta = util::read_json(&folder.join("recodoo.json")).unwrap_or_else(|| json!({}));
+            let (gh_lines, gh_summary) = github::after_folder(&s.info, raw, &folder, &files::recodoo(&raw.join("recodoo")).unwrap_or_else(|| json!({})), &log);
+            let meta = files::recodoo(&folder).unwrap_or_else(|| json!({}));
             let md = folder.join(meta["file"].as_str().unwrap_or(""));
             let cwd = meta["cwd"].as_str().unwrap_or("").to_string();
             let mut info = s.info.clone();
             info["status"] = "processed".into();
             info["recodoo"] = folder.display().to_string().into();
-            let _ = util::write_json(&raw.join("session.json"), &info);
-            let _ = util::write_json(
-                &raw.join(r"recodoo\filed.json"),
-                &json!({"folder": folder.display().to_string(), "recodoo": md.display().to_string(), "cwd": cwd}),
-            );
+            let _ = files::set_session(raw, &info);
             s.log(&format!("recodoo (single stage, filed by AI1): {}", folder.display()));
             let num = meta["recodoo"].as_u64().unwrap_or(0);
             let gh_note = if gh_summary.is_empty() { String::new() } else { format!(" · {gh_summary}") };
@@ -1758,34 +1751,9 @@ pub fn start_ai2_cmd(n: u32, project: &str, name: &str, cwd: &str) -> String {
     )
 }
 
-/// AI1's recodoo.json; one with bare Windows paths (`"cwd": "C:\Users\Anon"`, seen 2026-12-02) is read with its
-/// backslashes doubled.
-pub fn read_meta(p: &Path) -> Value {
-    if let Some(v) = util::read_json(p) {
-        return v;
-    }
-    let text = std::fs::read_to_string(p).unwrap_or_default();
-    let mut fixed = String::new();
-    let mut it = text.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\\' {
-            match it.peek() {
-                Some('"') | Some('\\') => {
-                    fixed.push(c);
-                    fixed.push(it.next().unwrap());
-                }
-                _ => fixed.push_str("\\\\"),
-            }
-        } else {
-            fixed.push(c);
-        }
-    }
-    serde_json::from_str(&fixed).unwrap_or_else(|_| json!({}))
-}
-
 fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     let src = s.dir.join("recodoo");
-    let meta = read_meta(&src.join("recodoo.json"));
+    let meta = files::recodoo(&src).unwrap_or_else(|| json!({}));
     let ps = projects();
     // The projects and the name chosen in Mindoo's menu win over AI1's, whose projects fill the AUTO pairs; spelt as
     // the user does in [recodoo] projects (e.g. UMOD-Core), whatever the case AI1 wrote them in.
@@ -1851,7 +1819,7 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     if let Ok(rd) = std::fs::read_dir(&src) {
         for p in rd.flatten().map(|e| e.path()) {
             let fname = win::file_name(&p);
-            if fname == "recodoo.md" || fname == "recodoo.json" {
+            if fname == "recodoo.md" || fname == files::RECODOO {
                 continue;
             }
             let dst = folder.join(&fname);
@@ -1867,13 +1835,13 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     let pick = |k: &str| ai1_choice(&s.info, k);
     let info = json!({
         // project: the folder's first part; targets: the menu's pairs, their AUTO projects filled in
-        "recodoo": n, "file": md_name, "project": project, "projects": projects, "targets": targets::to_json(&pairs), "name": name, "title": meta["title"].as_str().unwrap_or(""),
+        "recodoo": n, "start": s.info["start"], "end": s.ended(), "file": md_name, "project": project, "projects": projects, "targets": targets::to_json(&pairs), "name": name, "title": meta["title"].as_str().unwrap_or(""),
         "summary": meta["summary"].as_str().unwrap_or(""), "cwd": cwd, "created": util::now_s(), "session": s.id(),
         "raw": s.dir.display().to_string(), "screenshots": used, "files": extra,
         "ai1": {"account": acct, "model": pick("ai1_model"), "effort": pick("ai1_effort")},
         // Dual Stage off: AI1 carried the recodoo out itself (in a visible chat)
         "dual_stage": dual_stage(&s.info),
-        // AI2's model and effort chosen in the menu (session.json), else config.ini's
+        // AI2's model and effort chosen in the menu (the session's _.recodoo), else config.ini's
         "ai2_model": pick("ai2_model"), "ai2_effort": pick("ai2_effort"),
         "chosen": {"targets": targets::to_json(&chosen), "name": s.info["name"]},
     });
@@ -1884,7 +1852,7 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     info["triggers"] = fired.iter().map(|t| t.key.clone()).collect::<Vec<_>>().into();
     info["commands"] = fired.iter().filter(|t| !t.command.is_empty()).map(|t| t.command.clone()).collect::<Vec<_>>().into();
     info["chat_words"] = config::setting("recodoo", "chat_words").into();
-    let _ = util::write_json(&folder.join("recodoo.json"), &info);
+    let _ = files::set_recodoo(&folder, &info);
     let _ = std::fs::write(folder.join("start-ai2.cmd"), start_ai2_cmd(n, &project, &name, &cwd));
     if !shortcut(&folder.join("raw stream.lnk"), &s.dir) {
         let _ = std::fs::write(folder.join("raw stream.txt"), format!("{}\n", s.dir.display()));
@@ -1937,13 +1905,13 @@ pub fn notify(title: &str, text: &str, open: Option<&Path>) {
     );
 }
 
-/// mindoo process --start-ai2 <recodoo folder>...: start-ai2.cmd written again from recodoo.json (after a move of
+/// mindoo process --start-ai2 <recodoo folder>...: start-ai2.cmd written again from _.recodoo (after a move of
 /// Mindoo's files; 2026-12-02: the old ones called the Python launcher).
 fn write_start_ai2(folders: &[String]) -> i32 {
     let mut bad = 0;
     for f in folders {
         let folder = PathBuf::from(f);
-        let Some(j) = util::read_json(&folder.join("recodoo.json")) else {
+        let Some(j) = files::recodoo(&folder) else {
             bad += 1;
             continue;
         };
@@ -1976,7 +1944,7 @@ pub fn main(args: &[String]) -> i32 {
     let mut s = Session::new(&src);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> i32 {
         s.log(&format!("processing (rust, pid {})", std::process::id()));
-        if again || !src.join("words.json").exists() {
+        if again || !files::track(&src, "words").exists() {
             s.run_words();
         }
         if again || !src.join("timeline.md").exists() {
@@ -1985,9 +1953,9 @@ pub fn main(args: &[String]) -> i32 {
         s.add_voice(); // after the frames; once (a screen.mkv with sound is left alone)
         let dst = move_to_raw(&src);
         let s = Session::new(&dst);
-        let mut info = util::read_json(&dst.join("session.json")).unwrap_or_else(|| json!({}));
+        let mut info = files::session(&dst).unwrap_or_else(|| json!({}));
         info["status"] = if no_ai1 { "processed-no-ai1" } else { "ai1" }.into();
-        let _ = util::write_json(&dst.join("session.json"), &info);
+        let _ = files::set_session(&dst, &info);
         if no_ai1 {
             notify("recodoo: session captured", &format!("{} (no AI1)", win::file_name(&dst)), Some(&dst));
             return 0;
@@ -1996,8 +1964,9 @@ pub fn main(args: &[String]) -> i32 {
             // Single stage: AI1 in a visible chat files the recodoo and carries it out (no AI2).
             match start_single(&s) {
                 Ok(where_) => {
+                    info = files::session(&dst).unwrap_or(info);
                     info["status"] = "ai1-single".into();
-                    let _ = util::write_json(&dst.join("session.json"), &info);
+                    let _ = files::set_session(&dst, &info);
                     notify(
                         "recodoo: AI1 is on it (single stage)",
                         &format!("{} — AI1 writes and files the recodoo, then carries it out, in {where_}", win::file_name(&dst)),
@@ -2008,7 +1977,7 @@ pub fn main(args: &[String]) -> i32 {
                 Err(why) => {
                     info["status"] = "ai1-failed".into();
                     info["error"] = why.clone().into();
-                    let _ = util::write_json(&dst.join("session.json"), &info);
+                    let _ = files::set_session(&dst, &info);
                     s.log(&format!("AI1 (single stage) failed: {why}"));
                     notify("recodoo: AI1 failed", &format!("{} — the raw session is kept", cut(&why, 200)), Some(&dst));
                     return 1;
@@ -2020,7 +1989,7 @@ pub fn main(args: &[String]) -> i32 {
             Err(why) => {
                 info["status"] = "ai1-failed".into();
                 info["error"] = why.clone().into();
-                let _ = util::write_json(&dst.join("session.json"), &info);
+                let _ = files::set_session(&dst, &info);
                 s.log(&format!("AI1 failed: {why}"));
                 notify("recodoo: AI1 failed", &format!("{} — the raw session is kept", cut(&why, 200)), Some(&dst));
                 return 1;
@@ -2036,12 +2005,12 @@ pub fn main(args: &[String]) -> i32 {
         };
         info["status"] = "processed".into();
         info["recodoo"] = folder.display().to_string().into();
-        let _ = util::write_json(&dst.join("session.json"), &info);
+        let _ = files::set_session(&dst, &info);
         s.log(&format!("recodoo: {}", folder.display()));
         // GitHub: the branch, and the issues filed (or drafted for the user to read first)
         let log = |w: &str| s.log(w);
-        let (_, gh_summary) = github::after_folder(&s.info, &dst, &folder, &read_meta(&dst.join(r"recodoo\recodoo.json")), &log);
-        let meta = util::read_json(&folder.join("recodoo.json")).unwrap_or_else(|| json!({}));
+        let (_, gh_summary) = github::after_folder(&s.info, &dst, &folder, &files::recodoo(&dst.join("recodoo")).unwrap_or_else(|| json!({})), &log);
+        let meta = files::recodoo(&folder).unwrap_or_else(|| json!({}));
         let num = meta["recodoo"].as_u64().unwrap_or(0);
         let title = cut(meta["title"].as_str().unwrap_or(""), 120);
         let title = if gh_summary.is_empty() { title } else { format!("{title} · {gh_summary}") };
@@ -2113,17 +2082,6 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].command, "/research-task");
         assert!(fired(&json!({}), &ts).is_empty());
-    }
-
-    #[test]
-    fn recodoo_json_with_bare_backslashes() {
-        let p = std::env::temp_dir().join("mindoo-read-meta-test.json");
-        std::fs::write(&p, r#"{"title":"T","cwd":"C:\Users\Anon","q":"a \"b\""}"#).unwrap();
-        let v = read_meta(&p);
-        let _ = std::fs::remove_file(&p);
-        assert_eq!(v["cwd"], r"C:\Users\Anon");
-        assert_eq!(v["title"], "T");
-        assert_eq!(v["q"], "a \"b\"");
     }
 
     #[test]
