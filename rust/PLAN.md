@@ -178,6 +178,10 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   `github::has_repo`), and the project's icon says whether it has one (book / folder; a robot for AUTO), in the list and in
   its box. The menu opens with room below for the Branch boxes to come, so that it stays where it is; the wheel goes on
   turning the same control when the menu moves under the pointer. Tests: cargo test, tests-manual\menu_test.py.
+- 2026-12-26 (branch recodoo-frames-to-the-end, made from recodoo-repo-icons): a long session has frames up to its end
+  (`frame_limit`, `thin` in process.rs; before, everything after the 200th was cut off). process.log says when the last
+  frame is. Tests: cargo test; the 48-minute session processed again with `process <copy> --no-ai1` (579 frames instead
+  of 200, 40 s instead of 30 s).
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

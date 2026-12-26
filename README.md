@@ -378,7 +378,10 @@ subcommands for the processes a recodoo session needs:
      + `drawdoos\` (when Drawdoo was used), and `frames\` + `frames.md`: screenshots from the video at clicks,
      finished drawings, window changes, the words this / these / those / here, sentences and every 20 s (none
      while paused). When several fall within 1.5 s, the most exact moment is kept; clicks and those words also
-     get crops around the pointer. The frames come out of one ffmpeg pass (only the frames wanted, as pixels)
+     get crops around the pointer. At most 20 frames a minute, counted over the whole session (never fewer than 200):
+     beyond that, sentences and the ones every 20 s go first, each time the one closest to another frame. (Until
+     2026-12-26: 200 in all, and whatever came after the 200th was cut off, so a 48-minute session had no frame of its
+     last 18 minutes.) The frames come out of one ffmpeg pass (only the frames wanted, as pixels)
      and are written as JPEGs with Skia.
   4. `voice.flac` into `screen.mkv` as its sound track (video copied, so frame times keep their meaning), then
      the move to `O:\Mindoos\raw\<session>`.

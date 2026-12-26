@@ -184,6 +184,31 @@ struct Frame {
     why: String,
 }
 
+/// A session gets at most this many frames per minute of it (and at least FRAMES_MIN, however short it is).
+const FRAMES_PER_MIN: usize = 20;
+const FRAMES_MIN: usize = 200;
+
+fn frame_limit(ms: f64) -> usize {
+    ((ms / 60000.0 * FRAMES_PER_MIN as f64).ceil() as usize).max(FRAMES_MIN)
+}
+
+/// At most `limit` of the frames (sorted by time), from the session's start to its end: sentences and the ones every
+/// 20 s go first, then drawings, clicks, words said while pointing and window changes; each time the one closest to
+/// another frame, so crowded moments get thinner and quiet ones keep theirs. (Until 2026-12-26 a fixed 200, and what
+/// came after the 200th was cut off: the last 18 minutes of a 48-minute session had no frame.)
+fn thin(mut v: Vec<Frame>, limit: usize) -> Vec<Frame> {
+    while v.len() > limit.max(1) {
+        let gap = |i: usize| {
+            let before = if i > 0 { v[i].t - v[i - 1].t } else { f64::MAX };
+            let after = if i + 1 < v.len() { v[i + 1].t - v[i].t } else { f64::MAX };
+            before.min(after)
+        };
+        let i = (0..v.len()).min_by(|&a, &b| (v[a].pri <= 2).cmp(&(v[b].pri <= 2)).then(gap(a).total_cmp(&gap(b)))).unwrap_or(0);
+        v.remove(i);
+    }
+    v
+}
+
 #[derive(Default)]
 struct Drawn {
     intervals: Vec<(f64, f64)>,
@@ -881,15 +906,10 @@ impl Session {
             }
             m.why = parts.join("; ");
         }
-        if merged.len() > 160 {
-            // keep clicks, window changes and pointing words, thin the rest
-            let is_key = |m: &Frame| m.why.contains("click") || m.why.contains("window") || m.why.contains("said \"") || m.why.contains("✏️");
-            let (keep, rest): (Vec<Frame>, Vec<Frame>) = merged.into_iter().partition(|m| is_key(m));
-            let step = (rest.len() / (160usize.saturating_sub(keep.len())).max(1)).max(1);
-            let mut all: Vec<Frame> = keep.into_iter().chain(rest.into_iter().step_by(step)).collect();
-            all.sort_by(|a, b| a.t.total_cmp(&b.t));
-            all.truncate(200);
-            merged = all;
+        let (n, limit) = (merged.len(), frame_limit(end_ms));
+        let merged = thin(merged, limit);
+        if merged.len() < n {
+            self.log(&format!("frames: {} of {n} moments (at most {FRAMES_PER_MIN} a minute)", merged.len()));
         }
         let _ = std::fs::create_dir_all(self.dir.join("frames"));
         let out = match self.grab(&video, vstart, &merged) {
@@ -1232,7 +1252,8 @@ impl Session {
         ];
         md.extend(ev.iter().map(|(t, text)| format!("- [{}] {text}", fmt_t(*t))));
         let _ = util::write_text(&self.dir.join("timeline.md"), &(md.join("\n") + "\n"));
-        self.log(&format!("timeline: {} entries, {} sentences, {} frames", ev.len(), speech.len(), frames.len()));
+        let last = frames.last().map(|r| format!(" (the last at {}, the session's end {})", fmt_t(f(&r["t"])), fmt_t((self.ended() - self.epoch0) * 1000.0)));
+        self.log(&format!("timeline: {} entries, {} sentences, {} frames{}", ev.len(), speech.len(), frames.len(), last.unwrap_or_default()));
     }
 }
 
@@ -2103,6 +2124,30 @@ mod tests {
         assert_eq!(v["cwd"], r"C:\Users\Anon");
         assert_eq!(v["title"], "T");
         assert_eq!(v["q"], "a \"b\"");
+    }
+
+    #[test]
+    fn frames_reach_the_end_of_a_long_session() {
+        let fr = |t: f64, pri: u8| Frame { t, t0: t, pri, xy: None, items: Vec::new(), why: String::new() };
+        // 48 minutes: a click every 5 s (576), a sentence between each two
+        let long: Vec<Frame> = (0..1152).map(|i| fr(i as f64 * 2500.0, if i % 2 == 0 { 0 } else { 3 })).collect();
+        let end = 1152.0 * 2500.0;
+        let limit = frame_limit(end);
+        assert_eq!(limit, 960);
+        let v = thin(long, limit);
+        assert_eq!(v.len(), 960);
+        assert_eq!(v.iter().filter(|m| m.pri == 0).count(), 576, "every click is kept");
+        assert!(end - v.last().unwrap().t <= 5000.0, "the last frame is at {}", v.last().unwrap().t);
+        assert!(v.windows(2).all(|w| w[0].t < w[1].t && w[1].t - w[0].t <= 5000.0), "in order, no hole");
+        // more clicks than fit: the burst gets thinner, the lone ones and the last one stay
+        let mut many: Vec<Frame> = (0..500).map(|i| fr(i as f64 * 400.0, 0)).collect();
+        many.extend((1..=20).map(|i| fr(200_000.0 + i as f64 * 20_000.0, 0)));
+        let v = thin(many, 200);
+        assert_eq!(v.len(), 200);
+        assert_eq!(v.iter().filter(|m| m.t > 200_000.0).count(), 20);
+        assert_eq!(v.last().unwrap().t, 600_000.0);
+        // a short one keeps all of its frames
+        assert_eq!(thin((0..200).map(|i| fr(i as f64 * 400.0, 3)).collect(), frame_limit(80_000.0)).len(), 200);
     }
 
     #[test]
