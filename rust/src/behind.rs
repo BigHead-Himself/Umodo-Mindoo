@@ -365,8 +365,10 @@ fn is_shell(w: &Value) -> bool {
 
 /// What a click on one of Drawdoo's pictures or sticky objects was on, from its "behind" record (Null: none).
 pub fn click_words(r: &Value) -> String {
-    let on = if r["cover"].is_object() { cover_words(&r["cover"]) } else { "a drawing pinned on the screen".into() };
-    let mut out = format!("on {on} (Drawdoo's, not a click in a program)");
+    if !r["cover"].is_object() {
+        return "taken by Drawdoo (a corner of a snip, or a drawing pinned on the screen), not a click in a program".into();
+    }
+    let mut out = format!("on {} (Drawdoo's, not a click in a program)", cover_words(&r["cover"]));
     if r["exe"].is_string() {
         let el = &r["el"];
         let what = if el.is_object() { format!("{} \"{}\" in ", text_of(&el["type"]), util::cut(text_of(&el["name"]), 100)).replace(" \"\"", "") } else { String::new() };
@@ -543,7 +545,7 @@ mod tests {
         let mut r = at(&looked, 20, 20).unwrap();
         r["cover"] = covers[1].clone();
         assert_eq!(click_words(&r), "on the snip \"picture-2\" (Drawdoo's, not a click in a program); behind it there: Button \"Save\" in \"A\" (a.exe)");
-        assert_eq!(click_words(&Value::Null), "on a drawing pinned on the screen (Drawdoo's, not a click in a program)");
+        assert_eq!(click_words(&Value::Null), "taken by Drawdoo (a corner of a snip, or a drawing pinned on the screen), not a click in a program");
     }
 
     #[test]
