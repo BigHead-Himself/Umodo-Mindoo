@@ -17,6 +17,7 @@ from pathlib import Path
 
 # The installed Mindoo (install.ps1; MINDOO_ROOT overrides it). Until 2026-12-03: C:\Users\Anon\speech2text-claude.
 ROOT = Path(os.environ.get('MINDOO_ROOT') or Path(os.environ['LOCALAPPDATA'], 'Umodo', 'Mindoo'))
+RAW = Path(os.environ.get('MINDOO_SET_RECODOO_RAW_DIR') or r'O:\Mindoos\raw')  # where the processing moves the session
 RUST = Path(__file__).resolve().parents[1]  # rust\ in the Umodo-Mindoo repository: the builds
 STATE = ROOT / 'state-test'
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
@@ -96,13 +97,13 @@ def main():
         (STATE / f'{b}.submit').write_text('second chunk after the pause', encoding='utf-8')
         time.sleep(3)
         post(16)  # send
-        raw = Path(r'O:\Mindoos\raw') / sess.name
+        raw = RAW / sess.name
         def moved():
             try:
                 return str(json.loads((raw / 'session.json').read_text(encoding='utf-8')).get('status', '')).startswith(('processed', 'ai1'))
             except (OSError, ValueError):
                 return False
-        wait(moved, 300, 'processing moved the session to O: and finished')
+        wait(moved, 150, f'processing moved the session to {RAW} and finished')
         info = json.loads((raw / 'session.json').read_text(encoding='utf-8'))
         print('session.json:', {k: info.get(k) for k in ('status', 'pauses', 'project', 'name', 'ai2_model', 'ai2_effort', 'paused_s', 'duration_s', 'daemon')})
         print('voice files:', sorted(x.name for x in (raw / 'voice').iterdir()))
@@ -131,7 +132,7 @@ def main():
                 subprocess.run(['taskkill', '/T', '/F', '/PID', pid], capture_output=True)
     print('\n'.join(log_lines(t_start)[-30:]))
     if sess is not None and 'keep' not in OPTS:
-        for d in (sess, Path(r'O:\Mindoos\raw') / sess.name):
+        for d in (sess, RAW / sess.name):
             if d.exists():
                 shutil.rmtree(d, ignore_errors=True)
                 print('deleted', d)

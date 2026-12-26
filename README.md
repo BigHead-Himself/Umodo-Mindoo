@@ -57,7 +57,7 @@ clipboard is put back. `[selection]` in config.ini.
 **The menu** (icons only; hover for a tooltip), top to bottom:
 - A bevelled bar, two thirds of a row high (2026-12-04; a third before): a free place to drag the menu around (the
   pointer becomes the move arrow). The panel's empty spots drag it too. The rows below are a gap apart (5 px at
-  100 %, as the project and branch boxes are), and the line under the modes has a whole gap above and below it.
+  100 %), and the line under the modes has a whole gap above and below it.
 - tidydoo, markodoo, recodoo (choose the mode), and the eye: reduce to the **widget** (45 px; drag it to move it,
   right-click it for the menu again; its border: mint recording, amber starting or paused).
 - Model and effort sliders (drag, click or scroll; the arrow button: back to the default): for tidydoo and markodoo
@@ -72,8 +72,8 @@ clipboard is put back. `[selection]` in config.ini.
     visible chat (see recodoo below), with that model and effort (session.json `ai1_model` / `ai1_effort`, as the
     processing calls it AI1).
   - **Issues** (GitHub's issue mark; first `[github] issues`, off). On: AI1 picks the requests worth tracking and
-    Mindoo files them as GitHub issues, and recodoo.md takes the GitHub layout (see recodoo below). Dimmed when the
-    project has no GitHub repository that files issues (your user.ini's `[repo ...]`).
+    Mindoo files them as GitHub issues, and recodoo.md takes the GitHub layout (see recodoo below). Dimmed when none
+    of the projects has a GitHub repository that files issues (your user.ini's `[repo ...]`).
   - **Screenshots** (a camera; first `[github] screenshots`, off; on in your user.ini). On: the issues carry the
     recodoo's screenshots. Off: Mindoo takes them out of what it files, recodoo.md says "(omitted from GitHub)" under
     each one, and AI1 describes them in words. Dimmed unless Issues is on.
@@ -87,11 +87,16 @@ clipboard is put back. `[selection]` in config.ini.
     and 33 (its widgets in / out of the screen copy for a snip), answered at once by the daemon's window.
   The choices go into session.json (`dual_stage`, `issues`, `screenshots`, `ai1_model`, `ai1_effort`, `ai2_model`,
   `ai2_effort`) and the recodoo's recodoo.json; they can change until the session is sent.
-- recodoo only: the project (AUTO = AI1 chooses), the **branch** to work on (the branch icon; AUTO = AI chooses,
-  New branch = AI names it, or a branch of the project's checkouts: the checked-out one, the default one, the other
-  local ones, then the ones only on GitHub, dimmed; `repo · branch` when the project has two repositories; read in the
-  background with a `git fetch` at most every `[github] fetch_minutes`), and the name (empty = AI1 chooses; click,
-  type, Enter). Project, branch and name belong to one recodoo.
+- recodoo only: a frame with the project (AUTO = AI1 chooses) and the **branch** to work on (the branch icon; AUTO =
+  AI chooses, New branch = AI names it, or a branch of the project's checkouts: the checked-out one, the default one,
+  the other local ones, then the ones only on GitHub, dimmed; `repo · branch` when the project has two repositories;
+  read in the background with a `git fetch` at most every `[github] fetch_minutes`).
+  - The **plus button** under it adds another project/branch pair (2026-12-25), so one recodoo can work on several
+    projects, or on several branches of one: six pairs at most, fewer when the menu would no longer fit the screen.
+    With more than one, each has a button at its right (×) that takes it out.
+  - Either half of any pair can be AUTO: what you chose stays as it is, and AI1 chooses only the AUTO halves. An AUTO
+    project gets another project the task also works on; when there is none, AI1 leaves that pair out.
+- recodoo only: the name (empty = AI1 chooses; click, type, Enter). The pairs and the name belong to one recodoo.
 - The recording time and the microphone's level.
 - Quit (nothing records) / Cancel (two clicks), Start / Pause / Continue, Send (right-click: AI2 right after AI1).
   Pause stops the voice (dictation: the part so far is kept and joined to what follows; recodoo: a voice chunk ends
@@ -133,7 +138,7 @@ clipboard is put back. `[selection]` in config.ini.
 - `🧠 recodoo m:ss 🎙` (🧠⚡ with AI2 by itself) sits in the bottom right corner, kept out of the recording.
   Work and talk as usual: say what you want done, show it.
 - Send with Esc & Space (or the menu's Send). A few minutes later a balloon says `Recodoo ready: <PROJECT>__<name>`
-  (a click opens the folder). The project and name chosen in the menu win over AI1's; AI1's and AI2's models and
+  (a click opens the folder). The projects and name chosen in the menu win over AI1's; AI1's and AI2's models and
   efforts come from the menu's sliders.
 - **Dual Stage off** (the menu's button): no hidden AI1 and no AI2. After Whisper, timeline and frames, AI1 opens as
   a **visible chat** (`scripts\ai1.ps1`, in a new tab of the Terminal window with the most tabs, like AI2's; the
@@ -162,8 +167,8 @@ clipboard is put back. `[selection]` in config.ini.
   GitHub CLI `gh`, logged in as you: Mindoo keeps no token):
   - At the start, `git.json` in the session: the branch each checkout is on.
   - With Issues on or a branch chosen, AI1's prompt gets a GitHub part (`{{GITHUB}}`): the repositories, their
-    branches, and with Issues on the open issues (`open-issues.md`). AI1 adds `"github"` to recodoo.json: the
-    repository, its branch choice (`current` / `new:<name>`, for AUTO and New branch) and the requests worth tracking
+    branches, and with Issues on the open issues (`open-issues.md`). AI1 adds `"github"` to recodoo.json, `{"repos": [...]}`,
+    an entry per project/branch pair (`github::match_entries` puts them together): the repository, its branch choice (`current` / `new:<name>`, for AUTO and New branch) and the requests worth tracking
     (`{"request": 2, "title", "type": Bug | Feature | Task, "later"}`, or `{"request": 3, "existing": 7}` for one
     already open). Small things done in the session only go into commits.
   - **Depersonalized** (2026-12-04): with Issues on, recodoo.md has three parts (`prompts\recodoo-structure.md`,
@@ -178,8 +183,10 @@ clipboard is put back. `[selection]` in config.ini.
     Whatever is filed (recodoo or gh-i) also goes through `github::depersonalize`: paths inside the checkout become
     relative, another of your checkouts `<repo name>\...`, your profile `%USERPROFILE%` / `%LOCALAPPDATA%` /
     `%APPDATA%` / `%TEMP%`, and any other absolute path but Windows' own folders is shortened to `…\<last part>`
-    (listed in recodoo.json `github.shortened` and process.log). The footers no longer say "the user's".
-  - After the folder is made, Mindoo files them (`gh issue create`, about a second apart): the request's section
+    (listed in recodoo.json's `github` entry, `shortened`, and process.log). The footers no longer say "the user's".
+  - After the folder is made, Mindoo files them (`gh issue create`, about a second apart), each in the repository AI1
+    listed it under (with several repositories, each has its own parent issue and its own say on asking first): the
+    request's section
     (Screenshots on: with its screenshots uploaded; off: without them, and "(omitted from GitHub)" is written under
     each screenshot of the filed parts of recodoo.md), an environment line (Windows, the app's version, branch and
     commit), label `from-recodoo`, the issue type; a parent issue (the Summary and the parent section) with them as
@@ -193,11 +200,14 @@ clipboard is put back. `[selection]` in config.ini.
     AUTO never uses the default branch; a new branch is made with `gh issue develop` when there are issues; a
     checkout with uncommitted changes is not switched), the issues, and how to close them:
     `mindoo.exe gh done --repo <r> --path <checkout> <n> ...` (comments with the branch and the commits that name the
-    issue, and closes it). recodoo.json gets the same as `"github"`. Single stage: `process --file` prints `issue:` /
+    issue, and closes it). With several pairs, the section has a part for each repository and branch. recodoo.json gets
+    the same as `"github"`: `{"repos": [...]}` (until 2026-12-25 the one entry itself; still read). Single stage: `process --file` prints `issue:` /
     `issues-review:` lines.
 - The folder: `O:\Mindoos\<PROJECT>__<name>\recodoo-#####.md` is the task written by AI1, with screenshots.
   - Numbers rise across all the folders and are never used twice.
-  - PROJECT is one of `[recodoo] projects`: UMOD, META, HPPY, POLO, BIGH, OPNX, or UNKW when uncertain.
+  - PROJECT is one of `[recodoo] projects`, or UNKW when uncertain. A recodoo of several projects has them all, joined
+    with `_`: `UMOD-Core_UMOD-Drawdoo__<name>` (each once, in the menu's order; recodoo.json `projects`, and `targets`
+    with their branches; `rust\src\targets.rs`).
 - AI2:
   - **Double-click `start-ai2.cmd`** there to hand the task to AI2: a new, visible Claude Code chat named
     `<name>`, in a new tab of the Terminal window with the most tabs, brought to the front (a second or two
@@ -311,7 +321,7 @@ subcommands for the processes a recodoo session needs:
   (`obsidian.rs`: `obsidian://adhoc-s2t-mark?...&kind=tidydoo|markodoo`, AdHoc's queue `s2t-replace`).
 - **recodoo, recording**:
   - `recodoo.rs` (in the daemon) makes the session folder in the staging dir on C:, writes `session.json` (the
-    menu's project, name, AI2 model and effort, `auto_ai2`, pauses), the selection (`selection.txt`), and starts
+    menu's project/branch pairs as `targets`, name, AI2 model and effort, `auto_ai2`, pauses), the selection (`selection.txt`), and starts
     `mindoo capture` and the voice. The voice is a ready chat with role recodoo, one per `voice_chunk_minutes`
     chunk; the next one starts at a pause a second before the last one stops. Pause: the chunk ends and
     `<session>\pause` appears; Continue: a new chunk, the file goes. Its helpers get `S2T_STATE` (balloons to
@@ -402,15 +412,15 @@ In the installed folder (`%LOCALAPPDATA%\Umodo\Mindoo`) unless said; the reposit
 | --- | --- |
 | `bin\mindoo.exe` | The program (installed by `install.ps1` in the repository, which asks the running daemon to quit, copies the files below and starts the new one) |
 | `install.ps1` | (repository) Build + install: `pwsh -File install.ps1 [-NoBuild] [-NoStart] [-Dest <folder>]` |
-| `rust\src\` | Its code: `main.rs`, `controller.rs`, `ui.rs`, `menu.rs`, `menuwin.rs`, `tooltip.rs`, `meter.rs`, `selection.rs`, `chats.rs`, `hold.rs`, `deliver.rs`, `obsidian.rs`, `accounts.rs`, `config.rs`, `modes.rs`, `shared.rs`, `util.rs`, `win.rs`; recodoo: `recodoo.rs`, `capture.rs`, `screen.rs`, `uia.rs`, `explorer.rs`, `drawdoo.rs`, `process.rs`, `words.rs`, `ai2.rs`, `trust.rs` |
-| `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`recodoo_test.py`, `capture_test.py`) |
+| `rust\src\` | Its code: `main.rs`, `controller.rs`, `ui.rs`, `menu.rs`, `menuwin.rs`, `tooltip.rs`, `meter.rs`, `selection.rs`, `chats.rs`, `hold.rs`, `deliver.rs`, `obsidian.rs`, `accounts.rs`, `config.rs`, `modes.rs`, `shared.rs`, `util.rs`, `win.rs`; recodoo: `recodoo.rs`, `capture.rs`, `screen.rs`, `uia.rs`, `explorer.rs`, `drawdoo.rs`, `process.rs`, `targets.rs`, `github.rs`, `words.rs`, `ai2.rs`, `trust.rs` |
+| `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`menu_test.py`, `recodoo_test.py`, `capture_test.py`) |
 | `python\recodoo_words.pyw`, `python\recodoo\words.py`, `python\s2t\common.py` | Whisper's word times, the one Python part (`C:\Anaconda\envs\py312`) |
 | `scripts\ai2.ps1` | AI2's chat (account, model, effort, name, prompt) |
 | `scripts\ai1.ps1` | The single-stage AI1's chat (Dual Stage off; reads `<raw>\ai1-chat.json`) |
 | `config.ini` | Settings, read at each use (all modes) |
 | `settings.json` | The chats' `--settings` (voice, notifications, `CLAUDE_CODE_PLUGIN_DIRS` = `mod\`, written by install.ps1) |
 | `ai1-settings.json` | AI1's `--settings` (no hooks or mods, no auto memory) |
-| `prompts\` | `markodoo.md`, `tidydoo.md`; `recodoo-ai1.md`: AI1's instructions (`{{PROJECTS}}` from config.ini); `recodoo-stages.md`: its opening and ending for Dual Stage on / off; `recodoo-structure.md`: recodoo.md's layout (classic, or Summary / Personal Setup / GitHub Content with Issues on); `recodoo-github.md`: what Mindoo writes about GitHub (AI1's GitHub part, the recodoo's GitHub section) |
+| `prompts\` | `markodoo.md`, `tidydoo.md`; `recodoo-ai1.md`: AI1's instructions (`{{PROJECTS}}` from config.ini); `recodoo-stages.md`: its opening and ending for Dual Stage on / off; `recodoo-projects.md`: what it is told about the menu's project/branch pairs; `recodoo-structure.md`: recodoo.md's layout (classic, or Summary / Personal Setup / GitHub Content with Issues on); `recodoo-github.md`: what Mindoo writes about GitHub (AI1's GitHub part, the recodoo's GitHub section) |
 | `mod\hooks\register.tsx` | The chats' mod; check with `claude plugin validate mod` |
 | `state\<id>.tab / .txt / .role / .stop / .release / .target / .submit` | Per chat: conhost pid; the mod's status and claude pid; tidydoo / markodoo / recodoo; the holder's stop; released; Obsidian marker; a test text the mod takes as if dictated |
 | `state\daemon.log`, `state\mod.log`, `state\ai2.log`, `state\notify-*.json` | Logs; balloons from the recodoo processing |

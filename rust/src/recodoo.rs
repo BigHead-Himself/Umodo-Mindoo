@@ -8,7 +8,7 @@
 //! goes. Pauses are listed in session.json.
 //! Off: the voice stops, then the capture; once the last chat has handed in its transcript the processing (Whisper,
 //! timeline, frames, the move to O:, AI1, the recodoo folder) runs as a process of its own.
-//! The menu's choices (project, name, Dual Stage, AI1's and AI2's models and efforts) and the selection at the start go into session.json
+//! The menu's choices (project/branch pairs, name, Dual Stage, AI1's and AI2's models and efforts) and the selection at the start go into session.json
 //! and selection.*.
 
 use std::io::Write;
@@ -20,6 +20,7 @@ use crate::chats::{self, Pool};
 use crate::menu::Phase;
 use crate::modes::{self, Choice, Mode};
 use crate::selection::{self, Context};
+use crate::targets::{self, Target};
 use crate::{config, util, win};
 
 const OVERLAP_S: f64 = 1.0;
@@ -185,7 +186,7 @@ impl Recodoo {
         }
     }
 
-    /// The menu's choices: project (AUTO = AI1 chooses), name ("" = AI1 chooses), Dual Stage (off: AI1 carries the
+    /// The menu's choices: the project/branch pairs (AUTO = AI1 chooses), name ("" = AI1 chooses), Dual Stage (off: AI1 carries the
     /// recodoo out itself, in a visible chat), AI1's and AI2's models and efforts.
     pub fn set_choice(&mut self, c: &Choice) {
         let Some(s) = &self.s else { return };
@@ -194,20 +195,18 @@ impl Recodoo {
         let effort = or(&c.effort, Mode::Reco.default_effort());
         let ai1_model = or(&c.ai1_model, modes::ai1_default_model());
         let ai1_effort = or(&c.ai1_effort, modes::ai1_default_effort());
-        let project = if c.project.eq_ignore_ascii_case("AUTO") { String::new() } else { c.project.clone() };
+        let targets = if c.targets.is_empty() { vec![Target::default()] } else { c.targets.clone() };
         update_json(s, |j| {
-            j.insert("project".into(), project.into());
+            j.insert("targets".into(), targets::to_json(&targets));
             j.insert("name".into(), c.name.trim().into());
             j.insert("ai2_model".into(), model.into());
             j.insert("ai2_effort".into(), effort.into());
             j.insert("ai1_model".into(), ai1_model.into());
             j.insert("ai1_effort".into(), ai1_effort.into());
             j.insert("dual_stage".into(), c.dual.into());
-            // GitHub (github.rs): the Issues and Screenshots buttons, and the branch ("" = AUTO, "+new",
-            // "<owner/name>:<branch>")
+            // GitHub (github.rs): the Issues and Screenshots buttons
             j.insert("issues".into(), c.issues.into());
             j.insert("screenshots".into(), c.screenshots.into());
-            j.insert("branch".into(), c.branch.clone().into());
         });
     }
 

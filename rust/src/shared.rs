@@ -21,7 +21,7 @@ pub enum Action {
     Cancel,
     /// Pause, or continue when paused.
     PauseContinue,
-    /// The menu's choices changed (model, effort, project, name).
+    /// The menu's choices changed (model, effort, projects and branches, name).
     Choices,
     Quit,
 }

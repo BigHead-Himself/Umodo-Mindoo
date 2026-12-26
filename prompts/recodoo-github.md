@@ -6,7 +6,8 @@ for the chat that carries it out. Each section runs from its "=== key" line to t
 === ai1
 ## GitHub
 
-The project's GitHub repositories (from the user's own settings), checked out on this PC:
+The GitHub repositories of the user's projects (from their own settings) that this recodoo may be about, checked out on
+this PC:
 
 {{REPOS}}
 
@@ -14,21 +15,42 @@ The project's GitHub repositories (from the user's own settings), checked out on
 
 {{ISSUES}}
 
-Put what this asks for into recodoo.json as one object: `"github": {"repo": "<owner/name>", ...}`, `repo` being the
-repository the task is about (one of the list above). You never touch GitHub yourself: Mindoo does, after you.
+Put what this asks for into recodoo.json as one object, `"github": {"repos": [{"repo": "<owner/name>", ...}]}`:
+{{ENTRIES}} You never touch GitHub yourself: Mindoo does, after you.
+
+=== ai1-entries-one
+`repos` has exactly one entry, for the repository the task is about (one of the list above).
+
+=== ai1-entries-several
+`repos` has one entry for each project/branch pair whose project has a repository in the list above, in the pairs'
+order (a pair you left out has none; two pairs on two branches of one repository are two entries).
 
 === ai1-branch-auto
-Branch: the user left it to AI (AUTO in Mindoo's menu). Add `"branch"` to the "github" object: `"current"` when the
+Branch: the user left it to AI (AUTO in Mindoo's menu). Add `"branch"` to the entry in `repos`: `"current"` when the
 task continues the work of the branch checked out above (the session's windows, files and words show what the user was
 working on), or `"new:<short-name>"` for a new branch made from the default one (a few lowercase words joined with
 hyphens, e.g. `new:popup-closes-on-esc`). Never the default branch: the user doesn't commit there unless they choose it.
 
 === ai1-branch-new
-Branch: the user asked for a new branch in Mindoo's menu. Add `"branch": "new:<short-name>"` to the "github" object
+Branch: the user asked for a new branch in Mindoo's menu. Add `"branch": "new:<short-name>"` to the entry in `repos`
 (a few lowercase words joined with hyphens, e.g. `new:popup-closes-on-esc`).
 
 === ai1-branch-pick
 Branch: the user chose `{{NAME}}` of `{{REPO}}` in Mindoo's menu (nothing to decide; `repo` is `{{REPO}}`).
+
+=== ai1-branch-several
+Branches, one for each of the project/branch pairs the user set in Mindoo's menu:
+
+{{PAIRS}}
+
+=== ai1-branch-auto-rule
+add `"branch"` to the pair's entry in `repos`: `"current"` when the task continues the work of the branch checked out
+in that repository (the session's windows, files and words show what the user was working on), or `"new:<short-name>"`
+for a new branch made from the default one (a few lowercase words joined with hyphens, e.g.
+`new:popup-closes-on-esc`). Never the default branch: the user doesn't commit there unless they choose it.
+
+=== ai1-branch-new-rule
+add `"branch": "new:<short-name>"` to the pair's entry in `repos` (a few lowercase words joined with hyphens).
 
 === ai1-issues
 Issues: the user turned Mindoo's Issues button on, so recodoo.md has the Summary / Personal Setup / GitHub Content
@@ -42,7 +64,7 @@ things done in this session only go into commits, not into issues. So:
   what should happen; when it is done. Exact names, no "AI2 should". Depersonalized as said above, in a private
   repository as much as in a public one: no paths from this PC, no "the user", nothing from the user's notes or
   memory, no other people's names.
-- Add `"issues"` to the "github" object, one entry per tracked request:
+- Add `"issues"` to the repository's entry in `repos`, one item per tracked request:
   `{"request": 2, "title": "<the issue's title, under 70 characters>", "type": "Bug" | "Feature" | "Task", "later": false}`.
   `request` is the request's number (`### Request <n>`). `later`: true when the user wants it filed for later rather than
   done in this session (Mindoo then tells the chat that carries the recodoo out to leave it).
@@ -51,12 +73,27 @@ things done in this session only go into commits, not into issues. So:
   `{"request": 3, "existing": 7}` makes Mindoo add the request to #7 as a comment.
 - Nothing worth tracking: `"issues": []`.
 
+=== ai1-issues-several
+- Several repositories: each tracked request goes into the `issues` of the one repository its change is made in, and
+  each repository gets a parent issue of its own when it has several. A request that needs changes in two repositories
+  is written as two requests, one for each, that name each other.
+
 === recodoo
 ## GitHub
 
 - Repository: `{{REPO}}`, checked out in `{{PATH}}` (on `{{CHECKED_OUT}}` when the session was recorded{{DIRTY}};
   default branch `{{DEFAULT}}`).
 - Branch to work on: {{BRANCH}}
+
+=== recodoo-several
+## GitHub
+
+This recodoo works on more than one repository or branch. Commit each change in the repository it belongs to, on the
+branch given for it below.
+
+=== recodoo-same-repo
+Two of them are branches of the same repository: do one after the other in its checkout, or use a temporary worktree
+if your instructions allow it.
 
 === branch-pick
 `{{NAME}}`, chosen by the user in Mindoo's menu.
@@ -94,7 +131,7 @@ issue), then `git fetch` and switch to it.
 
 === issues-review
 - Issues: drafted, not filed yet ({{WHY}}). Before anything else, show the user `{{DRAFTS}}` (titles, texts,
-  screenshots) and ask. Once they agree (after changing recodoo.json's `github.issues` or the requests if they want),
+  screenshots) and ask. Once they agree (after changing recodoo.json's `issues` under `github` or the requests if they want),
   file them with `"{{MINDOO}}" gh post-recodoo "{{FOLDER}}"`; if they don't want them, go on without.
 
 === issues-none

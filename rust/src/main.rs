@@ -34,6 +34,7 @@ mod recodoo;
 mod screen;
 mod selection;
 mod shared;
+mod targets;
 mod tooltip;
 mod trust;
 mod uia;
@@ -167,6 +168,7 @@ fn shot(args: &[String]) -> i32 {
         ai1_effort: Steps { pos: 4, default: 3, ..efforts.clone() },
         dual: true,
         auto_ai2: true,
+        can_add: true,
         ..base.clone()
     };
     shots.push(("full-recodoo-recording", menu::full(&reco)));
@@ -186,12 +188,20 @@ fn shot(args: &[String]) -> i32 {
     .iter()
     .map(|(l, n, d)| menu::ListItem { label: l.to_string(), note: n.to_string(), dim: *d })
     .collect();
-    let gh = View { issues: true, issues_enabled: true, screenshots: true, project: "UMOD".into(), branches: branches.clone(), branch: 2, ..reco.clone() };
+    let pair = |project: &str, n: usize, branch: usize| menu::PairView { project: project.into(), branches: branches[..n].to_vec(), branch };
+    let gh = View { issues: true, issues_enabled: true, screenshots: true, pairs: vec![pair("UMOD", 6, 2)], ..reco.clone() };
     shots.push(("full-recodoo-issues", menu::full(&View { hover: Some(Hit::Issues), ..gh.clone() })));
     shots.push(("full-recodoo-issues-no-screenshots", menu::full(&View { screenshots: false, hover: Some(Hit::Screenshots), ..gh.clone() })));
-    shots.push(("full-recodoo-branch-list", menu::full(&View { branch_open: true, branch_hover: Some(3), ..gh.clone() })));
-    shots.push(("full-recodoo-no-repo", menu::full(&View { issues: true, issues_enabled: false, project: "META".into(), branches: branches[..2].to_vec(), branch: 0, ..reco.clone() })));
-    shots.push(("full-recodoo-project-list", menu::full(&View { project_open: true, project_hover: Some(2), project: "HPPY".into(), ..reco.clone() })));
+    shots.push(("full-recodoo-branch-list", menu::full(&View { branch_open: Some(0), branch_hover: Some(3), ..gh.clone() })));
+    // Several project/branch pairs (2026-12-25): the last one AUTO; a list open; the most there can be
+    let two = View { pairs: vec![pair("UMOD-Core", 6, 2), pair("UMOD-Drawdoo", 6, 1)], hover: Some(Hit::AddPair), ..gh.clone() };
+    shots.push(("full-recodoo-two-pairs", menu::full(&two)));
+    let three = View { pairs: vec![pair("UMOD-Core", 6, 2), pair("UMOD-Drawdoo", 6, 1), pair("", 2, 0)], ..two.clone() };
+    shots.push(("full-recodoo-three-pairs-list", menu::full(&View { branch_open: Some(1), branch_hover: Some(3), hover: None, ..three.clone() })));
+    shots.push(("full-recodoo-three-pairs-remove", menu::full(&View { hover: Some(Hit::RemovePair(1)), dual: false, ..three })));
+    shots.push(("full-recodoo-six-pairs", menu::full(&View { pairs: vec![pair("", 2, 0); targets::MAX], can_add: false, hover: None, ..two })));
+    shots.push(("full-recodoo-no-repo", menu::full(&View { issues: true, issues_enabled: false, pairs: vec![pair("META", 2, 0)], ..reco.clone() })));
+    shots.push(("full-recodoo-project-list", menu::full(&View { project_open: Some(0), project_hover: Some(2), pairs: vec![pair("HPPY", 2, 0)], ..reco.clone() })));
     shots.push((
         "full-recodoo-paused-name",
         menu::full(&View { phase: Phase::Paused, name: "fix-adhoc-markers".into(), name_editing: true, caret: 9, caret_on: true, ..reco.clone() }),

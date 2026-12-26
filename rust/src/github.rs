@@ -12,6 +12,10 @@
 //! and an environment line, about a second apart (GitHub's limit on content-creating requests), and adds a "GitHub"
 //! section to the recodoo (repository, branch to work on, the issues, how to close them). The wording Mindoo adds is
 //! in prompts\recodoo-github.md.
+//!
+//! A recodoo with several project/branch pairs (targets.rs, 2026-12-25) has one repository entry for each pair whose
+//! project has one: recodoo.json `"github": {"repos": [...]}`, each with its own branch, issues and parent issue
+//! (`gh_repos`; before that date `"github"` was the one entry itself).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::targets::{self, Target};
 use crate::{config, util, win};
 
 // --- the user's repositories --------------------------------------------------------------------------------
@@ -96,10 +101,10 @@ pub fn issues_available(project: &str) -> bool {
     repos_of(project).iter().any(|r| r.files_issues())
 }
 
-/// A session's recodoo files issues (session.json: Issues on, and its project has a repository that files them): its
-/// recodoo.md then has the GitHub layout (`layout`).
+/// A session's recodoo files issues (session.json: Issues on, and a project of its pairs has a repository that files
+/// them): its recodoo.md then has the GitHub layout (`layout`).
 pub fn files_issues(info: &Value) -> bool {
-    info["issues"].as_bool().unwrap_or(false) && issues_available(info["project"].as_str().unwrap_or(""))
+    info["issues"].as_bool().unwrap_or(false) && targets::of(info).iter().any(|t| issues_available(&t.project))
 }
 
 // --- git ----------------------------------------------------------------------------------------------------
@@ -1098,7 +1103,7 @@ fn oneline(t: String) -> String {
 }
 
 /// A "=== key" section of recodoo-github.md, its {{NAME}} placeholders filled.
-fn tpl(all: &str, key: &str, vals: &[(&str, &str)]) -> String {
+pub fn tpl(all: &str, key: &str, vals: &[(&str, &str)]) -> String {
     let mut t = all
         .split("\n=== ")
         .skip(1)
@@ -1125,16 +1130,20 @@ fn mindoo_exe() -> String {
 // --- AI1's part ---------------------------------------------------------------------------------------------
 
 /// The GitHub part of AI1's prompt ({{GITHUB}} in recodoo-ai1.md): "" unless the session has Issues on or a branch
-/// chosen in the menu, and the project (any, for AUTO) has a repository. Writes the open issues to open-issues.md in
-/// the session folder (Issues on).
+/// chosen in the menu, and a project of its pairs (any, for AUTO) has a repository. Writes the open issues to
+/// open-issues.md in the session folder (Issues on).
 pub fn ai1_text(info: &Value, raw: &Path) -> String {
     let issues = info["issues"].as_bool().unwrap_or(false);
-    let pick = parse_pick(info["branch"].as_str().unwrap_or(""));
-    if !issues && pick == Pick::Auto {
+    let ts = targets::of(info);
+    if !issues && ts.iter().all(|t| t.pick() == Pick::Auto) {
         return String::new();
     }
-    let project = info["project"].as_str().unwrap_or("");
-    let rs = repos_of(project);
+    let mut rs: Vec<Repo> = Vec::new();
+    for r in ts.iter().flat_map(|t| repos_of(&t.project)) {
+        if !rs.contains(&r) {
+            rs.push(r);
+        }
+    }
     if rs.is_empty() {
         return String::new();
     }
@@ -1177,11 +1186,7 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
         }
         lines.push(l);
     }
-    let branch = match &pick {
-        Pick::Auto => tpl(&all, "ai1-branch-auto", &[]),
-        Pick::New => tpl(&all, "ai1-branch-new", &[]),
-        Pick::Branch { repo, name } => tpl(&all, "ai1-branch-pick", &[("REPO", repo), ("NAME", name)]),
-    };
+    let branch = ai1_branches(&all, &ts);
     let issues_text = if issues {
         let f = raw.join("open-issues.md");
         let _ = std::fs::write(&f, format!("# Open issues (read {})\n\n{open}", util::local().stamp()));
@@ -1190,11 +1195,45 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
         } else {
             " without its screenshots (Screenshots is off: they stay on disk, so the text says what they show)"
         };
-        tpl(&all, "ai1-issues", &[("OPEN_ISSUES", &f.display().to_string()), ("SCREENSHOTS", shots)])
+        let several = if ts.len() > 1 { format!("\n{}", tpl(&all, "ai1-issues-several", &[])) } else { String::new() };
+        tpl(&all, "ai1-issues", &[("OPEN_ISSUES", &f.display().to_string()), ("SCREENSHOTS", shots)]) + &several
     } else {
         String::new()
     };
-    tpl(&all, "ai1", &[("REPOS", &lines.join("\n")), ("BRANCH", &branch), ("ISSUES", &issues_text)])
+    let entries = tpl(&all, if ts.len() > 1 { "ai1-entries-several" } else { "ai1-entries-one" }, &[]);
+    tpl(&all, "ai1", &[("REPOS", &lines.join("\n")), ("BRANCH", &branch), ("ISSUES", &issues_text), ("ENTRIES", &oneline(entries))])
+}
+
+/// What AI1 is told about the branch, or about each pair's.
+fn ai1_branches(all: &str, ts: &[Target]) -> String {
+    let auto = || tpl(all, "ai1-branch-auto", &[]);
+    let new = || tpl(all, "ai1-branch-new", &[]);
+    if let [t] = ts {
+        return match t.pick() {
+            Pick::Auto => auto(),
+            Pick::New => new(),
+            Pick::Branch { repo, name } => tpl(all, "ai1-branch-pick", &[("REPO", &repo), ("NAME", &name)]),
+        };
+    }
+    let picks: Vec<Pick> = ts.iter().map(|t| t.pick()).collect();
+    let mut lines = Vec::new();
+    for (i, (t, p)) in ts.iter().zip(&picks).enumerate() {
+        let project = if t.auto_project() { "the project you choose".to_string() } else { format!("`{}`", t.project) };
+        let what = match p {
+            Pick::Auto => "AUTO, left to you".to_string(),
+            Pick::New => "a new branch, which you name".into(),
+            Pick::Branch { repo, name } => format!("`{name}` of `{repo}`, chosen by the user (nothing to decide)"),
+        };
+        lines.push(format!("{}. {project}: {what}", i + 1));
+    }
+    let mut out = vec![tpl(all, "ai1-branch-several", &[("PAIRS", &lines.join("\n"))])];
+    if picks.contains(&Pick::Auto) {
+        out.push(format!("For AUTO: {}", tpl(all, "ai1-branch-auto-rule", &[])));
+    }
+    if picks.contains(&Pick::New) {
+        out.push(format!("For a new branch: {}", tpl(all, "ai1-branch-new-rule", &[])));
+    }
+    out.join("\n\n")
 }
 
 // --- after the recodoo's folder is made ---------------------------------------------------------------------
@@ -1224,8 +1263,59 @@ fn which_repo(project: &str, pick: &Pick, ai1: &Value, cwd: &str) -> Option<Repo
         .cloned()
 }
 
-/// The text after "Branch to work on:".
-fn branch_line(all: &str, pick: &Pick, ai1_branch: &str, co: &Checkout, recodoo_name: &str) -> (String, Option<String>) {
+/// The recodoo's repository entries (recodoo.json `"github"`): `repos`, or the one entry of a recodoo from before
+/// 2026-12-25 (and of an AI1 that wrote just one).
+pub fn gh_repos(github: &Value) -> Vec<Value> {
+    match github["repos"].as_array() {
+        Some(a) => a.clone(),
+        None if github.as_object().is_some_and(|o| !o.is_empty()) => vec![github.clone()],
+        None => Vec::new(),
+    }
+}
+
+fn set_gh_repos(meta: &mut Value, list: Vec<Value>) {
+    meta["github"] = json!({"repos": list});
+}
+
+/// Which of AI1's entries goes with which pair (Null: none): the pairs with a chosen branch first (an entry naming
+/// it, else one that names none, else any of that repository), then the others, each the next entry of a repository
+/// of its project. Also the entries that go with no pair.
+fn match_entries(ts: &[Target], entries: &[Value]) -> (Vec<Value>, Vec<Value>) {
+    let slug = |e: &Value| e["repo"].as_str().unwrap_or("").trim().to_string();
+    if let ([_], [e]) = (ts, entries) {
+        return (vec![e.clone()], Vec::new()); // one pair, one entry: which_repo sees to a wrong repository
+    }
+    let fits = |t: &Target, e: &Value| match t.pick() {
+        Pick::Branch { repo, .. } => slug(e).eq_ignore_ascii_case(&repo),
+        _ => repos_of(&t.project).iter().any(|r| r.slug.eq_ignore_ascii_case(&slug(e))),
+    };
+    let named = |e: &Value| e["branch"].as_str().unwrap_or("").trim().to_string();
+    let mut out = vec![Value::Null; ts.len()];
+    let mut left: Vec<Option<&Value>> = entries.iter().map(Some).collect();
+    for pass in 0..4 {
+        for (i, t) in ts.iter().enumerate() {
+            let chosen = if let Pick::Branch { name, .. } = t.pick() { Some(name) } else { None };
+            if !out[i].is_null() || chosen.is_some() != (pass < 3) {
+                continue;
+            }
+            let ok = |e: &Value| {
+                fits(t, e)
+                    && match pass {
+                        0 => Some(named(e)) == chosen,
+                        1 => named(e).is_empty(),
+                        _ => true,
+                    }
+            };
+            if let Some(k) = left.iter().position(|e| e.is_some_and(ok)) {
+                out[i] = left[k].take().unwrap().clone();
+            }
+        }
+    }
+    (out, left.into_iter().flatten().cloned().collect())
+}
+
+/// The text after "Branch to work on:", the branch it names, and that name again when the branch is to be made.
+fn branch_line(all: &str, pick: &Pick, ai1_branch: &str, co: &Checkout, recodoo_name: &str) -> (String, String, Option<String>) {
     let default = if co.default.is_empty() { "main".to_string() } else { co.default.clone() };
     let slugged = |s: &str| crate::process::slug(s);
     // (text, the new branch's name when one is to be made)
@@ -1263,12 +1353,12 @@ fn branch_line(all: &str, pick: &Pick, ai1_branch: &str, co: &Checkout, recodoo_
         text.push(' ');
         text.push_str(&oneline(tpl(all, "branch-switch", &[("CHECKED_OUT", &co.branch), ("DEFAULT", &default)])));
     }
-    (text, new)
+    (text, target, new)
 }
 
-/// What the recodoo filed (recodoo.json "github").
-fn issue_entries(ai1: &Value) -> Vec<Value> {
-    ai1["issues"].as_array().cloned().unwrap_or_default()
+/// The requests tracked as issues in one repository (an entry of recodoo.json "github" "repos").
+fn issue_entries(g: &Value) -> Vec<Value> {
+    g["issues"].as_array().cloned().unwrap_or_default()
 }
 
 fn kind_of(v: &Value) -> String {
@@ -1296,8 +1386,8 @@ fn recodoo_title(md: &str, meta: &Value) -> String {
 
 /// The recodoo's screenshots go to GitHub with its issues (the menu's Screenshots button; a recodoo from before the
 /// button: yes, as then).
-fn screenshots_on(meta: &Value) -> bool {
-    meta["github"]["screenshots"].as_bool().unwrap_or(true)
+fn screenshots_on(g: &Value) -> bool {
+    g["screenshots"].as_bool().unwrap_or(true)
 }
 
 /// What a recodoo's issues share, when no parent issue holds it: the Summary and the parent section (GitHub layout),
@@ -1324,22 +1414,21 @@ fn made_by(meta: &Value) -> String {
     )
 }
 
-/// The drafts of a recodoo's issues. `with_context`: no parent issue holds them, so each one carries what they share,
-/// folded. Absolute paths shortened on the way go to `shortened`.
-fn recodoo_drafts(folder: &Path, meta: &Value, with_context: bool, shortened: &mut Vec<String>) -> Vec<(Value, Draft)> {
+/// The drafts of a recodoo's issues in one repository (`g`, its entry). `with_context`: no parent issue holds them, so
+/// each one carries what they share, folded. Absolute paths shortened on the way go to `shortened`.
+fn recodoo_drafts(folder: &Path, meta: &Value, g: &Value, with_context: bool, shortened: &mut Vec<String>) -> Vec<(Value, Draft)> {
     let md = std::fs::read_to_string(folder.join(meta["file"].as_str().unwrap_or(""))).unwrap_or_default();
     let reqs = requests(&md);
     let heads: BTreeMap<u32, String> = layout(&md).map(|l| l.requests.into_iter().map(|(n, (t, _))| (n, t)).collect()).unwrap_or_default();
     let title = recodoo_title(&md, meta);
-    let gh_meta = &meta["github"];
-    let entries = issue_entries(gh_meta);
+    let entries = issue_entries(g);
     let num = meta["recodoo"].as_u64().unwrap_or(0);
-    let repo = gh_meta["repo"].as_str().and_then(find);
-    let path = gh_meta["path"].as_str().map(PathBuf::from);
+    let repo = g["repo"].as_str().and_then(find);
+    let path = g["path"].as_str().map(PathBuf::from);
     let env = environment(path.as_deref(), None);
     let label = config::setting("github", "label");
     let labels: Vec<String> = if label.is_empty() { vec![] } else { vec![label] };
-    let shots = screenshots_on(meta);
+    let shots = screenshots_on(g);
     let total = reqs.len();
     let made_by = made_by(meta);
     let context = shared_context(&md);
@@ -1372,8 +1461,8 @@ fn recodoo_drafts(folder: &Path, meta: &Value, with_context: bool, shortened: &m
 }
 
 /// The parent issue's draft (the Summary and the parent section; classic: the intro and the Context), when the
-/// recodoo files at least [github] parent_min new ones.
-fn parent_draft(folder: &Path, meta: &Value, new_ones: usize, shortened: &mut Vec<String>) -> Option<Draft> {
+/// recodoo files at least [github] parent_min new ones in the repository of `g`.
+fn parent_draft(folder: &Path, meta: &Value, g: &Value, new_ones: usize, shortened: &mut Vec<String>) -> Option<Draft> {
     let min = config::setting_num("github", "parent_min");
     if min <= 0.0 || (new_ones as f64) < min {
         return None;
@@ -1381,15 +1470,15 @@ fn parent_draft(folder: &Path, meta: &Value, new_ones: usize, shortened: &mut Ve
     let md = std::fs::read_to_string(folder.join(meta["file"].as_str().unwrap_or(""))).unwrap_or_default();
     let title = recodoo_title(&md, meta);
     let num = meta["recodoo"].as_u64().unwrap_or(0);
-    let repo = meta["github"]["repo"].as_str().and_then(find);
-    let path = meta["github"]["path"].as_str().map(PathBuf::from);
+    let repo = g["repo"].as_str().and_then(find);
+    let path = g["path"].as_str().map(PathBuf::from);
     let label = config::setting("github", "label");
     let body = format!(
         "{}\n\n---\n<sub>Filed by Mindoo from recodoo {num:05} (a recorded session written up by AI1); its tracked requests are this issue's sub-issues.</sub>\n\n{}\n",
         shared_context(&md),
         environment(path.as_deref(), None)
     );
-    let (body, attach) = for_github(&body, Some(folder), screenshots_on(meta), repo.as_ref(), shortened);
+    let (body, attach) = for_github(&body, Some(folder), screenshots_on(g), repo.as_ref(), shortened);
     let title = depersonalize(&title, repo.as_ref(), shortened);
     Some(Draft { title, kind: "Task".into(), body, attach, labels: if label.is_empty() { vec![] } else { vec![label] }, existing: None, parent: None })
 }
@@ -1399,27 +1488,49 @@ fn new_count(drafts: &[(Value, Draft)]) -> usize {
     drafts.iter().filter(|(e, _)| e["existing"].is_null() && e["number"].is_null()).count()
 }
 
-/// Files a recodoo's drafts not filed yet (recodoo.json "github" "issues" get their numbers): Ok(lines to print).
+/// Files a recodoo's drafts not filed yet, in each of its repositories: Ok(lines to print).
 pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
+    let meta = util::read_json(&folder.join("recodoo.json")).ok_or("no recodoo.json")?;
+    let gs = gh_repos(&meta["github"]);
+    if !gs.iter().any(|g| g["repo"].is_string()) {
+        return Err("this recodoo has no repository (recodoo.json github)".into());
+    }
+    let (mut lines, mut failed) = (Vec::new(), Vec::new());
+    for (i, g) in gs.iter().enumerate() {
+        // without requests to file: only asked for when it is the only one
+        if g["repo"].is_string() && (gs.len() == 1 || !issue_entries(g).is_empty()) {
+            match post_repo(folder, i) {
+                Ok(l) => lines.extend(l),
+                Err(e) => failed.push(if gs.len() == 1 { e } else { format!("{}: {e}", g["repo"].as_str().unwrap_or("")) }),
+            }
+        }
+    }
+    if failed.is_empty() { Ok(lines) } else { Err(failed.join("; ")) }
+}
+
+/// The same for one of its repositories, the `i`-th entry of recodoo.json "github" (its "issues" get their numbers).
+fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
     let mpath = folder.join("recodoo.json");
     let mut meta = util::read_json(&mpath).ok_or("no recodoo.json")?;
-    let slug = meta["github"]["repo"].as_str().ok_or("this recodoo has no repository (recodoo.json github.repo)")?.to_string();
+    let mut all = gh_repos(&meta["github"]);
+    let mut g = all.get(i).cloned().ok_or("no such repository entry")?;
+    let slug = g["repo"].as_str().ok_or("this recodoo has no repository (recodoo.json github)")?.to_string();
     let mut shortened = Vec::new();
-    let new_ones = new_count(&recodoo_drafts(folder, &meta, false, &mut Vec::new()));
+    let new_ones = new_count(&recodoo_drafts(folder, &meta, &g, false, &mut Vec::new()));
     let label = config::setting("github", "label");
     ensure_label(&slug, &label);
     let mut lines = Vec::new();
-    let mut parent = meta["github"]["parent"]["number"].as_u64();
+    let mut parent = g["parent"]["number"].as_u64();
     if parent.is_none() {
-        if let Some(d) = parent_draft(folder, &meta, new_ones, &mut shortened) {
+        if let Some(d) = parent_draft(folder, &meta, &g, new_ones, &mut shortened) {
             let (n, url) = file(&slug, &d, Some(folder))?;
-            meta["github"]["parent"] = json!({"number": n, "url": url, "title": d.title});
+            g["parent"] = json!({"number": n, "url": url, "title": d.title});
             lines.push(format!("issue: #{n} {url} (the recodoo, parent of the ones below)"));
             parent = Some(n);
             pause();
         }
     }
-    let drafts = recodoo_drafts(folder, &meta, parent.is_none(), &mut shortened);
+    let drafts = recodoo_drafts(folder, &meta, &g, parent.is_none(), &mut shortened);
     let mut failed = Vec::new();
     let mut posted: Vec<Value> = Vec::new();
     for (e, mut d) in drafts {
@@ -1453,38 +1564,45 @@ pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
         pause();
     }
     // keep the ones drafts left out (a request with no text) as they were
-    for e in issue_entries(&meta["github"]) {
+    for e in issue_entries(&g) {
         if !posted.iter().any(|p| p["request"] == e["request"]) {
             posted.push(e);
         }
     }
-    meta["github"]["issues"] = posted.into();
-    meta["github"]["status"] = if failed.is_empty() { "filed" } else { "failed" }.into();
+    g["issues"] = posted.into();
+    g["status"] = if failed.is_empty() { "filed" } else { "failed" }.into();
     if !shortened.is_empty() {
-        meta["github"]["shortened"] = shortened.into();
+        g["shortened"] = shortened.into();
     }
+    all[i] = g;
+    set_gh_repos(&mut meta, all);
     let _ = util::write_json(&mpath, &meta);
     write_section(folder, &meta);
     if failed.is_empty() { Ok(lines) } else { Err(format!("{} (filed: {})", failed.join("; "), lines.len())) }
 }
 
-/// issues.md: the drafts as they would be filed, for the user to read first.
-fn write_drafts_md(folder: &Path, meta: &Value) -> PathBuf {
-    let slug = meta["github"]["repo"].as_str().unwrap_or("");
-    let mut t = format!("# Issues to file in {slug}\n\nDrafted by Mindoo from this recodoo; not filed yet. To file them as they are: `post-issues.cmd`, or `mindoo.exe gh post-recodoo \"{}\"`. Change them in recodoo.json (`github.issues`) and the recodoo's requests first if needed.\n\n", folder.display());
+/// issues.md: the drafts as they would be filed, for the user to read first. `gs`: the repositories' entries to show.
+fn write_drafts_md(folder: &Path, meta: &Value, gs: &[Value]) -> PathBuf {
+    let slugs: Vec<&str> = gs.iter().filter_map(|g| g["repo"].as_str()).collect();
+    let mut t = format!("# Issues to file in {}\n\nDrafted by Mindoo from this recodoo; not filed yet. To file them as they are: `post-issues.cmd`, or `mindoo.exe gh post-recodoo \"{}\"`. Change them in recodoo.json (`github`, each repository's `issues`) and the recodoo's requests first if needed.\n\n", slugs.join(" and "), folder.display());
     let mut sh = Vec::new();
-    let new_ones = new_count(&recodoo_drafts(folder, meta, false, &mut sh));
-    let parent = parent_draft(folder, meta, new_ones, &mut sh);
-    let has_parent = parent.is_some() || meta["github"]["parent"]["number"].is_u64();
-    if let Some(p) = &parent {
-        t.push_str(&format!("## Parent: {}\n\n{}\n\n", p.title, p.body));
-    }
-    for (e, d) in recodoo_drafts(folder, meta, !has_parent, &mut sh) {
-        let what = match d.existing {
-            Some(n) => format!("Comment on #{n}"),
-            None => format!("{} · {}", d.title, if d.kind.is_empty() { "issue" } else { &d.kind }),
-        };
-        t.push_str(&format!("## Request {}: {what}\n\n{}\n\n", e["request"], d.body));
+    for g in gs {
+        if gs.len() > 1 {
+            t.push_str(&format!("# In {}\n\n", g["repo"].as_str().unwrap_or("?")));
+        }
+        let new_ones = new_count(&recodoo_drafts(folder, meta, g, false, &mut sh));
+        let parent = parent_draft(folder, meta, g, new_ones, &mut sh);
+        let has_parent = parent.is_some() || g["parent"]["number"].is_u64();
+        if let Some(p) = &parent {
+            t.push_str(&format!("## Parent: {}\n\n{}\n\n", p.title, p.body));
+        }
+        for (e, d) in recodoo_drafts(folder, meta, g, !has_parent, &mut sh) {
+            let what = match d.existing {
+                Some(n) => format!("Comment on #{n}"),
+                None => format!("{} · {}", d.title, if d.kind.is_empty() { "issue" } else { &d.kind }),
+            };
+            t.push_str(&format!("## Request {}: {what}\n\n{}\n\n", e["request"], d.body));
+        }
     }
     if !sh.is_empty() {
         t.push_str(&format!("---\n\nPaths from this PC shortened to their last part: {}\n", sh.iter().map(|p| format!("`{p}`")).collect::<Vec<_>>().join(", ")));
@@ -1543,12 +1661,31 @@ fn write_section(folder: &Path, meta: &Value) {
 
 fn section_text(folder: &Path, meta: &Value) -> String {
     let all = templates();
-    let g = &meta["github"];
+    let gs = gh_repos(&meta["github"]);
+    let mut parts = Vec::new();
+    if gs.len() > 1 {
+        let slugs: HashSet<String> = gs.iter().map(|g| g["repo"].as_str().unwrap_or("").to_lowercase()).collect();
+        parts.push(tpl(&all, "recodoo-several", &[]) + &if slugs.len() < gs.len() { format!(" {}", tpl(&all, "recodoo-same-repo", &[])) } else { String::new() });
+    }
+    for g in &gs {
+        let text = repo_section(&all, folder, g);
+        parts.push(if gs.len() > 1 {
+            let head = format!("### {} (`{}`)", g["project"].as_str().unwrap_or("?"), g["work_branch"].as_str().unwrap_or("?"));
+            text.replacen("## GitHub", &head, 1)
+        } else {
+            text
+        });
+    }
+    format!("{MARK_START}\n{}\n{MARK_END}", parts.join("\n\n"))
+}
+
+/// The part of the "GitHub" section about one repository (`g`, its entry).
+fn repo_section(all: &str, folder: &Path, g: &Value) -> String {
     let slug = g["repo"].as_str().unwrap_or("");
     let path = g["path"].as_str().unwrap_or("");
     let exe = mindoo_exe();
     let mut out = vec![tpl(
-        &all,
+        all,
         "recodoo",
         &[
             ("REPO", slug),
@@ -1564,7 +1701,7 @@ fn section_text(folder: &Path, meta: &Value) -> String {
         ],
     )];
     let issues = g["issues"].as_array().cloned().unwrap_or_default();
-    let done = tpl(&all, "issues-done", &[("MINDOO", &exe), ("REPO", slug), ("PATH", path)]);
+    let done = tpl(all, "issues-done", &[("MINDOO", &exe), ("REPO", slug), ("PATH", path)]);
     match g["status"].as_str().unwrap_or("") {
         "filed" | "failed" => {
             let mut list = Vec::new();
@@ -1582,135 +1719,183 @@ fn section_text(folder: &Path, meta: &Value) -> String {
                     list.push(format!("  - request {r}: not filed ({})", util::cut(err, 120)));
                 }
             }
-            let with = if screenshots_on(meta) { "with their screenshots" } else { "without screenshots: those stay in this file" };
-            out.push(tpl(&all, "issues-filed", &[("LIST", &list.join("\n")), ("WITH", with)]));
+            let with = if screenshots_on(g) { "with their screenshots" } else { "without screenshots: those stay in this file" };
+            out.push(tpl(all, "issues-filed", &[("LIST", &list.join("\n")), ("WITH", with)]));
             if g["status"] == "failed" {
-                out.push(tpl(&all, "issues-failed", &[("MINDOO", &exe), ("FOLDER", &folder.display().to_string())]));
+                out.push(tpl(all, "issues-failed", &[("MINDOO", &exe), ("FOLDER", &folder.display().to_string())]));
             }
             out.push(done);
         }
         "review" => {
             out.push(tpl(
-                &all,
+                all,
                 "issues-review",
                 &[("WHY", g["review"].as_str().unwrap_or("")), ("DRAFTS", &folder.join("issues.md").display().to_string()), ("MINDOO", &exe), ("FOLDER", &folder.display().to_string())],
             ));
             out.push(done);
         }
-        "none" => out.push(tpl(&all, "issues-none", &[])),
+        "none" => out.push(tpl(all, "issues-none", &[])),
         _ => {}
     }
-    format!("{MARK_START}\n{}\n{MARK_END}", out.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n"))
+    out.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// After the recodoo's folder is made (both stages): the repository and branch go into its recodoo.json ("github")
-/// and its GitHub section, and with Issues on the tracked requests are filed (or drafted for the user to read first).
-/// `ai1_meta`: AI1's recodoo.json. Returns the lines `process --file` prints (issue: / issues-review:), and a short
-/// summary for the notification ("" when nothing was done).
+/// After the recodoo's folder is made (both stages): each pair's repository and branch go into its recodoo.json
+/// ("github") and its GitHub section, and with Issues on the tracked requests are filed (or drafted for the user to
+/// read first). `ai1_meta`: AI1's recodoo.json. Returns the lines `process --file` prints (issue: / issues-review:),
+/// and a short summary for the notification ("" when nothing was done).
 pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, log: &dyn Fn(&str)) -> (Vec<String>, String) {
     let issues = info["issues"].as_bool().unwrap_or(false);
-    let pick = parse_pick(info["branch"].as_str().unwrap_or(""));
-    if !issues && pick == Pick::Auto {
+    if !issues && targets::of(info).iter().all(|t| t.pick() == Pick::Auto) {
         return (vec![], String::new());
     }
     let mpath = folder.join("recodoo.json");
     let Some(mut meta) = util::read_json(&mpath) else { return (vec![], String::new()) };
-    let project = meta["project"].as_str().unwrap_or("").to_string();
-    let ai1 = &ai1_meta["github"];
-    let Some(repo) = which_repo(&project, &pick, ai1, meta["cwd"].as_str().unwrap_or("")) else {
-        log(&format!("github: no repository for project {project} (user.ini [repo ...]); nothing filed"));
-        return (vec![], String::new());
-    };
-    let snap = snapshot_of(raw);
-    let s = snap_repo(&snap, &repo.slug);
-    let co = Checkout {
-        branch: s.and_then(|s| s["branch"].as_str()).map(String::from).or_else(|| repo.dir().and_then(checkout).map(|c| c.branch)).unwrap_or_default(),
-        head: s.and_then(|s| s["head"].as_str()).unwrap_or("").into(),
-        dirty: s.and_then(|s| s["dirty"].as_u64()).unwrap_or(0) as usize,
-        default: s.and_then(|s| s["default"].as_str()).map(String::from).or_else(|| repo.dir().map(default_branch)).unwrap_or_else(|| "main".into()),
-    };
     let all = templates();
-    let (mut text, new) = branch_line(&all, &pick, ai1["branch"].as_str().unwrap_or(""), &co, meta["name"].as_str().unwrap_or("recodoo"));
-    let mut g = json!({
-        "repo": repo.slug, "path": repo.path.as_ref().map(|p| p.display().to_string()), "checked_out": co.branch, "dirty": co.dirty,
-        "default": co.default, "pick": info["branch"], "ai1_branch": ai1["branch"], "issues_switch": issues, "issues": issue_entries(ai1),
-        "screenshots": info["screenshots"].as_bool().unwrap_or_else(crate::modes::screenshots_default),
-    });
-    if let Some(n) = &new {
-        g["new_branch"] = n.clone().into();
+    let (mut gs, notes) = repo_entries(&all, info, raw, &meta, ai1_meta);
+    for n in &notes {
+        log(&format!("github: {n}"));
     }
-    let mut lines = Vec::new();
-    let mut summary = String::new();
-    if issues && repo.files_issues() && !issue_entries(ai1).is_empty() {
+    if gs.is_empty() {
+        return (vec![], String::new());
+    }
+    // What happens to each one's issues: filed now, or drafted for the user to read first
+    let mut file_now = Vec::new();
+    for (i, g) in gs.iter_mut().enumerate() {
+        let Some(repo) = g["repo"].as_str().and_then(find) else { continue };
+        if !issues {
+            continue;
+        }
+        if !repo.files_issues() || issue_entries(g).is_empty() {
+            g["status"] = if repo.files_issues() { "none" } else { "off" }.into();
+            continue;
+        }
         let vis = visibility(&repo.slug).unwrap_or_else(|e| format!("unknown ({})", util::cut(&e, 80)));
         g["visibility"] = vis.clone().into();
-        let review = if repo.issues == "ask" {
-            Some("the user's settings ask to see them first".to_string())
+        if repo.issues == "ask" {
+            g["status"] = "review".into();
+            g["review"] = "the user's settings ask to see them first".into();
         } else if vis != "PRIVATE" {
-            Some(format!("the repository is {}: the user reads them first", vis.to_lowercase()))
+            g["status"] = "review".into();
+            g["review"] = format!("the repository is {}: the user reads them first", vis.to_lowercase()).into();
         } else {
-            None
-        };
-        g["branch_text"] = text.clone().into();
-        // Screenshots off: "(omitted from GitHub)" under each picture of the parts that are filed
-        if !g["screenshots"].as_bool().unwrap_or(true) {
-            let mdp = folder.join(meta["file"].as_str().unwrap_or(""));
-            if let Ok(md) = std::fs::read_to_string(&mdp) {
-                if layout(&md).is_some() {
-                    let _ = std::fs::write(&mdp, mark_omitted(&md));
-                }
-            }
+            file_now.push(i);
         }
-        meta["github"] = g;
-        let _ = util::write_json(&mpath, &meta);
-        match review {
-            Some(why) => {
-                meta["github"]["status"] = "review".into();
-                meta["github"]["review"] = why.clone().into();
-                let _ = util::write_json(&mpath, &meta);
-                let p = write_drafts_md(folder, &meta);
-                write_section(folder, &meta);
-                lines.push(format!("issues-review: {} ({why})", p.display()));
-                summary = format!("{} issue(s) drafted for {} (not filed: {why})", issue_entries(ai1).len(), repo.slug);
-                log(&format!("github: drafts for {}, not filed ({why})", repo.slug));
-            }
-            None => match post_recodoo(folder) {
-                Ok(l) => {
-                    log(&format!("github: filed in {}: {}", repo.slug, l.join(" | ")));
-                    if let Some(sh) = util::read_json(&mpath).and_then(|m| m["github"]["shortened"].as_array().cloned()) {
-                        log(&format!("github: paths from this PC shortened in what was filed: {}", sh.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")));
-                    }
-                    summary = format!("{} issue(s) filed in {}", l.len(), repo.slug);
-                    lines.extend(l);
-                }
-                Err(why) => {
-                    log(&format!("github: filing failed: {why}"));
-                    let p = write_drafts_md(folder, &util::read_json(&mpath).unwrap_or(meta.clone()));
-                    lines.push(format!("issues-failed: {} ({})", p.display(), util::cut(&why, 200)));
-                    summary = format!("filing the issues failed ({})", util::cut(&why, 80));
-                }
-            },
-        }
-        // a new branch linked to the first issue
-        if let (Some(n), Some(first)) = (&new, util::read_json(&mpath).and_then(|m| m["github"]["issues"].as_array().and_then(|a| a.iter().find_map(|e| e["number"].as_u64())))) {
-            text.push(' ');
-            text.push_str(&oneline(tpl(&all, "branch-link", &[("FIRST", &first.to_string()), ("REPO", &repo.slug), ("NAME", n), ("DEFAULT", &co.default)])));
-            if let Some(mut m) = util::read_json(&mpath) {
-                m["github"]["branch_text"] = text.into();
-                let _ = util::write_json(&mpath, &m);
-                write_section(folder, &m);
-            }
-        }
-    } else {
-        if issues {
-            g["status"] = if repo.files_issues() { "none" } else { "off" }.into();
-        }
-        g["branch_text"] = text.into();
-        meta["github"] = g;
-        let _ = util::write_json(&mpath, &meta);
-        write_section(folder, &meta);
     }
-    (lines, summary)
+    let review: Vec<usize> = (0..gs.len()).filter(|i| gs[*i]["status"] == "review").collect();
+    // Screenshots off: "(omitted from GitHub)" under each picture of the parts that are filed
+    if !(file_now.is_empty() && review.is_empty()) && !gs.iter().any(screenshots_on) {
+        let mdp = folder.join(meta["file"].as_str().unwrap_or(""));
+        if let Ok(md) = std::fs::read_to_string(&mdp) {
+            if layout(&md).is_some() {
+                let _ = std::fs::write(&mdp, mark_omitted(&md));
+            }
+        }
+    }
+    set_gh_repos(&mut meta, gs);
+    let _ = util::write_json(&mpath, &meta);
+    let mut lines = Vec::new();
+    let mut summary: Vec<String> = Vec::new();
+    // Entries whose drafts go into issues.md: the ones to read first, and those that could not be filed
+    let mut drafted = review.clone();
+    let now = || util::read_json(&mpath).unwrap_or_default();
+    for i in file_now {
+        let slug = gh_repos(&meta["github"])[i]["repo"].as_str().unwrap_or("").to_string();
+        match post_repo(folder, i) {
+            Ok(l) => {
+                log(&format!("github: filed in {slug}: {}", l.join(" | ")));
+                if let Some(sh) = gh_repos(&now()["github"]).get(i).and_then(|g| g["shortened"].as_array().cloned()) {
+                    log(&format!("github: paths from this PC shortened in what was filed: {}", sh.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")));
+                }
+                summary.push(format!("{} issue(s) filed in {slug}", l.len()));
+                lines.extend(l);
+            }
+            Err(why) => {
+                log(&format!("github: filing failed in {slug}: {why}"));
+                lines.push(format!("issues-failed: {} ({slug}: {})", folder.join("issues.md").display(), util::cut(&why, 200)));
+                summary.push(format!("filing the issues in {slug} failed ({})", util::cut(&why, 80)));
+                drafted.push(i);
+            }
+        }
+    }
+    if !drafted.is_empty() {
+        let m = now();
+        let gs = gh_repos(&m["github"]);
+        drafted.sort();
+        let p = write_drafts_md(folder, &m, &drafted.iter().filter_map(|i| gs.get(*i).cloned()).collect::<Vec<_>>());
+        for i in review {
+            let (g, slug) = (&gs[i], gs[i]["repo"].as_str().unwrap_or(""));
+            let why = g["review"].as_str().unwrap_or("");
+            lines.push(format!("issues-review: {} ({slug}: {why})", p.display()));
+            summary.push(format!("{} issue(s) drafted for {slug} (not filed: {why})", issue_entries(g).len()));
+            log(&format!("github: drafts for {slug}, not filed ({why})"));
+        }
+    }
+    // A new branch is linked to its repository's first issue
+    let mut m = now();
+    let mut gs = gh_repos(&m["github"]);
+    for g in &mut gs {
+        let first = issue_entries(g).iter().find_map(|e| e["number"].as_u64());
+        if let (Some(n), Some(first)) = (g["new_branch"].as_str().map(String::from), first) {
+            let link = tpl(&all, "branch-link", &[("FIRST", &first.to_string()), ("REPO", g["repo"].as_str().unwrap_or("")), ("NAME", &n), ("DEFAULT", g["default"].as_str().unwrap_or("main"))]);
+            g["branch_text"] = format!("{} {}", g["branch_text"].as_str().unwrap_or(""), oneline(link)).into();
+        }
+    }
+    set_gh_repos(&mut m, gs);
+    let _ = util::write_json(&mpath, &m);
+    write_section(folder, &m);
+    summary.extend(notes.into_iter().filter(|n| n.contains("not filed")));
+    (lines, summary.join(" · "))
+}
+
+/// The repository entries of a recodoo just made (nothing filed yet): for each of its pairs (recodoo.json `targets`)
+/// whose project has a repository, that repository, the state of its checkout, the branch to work on and AI1's issues
+/// for it. Two pairs that come to the same branch are one entry. Also what there is to say for the log.
+fn repo_entries(all: &str, info: &Value, raw: &Path, meta: &Value, ai1_meta: &Value) -> (Vec<Value>, Vec<String>) {
+    let ts = targets::of(meta);
+    let (matched, left) = match_entries(&ts, &gh_repos(&ai1_meta["github"]));
+    let snap = snapshot_of(raw);
+    let mut gs: Vec<Value> = Vec::new();
+    let mut notes = Vec::new();
+    for (t, ai1) in ts.iter().zip(&matched) {
+        let pick = t.pick();
+        let Some(repo) = which_repo(&t.project, &pick, ai1, meta["cwd"].as_str().unwrap_or("")) else {
+            notes.push(format!("no repository for project {} (user.ini [repo ...])", t.project));
+            continue;
+        };
+        if ai1.is_null() && pick == Pick::Auto && gs.iter().any(|g| g["repo"] == repo.slug.as_str()) {
+            continue; // AI1 has no second branch of that repository for it
+        }
+        let s = snap_repo(&snap, &repo.slug);
+        let co = Checkout {
+            branch: s.and_then(|s| s["branch"].as_str()).map(String::from).or_else(|| repo.dir().and_then(checkout).map(|c| c.branch)).unwrap_or_default(),
+            head: s.and_then(|s| s["head"].as_str()).unwrap_or("").into(),
+            dirty: s.and_then(|s| s["dirty"].as_u64()).unwrap_or(0) as usize,
+            default: s.and_then(|s| s["default"].as_str()).map(String::from).or_else(|| repo.dir().map(default_branch)).unwrap_or_else(|| "main".into()),
+        };
+        let (text, work, new) = branch_line(all, &pick, ai1["branch"].as_str().unwrap_or(""), &co, meta["name"].as_str().unwrap_or("recodoo"));
+        if let Some(g) = gs.iter_mut().find(|g| g["repo"] == repo.slug.as_str() && g["work_branch"] == work.as_str()) {
+            let mut issues = issue_entries(g);
+            issues.extend(issue_entries(ai1));
+            g["issues"] = issues.into();
+            continue;
+        }
+        let mut g = json!({
+            "project": t.project, "repo": repo.slug, "path": repo.path.as_ref().map(|p| p.display().to_string()), "checked_out": co.branch,
+            "dirty": co.dirty, "default": co.default, "pick": t.branch, "ai1_branch": ai1["branch"], "work_branch": work, "branch_text": text,
+            "issues_switch": info["issues"].as_bool().unwrap_or(false), "issues": issue_entries(ai1),
+            "screenshots": info["screenshots"].as_bool().unwrap_or_else(crate::modes::screenshots_default),
+        });
+        if let Some(n) = &new {
+            g["new_branch"] = n.clone().into();
+        }
+        gs.push(g);
+    }
+    for e in left {
+        let n = issue_entries(&e).len();
+        notes.push(format!("AI1's entry for {} goes with none of the pairs{}", e["repo"].as_str().unwrap_or("?"), if n > 0 { format!("; {n} issue(s) not filed") } else { String::new() }));
+    }
+    (gs, notes)
 }
 
 // --- mindoo gh (the gh-i skill's commands) ------------------------------------------------------------------
@@ -1863,16 +2048,14 @@ pub fn main(args: &[String]) -> i32 {
                 return 2;
             };
             let folder = std::path::absolute(f).unwrap_or_else(|_| PathBuf::from(f));
-            match util::read_json(&folder.join("recodoo.json")).filter(|m| m["github"]["repo"].is_string()) {
-                Some(meta) => {
-                    say(&write_drafts_md(&folder, &meta).display().to_string());
-                    0
-                }
-                None => {
-                    say("error: no recodoo.json with a github.repo in that folder");
-                    1
-                }
+            let meta = util::read_json(&folder.join("recodoo.json")).unwrap_or_default();
+            let gs: Vec<Value> = gh_repos(&meta["github"]).into_iter().filter(|g| g["repo"].is_string()).collect();
+            if gs.is_empty() {
+                say("error: no recodoo.json with a GitHub repository in that folder");
+                return 1;
             }
+            say(&write_drafts_md(&folder, &meta, &gs).display().to_string());
+            0
         }
         "post-recodoo" => {
             let Some(f) = rest.first() else {
@@ -2263,7 +2446,8 @@ mod tests {
         for k in [
             "ai1", "ai1-branch-auto", "ai1-branch-new", "ai1-branch-pick", "ai1-issues", "recodoo", "branch-pick", "branch-pick-default", "branch-new",
             "branch-auto-current", "branch-auto-new", "branch-auto-pick", "branch-switch", "branch-link", "issues-filed", "issues-failed", "issues-review",
-            "issues-none", "issues-done",
+            "issues-none", "issues-done", "ai1-branch-several", "ai1-branch-auto-rule", "ai1-branch-new-rule", "ai1-issues-several",
+            "ai1-entries-one", "ai1-entries-several", "recodoo-several", "recodoo-same-repo",
         ] {
             assert!(!tpl(&real, k, &[]).is_empty(), "recodoo-github.md has no {k}");
         }
@@ -2273,16 +2457,111 @@ mod tests {
     fn branch_choices() {
         let all = templates();
         let co = Checkout { branch: "work".into(), head: "abc".into(), dirty: 2, default: "main".into() };
-        let (t, new) = branch_line(&all, &Pick::Auto, "current", &co, "fix-popup");
-        assert!(t.contains("`work`") && new.is_none() && !t.contains("Switch"), "{t}");
-        let (t, new) = branch_line(&all, &Pick::Auto, "main", &co, "fix-popup");
+        let (t, work, new) = branch_line(&all, &Pick::Auto, "current", &co, "fix-popup");
+        assert!(t.contains("`work`") && work == "work" && new.is_none() && !t.contains("Switch"), "{t}");
+        let (t, _, new) = branch_line(&all, &Pick::Auto, "main", &co, "fix-popup");
         assert_eq!(new.as_deref(), Some("fix-popup"), "{t}");
-        let (t, new) = branch_line(&all, &Pick::Branch { repo: "a/b".into(), name: "main".into() }, "", &co, "x");
+        let (t, _, new) = branch_line(&all, &Pick::Branch { repo: "a/b".into(), name: "main".into() }, "", &co, "x");
         assert!(t.contains("allowed") && new.is_none() && t.contains("`work`"), "{t}");
-        let (t, new) = branch_line(&all, &Pick::New, "new:Popup closes on Esc", &co, "x");
+        let (t, _, new) = branch_line(&all, &Pick::New, "new:Popup closes on Esc", &co, "x");
         assert_eq!(new.as_deref(), Some("popup-closes-on-esc"), "{t}");
         let main_co = Checkout { branch: "main".into(), ..co.clone() };
-        let (_, new) = branch_line(&all, &Pick::Auto, "current", &main_co, "fix-popup");
+        let (_, _, new) = branch_line(&all, &Pick::Auto, "current", &main_co, "fix-popup");
         assert_eq!(new.as_deref(), Some("fix-popup"));
+    }
+
+    #[test]
+    fn entries_of_recodoos_old_and_new() {
+        assert!(gh_repos(&Value::Null).is_empty() && gh_repos(&json!({})).is_empty());
+        assert_eq!(gh_repos(&json!({"repo": "a/b", "issues": []})).len(), 1);
+        assert_eq!(gh_repos(&json!({"repos": [{"repo": "a/b"}, {"repo": "a/c"}]})).len(), 2);
+        assert!(gh_repos(&json!({"repos": []})).is_empty());
+    }
+
+    /// AI1's entries and the pairs with a chosen branch (the ones of AUTO branches need the user's [repo ...] list:
+    /// `several_repositories`).
+    #[test]
+    fn entries_go_with_their_pairs() {
+        let t = |b: &str| Target::new("X", b);
+        let ts = vec![t("a/b:one"), t("a/b:two"), t("a/c:main")];
+        // AI1's order doesn't matter when it names the branches; without names, in order; what is left over is told
+        let (m, left) = match_entries(&ts, &[json!({"repo": "a/c"}), json!({"repo": "A/B", "branch": "two"}), json!({"repo": "a/b", "issues": [1]}), json!({"repo": "z/z"})]);
+        assert_eq!(m[0]["issues"], json!([1]));
+        assert_eq!((m[1]["branch"].as_str(), m[2]["repo"].as_str()), (Some("two"), Some("a/c")));
+        assert_eq!(left, vec![json!({"repo": "z/z"})]);
+        let (m, left) = match_entries(&ts, &[json!({"repo": "a/b"})]);
+        assert!(!m[0].is_null() && m[1].is_null() && m[2].is_null() && left.is_empty());
+        // one pair, one entry: together whatever AI1 called the repository
+        assert_eq!(match_entries(&[t("")], &[json!({"branch": "current"})]).0[0]["branch"], "current");
+    }
+
+    /// Two projects with a repository each, from the menu's pairs to the recodoo's GitHub section and drafts, with no
+    /// GitHub: both repositories ask first (issues=ask). A user.ini of the test's own, in a process of its own.
+    #[test]
+    fn several_repositories() {
+        const KEY: &str = "MINDOO_TEST_SEVERAL";
+        let Ok(dir) = std::env::var(KEY) else {
+            let dir = std::env::temp_dir().join(format!("mindoo-several-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("raw")).unwrap();
+            let ini = dir.join("user.ini");
+            std::fs::write(&ini, "[recodoo]\nprojects=CORE, DRAW, META, UNKW\n[github]\nparent_min=2\n[repo me/Core]\nproject=CORE\npath=C:\\Fake\\Core\nissues=ask\n[repo me/Draw]\nproject=DRAW\npath=C:\\Fake\\Draw\nissues=ask\n").unwrap();
+            let me = std::env::current_exe().unwrap();
+            let out = std::process::Command::new(me)
+                .args(["several_repositories", "--nocapture"])
+                .env(KEY, &dir)
+                .env("MINDOO_USER_INI", &ini)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let (dir, raw) = (PathBuf::from(&dir), PathBuf::from(&dir).join("raw"));
+        let _ = util::write_json(
+            &raw.join("git.json"),
+            &json!({"repos": [{"repo": "me/Core", "branch": "work", "default": "main", "dirty": 1}, {"repo": "me/Draw", "branch": "main", "default": "main", "dirty": 0}]}),
+        );
+        let ts = vec![Target::new("CORE", "me/Core:work"), Target::new("", ""), Target::new("META", "")];
+        let info = json!({"targets": targets::to_json(&ts), "issues": true, "screenshots": true});
+        assert!(files_issues(&info));
+        // AI1's projects fill the AUTO pair
+        let ai1 = json!({"projects": ["CORE", "DRAW", "META"], "github": {"repos": [
+            {"repo": "me/Draw", "branch": "new:draw-side", "issues": [{"request": 2, "title": "Draw it", "type": "Feature"}]},
+            {"repo": "me/Core", "issues": [{"request": 1, "title": "Serve it", "type": "Bug"}, {"request": 3, "title": "Third", "type": "Task", "later": true}]},
+        ]}});
+        let resolved = targets::resolve(&ts, &targets::ai1_projects(&ai1), &crate::process::projects());
+        std::fs::write(
+            dir.join("recodoo-00001.md"),
+            "# Summary\n\nBoth.\n\n# Personal Setup\n\n## Notes\n- n\n\n# GitHub Content\n\n## Parent issue: Core and Draw\n\nShared.\n\n### Request 1: Serve\n\nIn C:\\Fake\\Core\\a.rs.\n\n### Request 2: Draw\n\nDraws.\n\n### Request 3: Third\n\nLater.\n",
+        )
+        .unwrap();
+        let meta = json!({"recodoo": 1, "file": "recodoo-00001.md", "name": "both", "title": "Core and Draw", "cwd": "", "targets": targets::to_json(&resolved)});
+        let _ = util::write_json(&dir.join("recodoo.json"), &meta);
+        let said = std::cell::RefCell::new(Vec::new());
+        let (lines, summary) = after_folder(&info, &raw, &dir, &ai1, &|w| said.borrow_mut().push(w.to_string()));
+        assert_eq!(lines.iter().filter(|l| l.starts_with("issues-review:")).count(), 2, "{lines:?}");
+        assert!(summary.contains("2 issue(s) drafted for me/Core") && summary.contains("1 issue(s) drafted for me/Draw"), "{summary}");
+        assert!(said.borrow().iter().any(|l| l.contains("no repository for project META")));
+        let m = util::read_json(&dir.join("recodoo.json")).unwrap();
+        let gs = gh_repos(&m["github"]);
+        assert_eq!(gs.len(), 2);
+        assert_eq!((gs[0]["work_branch"].as_str(), gs[1]["new_branch"].as_str()), (Some("work"), Some("draw-side")));
+        let md = std::fs::read_to_string(dir.join("recodoo-00001.md")).unwrap();
+        let sec = &md[md.find(MARK_START).unwrap()..md.find(MARK_END).unwrap()];
+        assert!(sec.contains("### CORE (`work`)") && sec.contains("### DRAW (`draw-side`)") && sec.matches("## GitHub").count() == 1, "{sec}");
+        assert!(md.find(MARK_END).unwrap() < md.find("# GitHub Content").unwrap());
+        // two issues in Core: a parent there; one in Draw: none, it carries the context itself
+        let d = std::fs::read_to_string(dir.join("issues.md")).unwrap();
+        assert!(d.contains("# In me/Core") && d.contains("# In me/Draw") && d.matches("## Parent: Core and Draw").count() == 1, "{d}");
+        assert!(d.contains("In a.rs.") && !d.contains("Fake"), "{d}");
+        assert_eq!(d.matches("<details><summary>Context</summary>").count(), 1);
+        // two pairs of one repository: said how to do both
+        let two = json!({"github": {"repos": [gs[0].clone(), {"repo": "me/Core", "project": "CORE", "work_branch": "other"}]}});
+        assert!(section_text(&dir, &two).contains("worktree"));
+        // AI1's part of the prompt
+        let _ = std::fs::write(raw.join("x"), "");
+        let t = ai1_text(&json!({"targets": targets::to_json(&[ts[0].clone(), Target::new("", "+new")])}), &raw);
+        assert!(t.contains("1. `CORE`: `work` of `me/Core`") && t.contains("2. the project you choose: a new branch") && t.contains("me/Draw") && !t.contains("{{"), "{t}");
     }
 }

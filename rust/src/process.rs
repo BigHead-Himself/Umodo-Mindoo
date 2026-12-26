@@ -17,7 +17,7 @@
 //! 7. AI1: `claude -p` with [recodoo] ai1_model / ai1_effort on the account with the most usage left, no
 //!    transcript kept (--no-session-persistence), no hooks or mods, reading anything and writing only into
 //!    raw\<id>\recodoo (prompts\recodoo-ai1.md, with [recodoo] projects): recodoo.md (the task), recodoo.json
-//!    (project, name, title, cwd), maybe more files
+//!    (projects, name, title, cwd), maybe more files
 //! 8. O:\Mindoos\<PROJECT>__<name>\: recodoo-#####.md (numbers go on rising across all the folders: one more than
 //!    the highest ever given, kept in O:\Mindoos\.last-recodoo-number), screenshots\, AI1's other files,
 //!    recodoo.json, start-ai2.cmd (double-click: AI2, a visible chat named <name>), and "raw stream.lnk"; a balloon
@@ -41,7 +41,7 @@ use serde_json::{Map, Value, json};
 
 use crate::util::{cut, jsonl, show, truthy};
 use crate::words::{fmt_t, match_words, norm};
-use crate::{accounts, ai2, config, drawdoo, github, screen, util, win};
+use crate::{accounts, ai2, config, drawdoo, github, screen, targets, util, win};
 
 /// Drawdoo operations that change what is drawn (a frame is taken once each is done)
 const DRAWN: [&str; 21] = [
@@ -1472,6 +1472,7 @@ fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
         .replace("{{SCREENSHOTS}}", raw_part(shots).unwrap_or_default().trim());
     Ok(tpl
         .replace("{{STRUCTURE}}", &structure)
+        .replace("{{TARGETS}}", &targets::ai1_text(&targets::of(&s.info)))
         .replace("{{ROLE}}", &part("role")?)
         .replace("{{FINISH}}", &part("finish")?)
         .replace("{{TRIGGERS}}", &triggers_text(&triggers()))
@@ -1752,11 +1753,12 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     let src = s.dir.join("recodoo");
     let meta = read_meta(&src.join("recodoo.json"));
     let ps = projects();
-    // The project and name chosen in Mindoo's menu win over AI1's.
-    let chosen_p = s.info["project"].as_str().unwrap_or("").trim().to_string();
-    let wanted = if !chosen_p.is_empty() && !chosen_p.eq_ignore_ascii_case("AUTO") { chosen_p } else { meta["project"].as_str().unwrap_or("UNKW").trim().to_string() };
-    // As the user spells it in [recodoo] projects (e.g. UMOD-Core), whatever the case AI1 wrote it in.
-    let project = ps.iter().find(|p| p.eq_ignore_ascii_case(&wanted)).cloned().unwrap_or_else(|| "UNKW".into());
+    // The projects and the name chosen in Mindoo's menu win over AI1's, whose projects fill the AUTO pairs; spelt as
+    // the user does in [recodoo] projects (e.g. UMOD-Core), whatever the case AI1 wrote them in.
+    let chosen = targets::of(&s.info);
+    let pairs = targets::resolve(&chosen, &targets::ai1_projects(&meta), &ps);
+    let projects = targets::projects(&pairs);
+    let project = targets::prefix(&projects);
     let chosen_n = s.info["name"].as_str().unwrap_or("").trim().to_string();
     let name_src = if !chosen_n.is_empty() {
         chosen_n
@@ -1800,7 +1802,8 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     });
     let t = util::local();
     let head = format!(
-        "---\nrecodoo: {n:05}\nproject: {project}\nname: {name}\ncreated: {}\nsession: {}\nraw: '{}'\n---\n\n",
+        "---\nrecodoo: {n:05}\nproject: {}\nname: {name}\ncreated: {}\nsession: {}\nraw: '{}'\n---\n\n",
+        if projects.len() > 1 { format!("[{}]", projects.join(", ")) } else { project.clone() },
         t.stamp(),
         s.id(),
         s.dir.display().to_string().replace('\'', "''") // single quotes: YAML reads \ literally
@@ -1829,7 +1832,8 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     }
     let pick = |k: &str| ai1_choice(&s.info, k);
     let info = json!({
-        "recodoo": n, "file": md_name, "project": project, "name": name, "title": meta["title"].as_str().unwrap_or(""),
+        // project: the folder's first part; targets: the menu's pairs, their AUTO projects filled in
+        "recodoo": n, "file": md_name, "project": project, "projects": projects, "targets": targets::to_json(&pairs), "name": name, "title": meta["title"].as_str().unwrap_or(""),
         "summary": meta["summary"].as_str().unwrap_or(""), "cwd": cwd, "created": util::now_s(), "session": s.id(),
         "raw": s.dir.display().to_string(), "screenshots": used, "files": extra,
         "ai1": {"account": acct, "model": pick("ai1_model"), "effort": pick("ai1_effort")},
@@ -1837,7 +1841,7 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
         "dual_stage": dual_stage(&s.info),
         // AI2's model and effort chosen in the menu (session.json), else config.ini's
         "ai2_model": pick("ai2_model"), "ai2_effort": pick("ai2_effort"),
-        "chosen": {"project": s.info["project"], "name": s.info["name"]},
+        "chosen": {"targets": targets::to_json(&chosen), "name": s.info["name"]},
     });
     let mut info = info;
     // The user's trigger words AI1 heard (user.ini [trigger <key>]), their commands (AI2's prompt starts with the

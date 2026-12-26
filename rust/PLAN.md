@@ -162,6 +162,11 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   section alone as SOLO AI (its sliders = the solo chat's model/effort), grip 16 px, a whole gap around the top
   line. Tests: cargo test 20/20, tests-manual\menu_test.py PASS (new layout, Screenshots kept in menu.json), AI1
   (opus high) on a copy of recodoo 00007's session with issues=ask: the new layout, depersonalized drafts.
+- 2026-12-25 (branch recodoo-several-projects, from recording-options): a recodoo of several project/branch pairs.
+  Menu: project and branch in a frame, a plus button for one more pair (six at most), × to take one out; `targets.rs`
+  (session.json / recodoo.json `targets`, AUTO projects filled from AI1's `projects`, the folder
+  `<project1>_<project2>__<name>`); recodoo.json `github.repos`, one entry per pair with a repository (branch, issues,
+  parent issue each); prompts\recodoo-projects.md. Old session.json / recodoo.json files are still read.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

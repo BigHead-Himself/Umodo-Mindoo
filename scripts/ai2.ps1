@@ -1,7 +1,7 @@
 # Mindoo AI2: opens a recodoo (the task file) in a new, visible Claude Code chat named after it.
 #
 # mindoo.exe (rust\src\ai2.rs) runs this in a new tab of the Windows Terminal window with the most tabs: for
-# start-ai2.cmd in each recodoo folder (O:\Mindoos\<PROJECT>__<name>, `mindoo.exe ai2 <folder>`), and by itself after a
+# start-ai2.cmd in each recodoo folder (O:\Mindoos\<PROJECT>[_<PROJECT>...]__<name>, `mindoo.exe ai2 <folder>`), and by itself after a
 # recodoo session sent with the menu's right-click on Send:
 #   wt -w 0 nt -p "PowerShell 7" -d <cwd from recodoo.json, or ai2_default_cwd: chat_start> pwsh -NoExit -File ai2.ps1 <recodoo folder>
 # It loads the PowerShell profile (claude-c / claude-b, ~\.claude-accounts.ps1), so the chat is an ordinary one
@@ -52,6 +52,7 @@ $text = $text.Replace('](screenshots/', "]($shots/")
 $header = "This is recodoo $('{0:d5}' -f [int]$j.recodoo) ($md): a task I recorded with Mindoo (my voice, screen and actions), " +
           "written up by another AI (AI1). Please carry it out. Its screenshots are in $($Folder)\screenshots (the links below " +
           "point there; open the ones that matter with Read). The raw recording ($($j.raw)) has timeline.md and transcript.md if you need more context."
+if (@($j.projects).Count -gt 1) { $header += " It works on several of my projects: $(@($j.projects) -join ', ')." }
 $prompt = "$header`n`n$text"
 if ($prompt.Length -gt 24000) {
     $prompt = "$header`n`nThe recodoo is long: read $md first, then carry it out."

@@ -38,8 +38,9 @@ Session {{SESSION}}, started {{START}}, {{DURATION}} s long.
 - `selection.txt` (+ `selection.png`; only when there is one) - what the user had selected (copied) in the
   window in front when they started the session: often what "this" means at the start. `session.json` says
   where it came from (`selection`).
-- `session.json` - `project` and `name`, when not empty, were chosen by the user in Mindoo's menu: use them as the
-  recodoo's project and name. `pauses` lists the times the user paused the recording (nothing was captured then).
+- `session.json` - `name`, when not empty, was chosen by the user in Mindoo's menu: use it as the recodoo's name (the
+  projects chosen there, `targets`, are explained under recodoo.json below). `pauses` lists the times the user paused
+  the recording (nothing was captured then).
 - `screen.mkv` (the recording, with the voice as its sound track) and `voice.flac` (the microphone) - you
   can't watch or hear them; the frames and words come from them.
 
@@ -83,9 +84,10 @@ touches its topic. Words the speech recognition often gets wrong are in
 {{STRUCTURE}}
 
 2. `recodoo.json` -
-   `{"project": "...", "name": "...", "title": "...", "summary": "...", "cwd": "..."}` (plus `"github"`, only when a
+   `{"projects": ["..."], "name": "...", "title": "...", "summary": "...", "cwd": "..."}` (plus `"github"`, only when a
    GitHub section below asks for it)
-   - project: one of {{PROJECTS}} (the user's projects, from their own settings), spelt exactly so:
+   - projects: {{TARGETS}}
+     Each is one of {{PROJECTS}} (the user's projects, from their own settings), spelt exactly so:
 {{PROJECT_LIST}}
      - UNKW - when you can't tell for certain
    - name: 3 to 6 lowercase words joined by hyphens that name this task uniquely, e.g.

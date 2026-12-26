@@ -1,6 +1,7 @@
 //! Mindoo's modes and the choices the menu makes for a run (model, effort, project, name).
 
 use crate::config;
+use crate::targets::Target;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -83,8 +84,8 @@ pub fn screenshots_default() -> bool {
 pub struct Choice {
     pub model: String,
     pub effort: String,
-    /// recodoo: "" = AUTO (AI1 chooses).
-    pub project: String,
+    /// recodoo: the project/branch pairs (either half may be AUTO; none = one AUTO pair).
+    pub targets: Vec<Target>,
     /// recodoo: "" = AI1 chooses.
     pub name: String,
     /// recodoo: AI1's model and effort ("" = config.ini's).
@@ -99,8 +100,6 @@ pub struct Choice {
     /// recodoo: the Screenshots button, with Issues on: the issues carry the recodoo's screenshots (off: Mindoo takes
     /// them out of what it files).
     pub screenshots: bool,
-    /// recodoo: the Branch list's choice: "" = AUTO (AI chooses), "+new", or "<owner/name>:<branch>".
-    pub branch: String,
 }
 
 /// The slider's steps: `[menu] models` (or efforts), with the default added when it isn't one of them.

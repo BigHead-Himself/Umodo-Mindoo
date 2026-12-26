@@ -86,19 +86,34 @@ def post(cmd):
 
 # Layout at 100 % (menu.rs, 2026-12-04): margin 14, gap 5, the grip bar 16 high on top, the top row 32 high (buttons
 # 48.25 wide with gaps of 5), the line under it with a gap above and below, rows 24 high + 5; recodoo: the Dual
-# Stage | Issues | Screenshots buttons (66 wide, gaps of 5), then two sections 59 high + 5 (on) or one (off: SOLO
-# AI), then project, branch, name.
+# Stage | Issues | Screenshots | Recording buttons (as wide as the top row's), then two sections 59 high + 5 (on) or one (off: SOLO
+# AI), then a frame 59 high + 5 per project/branch pair (its two rows 3 px in; with several pairs a remove button 16
+# wide at its right), the plus button 16 high + 5, and the name.
 M, P, G = 14, 8, 5
 GRIP_Y = M + G + 8
 TOP_Y = M + G + 16 + G + 16
 ROWS_Y = M + G + 16 + G + 32 + G + G     # the first row under the top row's line
 SEC = 59 + G
+PAIRS_Y = ROWS_Y + 29 + 2 * SEC          # the first pair's frame (Dual Stage on)
+PLUS = 16 + G
 def top(i):
     return M + P + i * 53.25 + 24, TOP_Y
 
 
 def toggle(i):
-    return M + P + i * 71 + 33, ROWS_Y + 12
+    return top(i)[0], ROWS_Y + 12
+
+
+def project_y(i=0):
+    return PAIRS_Y + i * SEC + 3 + 12
+
+
+def branch_y(i=0):
+    return project_y(i) + 29
+
+
+def plus_y(pairs):
+    return PAIRS_Y + pairs * SEC + 8
 
 
 def height():
@@ -140,7 +155,7 @@ def main():
         click(110, GRIP_Y)                   # a click on the grip: nothing changes
         assert height() == h_dual and u.IsWindowVisible(menu()), 'the grip does nothing on a click'
         # the project box: after the buttons' row and the two sections
-        y_proj = ROWS_Y + 29 + 2 * SEC + 12
+        y_proj = project_y()
         click(110, y_proj)
         shot('3-project-list')
         click(110, y_proj + 24 + 20 * 1 + 3)   # the second item (UMOD-General: no GitHub repository)
@@ -161,7 +176,7 @@ def main():
         time.sleep(0.3)
         assert '"screenshots":true' in state.read_text().replace(' ', ''), 'Screenshots on kept in menu.json'
         shot('4b-issues-screenshots-on')
-        y_branch = y_proj + 29
+        y_branch = branch_y()
         click(110, y_branch)                 # the Branch list (read in the background: open it again once read)
         time.sleep(2.5)
         click(110, y_branch)
@@ -170,6 +185,32 @@ def main():
         shot('4c-branch-list')
         click(110, y_branch + 24 + 20 * 2 + 3)   # the third entry: the branch checked out
         shot('4d-branch-chosen')
+        # The plus button: a second pair (64 px more), its project chosen, a third, and that one taken out again
+        s = u.GetDpiForWindow(menu()) / 96
+        click(110, plus_y(1))
+        time.sleep(0.2)
+        assert abs(height() - h_dual - SEC * s) <= 2, f'one pair more: {h_dual} -> {height()}'
+        click(110, project_y(1))
+        shot('4e-second-project-list')
+        click(110, project_y(1) + 24 + 20 * 3 + 3)   # the fourth item (META)
+        click(110, plus_y(2))
+        time.sleep(0.2)
+        assert abs(height() - h_dual - 2 * SEC * s) <= 2, 'a third pair'
+        shot('4f-three-pairs')
+        click(M + P + 208 - 3 - 8, project_y(2) + 14)    # its remove button
+        time.sleep(0.2)
+        assert abs(height() - h_dual - SEC * s) <= 2, 'two pairs again'
+        shot('4g-two-pairs')
+        for _ in range(8):                   # never more than six
+            n = round((height() - h_dual) / s / SEC) + 1
+            click(110, plus_y(n))
+        assert abs(height() - h_dual - 5 * SEC * s) <= 2, 'six pairs at most'
+        shot('4h-six-pairs')
+        for i in range(5, 0, -1):
+            click(M + P + 208 - 3 - 8, project_y(i) + 14)
+        time.sleep(0.2)
+        assert abs(height() - h_dual) <= 1, 'one pair again'
+        shot('4i-one-pair-again')
         click(*top(3))                       # the eye: reduced
         shot('5-widget')
         l, t, r, b = rect(menu())
@@ -177,7 +218,7 @@ def main():
         shot('6-full-again')
         assert rect(menu())[2] - rect(menu())[0] > 100, 'full menu again'
         # Quit (the left bottom button while nothing records): y = bottom row centre
-        y_btn = ROWS_Y + 29 + 2 * SEC + 4 * 29 + 16
+        y_btn = PAIRS_Y + SEC + PLUS + 2 * 29 + 16
         click(M + P + 30, y_btn)
         time.sleep(0.3)
         assert not u.IsWindowVisible(menu()), 'Quit hides the menu'
