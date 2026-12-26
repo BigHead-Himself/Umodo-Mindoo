@@ -22,6 +22,7 @@ mod deliver;
 mod drawdoo;
 mod escspace;
 mod explorer;
+mod files;
 mod github;
 mod hold;
 mod menu;
