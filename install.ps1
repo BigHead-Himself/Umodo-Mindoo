@@ -1,15 +1,19 @@
 # Builds Mindoo (release) and installs it in %LOCALAPPDATA%\Umodo\Mindoo (or -Dest / MINDOO_ROOT): bin\mindoo.exe and
-# the files it runs with (config.ini, settings.json, ai1-settings.json, README.md, prompts\, scripts\, mod\, python\).
+# the files it runs with (settings.json and ai1-settings.json for Claude Code, README.md, SETTINGS.md, prompts\, scripts\,
+# mod\, python\). The user's own settings are in %APPDATA%\Mindoo\settings.json (or MINDOO_SETTINGS); those of a Mindoo from
+# before 2026-12-26 (user.ini) are taken over there once.
 # What Mindoo keeps there itself (state\, out\, state-test\, out-test\, .old\) is left alone. Then it (re)starts the
 # daemon so it outlives this shell.
 #   pwsh -File install.ps1 [-NoBuild] [-NoStart] [-Dest <folder>]
+#   pwsh -File install.ps1 -Beside -Dest <folder>   (one to test with: the Mindoo that runs goes on, and nothing is started)
 # The code is in the Umodo-Mindoo repository since 2026-12-03 (checked out in C:\WORKSPACE\UMOD\apps\mindoo);
 # until then Mindoo ran from its own folder,
 # C:\Users\Anon\speech2text-claude (rust\install.ps1 installed bin\mindoo.exe there).
 # The running daemon (whichever folder it runs from: they all own the window class S2T_Daemon) is asked to quit first
 # (command 9); its ready chats stay and the new daemon takes them over when they share its state\ folder.
-param([switch]$NoBuild, [switch]$NoStart, [string]$Dest)
+param([switch]$NoBuild, [switch]$NoStart, [switch]$Beside, [string]$Dest)
 $ErrorActionPreference = 'Stop'
+if ($Beside -and -not $Dest) { throw '-Beside needs -Dest' }
 $src = $PSScriptRoot
 $rust = Join-Path $src 'rust'
 if (-not $Dest) { $Dest = if ($env:MINDOO_ROOT) { $env:MINDOO_ROOT } else { Join-Path $env:LOCALAPPDATA 'Umodo\Mindoo' } }
@@ -27,7 +31,7 @@ Add-Type -Namespace M -Name U -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
 '@
 $h = [M.U]::FindWindowW('S2T_Daemon', [IntPtr]::Zero)
-if ($h -ne [IntPtr]::Zero) {
+if (-not $Beside -and $h -ne [IntPtr]::Zero) {
     [void][M.U]::PostMessageW($h, 0x8531, [IntPtr]9, [IntPtr]::Zero)
     for ($i = 0; $i -lt 50 -and [M.U]::FindWindowW('S2T_Daemon', [IntPtr]::Zero) -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
 }
@@ -40,7 +44,11 @@ Get-CimInstance Win32_Process -Filter "Name = 'mindoo.exe'" | Where-Object {
 
 # The files Mindoo runs with.
 New-Item -ItemType Directory -Force $Dest, $bin, (Join-Path $Dest 'state'), (Join-Path $Dest 'out') | Out-Null
-foreach ($f in 'config.ini', 'ai1-settings.json', 'README.md') { Copy-Item (Join-Path $src $f) (Join-Path $Dest $f) -Force }
+foreach ($f in 'ai1-settings.json', 'README.md', 'SETTINGS.md') { Copy-Item (Join-Path $src $f) (Join-Path $Dest $f) -Force }
+Remove-Item (Join-Path $Dest 'config.ini') -Force -ErrorAction Ignore # until 2026-12-26; the settings come with mindoo.exe now
+$own = if ($env:MINDOO_SETTINGS) { $env:MINDOO_SETTINGS } else { Join-Path $env:APPDATA 'Mindoo\settings.json' }
+$before = Join-Path (Split-Path $own) 'user.ini'
+if (-not (Test-Path -LiteralPath $own) -and (Test-Path -LiteralPath $before)) { & (Join-Path $src 'user-ini-to-settings.ps1') $before $own }
 # The chats' --settings: CLAUDE_CODE_PLUGIN_DIRS = the installed mod\.
 $settings = Get-Content (Join-Path $src 'settings.json') -Raw | ConvertFrom-Json
 $settings.env.CLAUDE_CODE_PLUGIN_DIRS = Join-Path $Dest 'mod'
@@ -59,7 +67,7 @@ if (Test-Path $exe) {
 }
 Copy-Item $built $exe -Force
 Write-Host "installed $Dest (bin\mindoo.exe)"
-if (-not $NoStart) {
+if (-not $NoStart -and -not $Beside) {
     $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$exe`""; CurrentDirectory = $Dest }
     Write-Host "started (pid $($r.ProcessId)); AutoHotkey's next key (or its hello after a reload) finds it"
 }

@@ -626,6 +626,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "umodo-formats"
 version = "0.1.0"
+source = "git+https://github.com/BigHead-Himself/Umodo-Core?rev=315d8f2e1d5c083806fbf72cb438126ba3386be8#315d8f2e1d5c083806fbf72cb438126ba3386be8"
 dependencies = [
  "jiff",
  "memchr",

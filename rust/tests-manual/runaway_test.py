@@ -4,7 +4,6 @@ ffmpeg must end within seconds, and in 3 the capture ends as at a stop, its file
 C:\Anaconda\envs\py312\python.exe runaway_test.py [mindoo.exe] [--only=1]   (~20 s; its folders are deleted)
 """
 import ctypes
-import json
 import os
 import shutil
 import subprocess
@@ -12,6 +11,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from session_files import recodoo  # noqa: E402
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
 ONLY = next((a.split('=')[1] for a in sys.argv[1:] if a.startswith('--only=')), '123')
@@ -67,11 +69,11 @@ def case(n):
         print(f'{n}: {len(pids)} ffmpeg, ended after {took} s' if took is not None else f'{n}: {len(pids)} ffmpeg, STILL RECORDING after 6 s')
         if n == 3:
             ended = until(lambda: cap.poll() is not None, 15)
-            info = json.loads((d / 'capture.json').read_text('utf-8'))
+            info = recodoo(d, 'capture.recodoo')
             r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(d / 'screen.mkv')], capture_output=True, text=True)
-            print('   capture ended after', ended, 's; running:', info['running'], '; screen.mkv', r.stdout.strip(), 's')
+            print('   capture ended after', ended, 's; running:', info['mindoo:running'], '; screen.mkv', r.stdout.strip(), 's')
             print('   ' + (d / 'capture.log').read_text('utf-8').strip().replace('\n', '\n   '))
-            ok &= ended is not None and info['running'] is False and float(r.stdout.strip() or 0) > 1
+            ok &= ended is not None and info['mindoo:running'] is False and info['to'] and float(r.stdout.strip() or 0) > 1
         return ok
     finally:
         for p in [owner, cap]:

@@ -182,6 +182,16 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   (`frame_limit`, `thin` in process.rs; before, everything after the 200th was cut off). process.log says when the last
   frame is. Tests: cargo test; the 48-minute session processed again with `process <copy> --no-ai1` (579 frames instead
   of 200, 40 s instead of 30 s).
+- 2026-12-26 (branch file-formats, made from recodoo-frames-to-the-end): all files in Umodo's formats (Umodo-Core's
+  `formats/`, crate `umodo-formats`), nothing of the old ones is read. `src\files.rs` is the one place that knows them:
+  `_.recodoo` (was session.json, recodoo.json, ai1-chat.json, filed.json), `capture.recodoo` (capture.json), `*.tcore`
+  (*.jsonl; times in microseconds since 1970; what the records hold is in Umodo-Core's `formats/kinds.md`, in plain words:
+  `event`, `window`, `app`, `element` instead of ev, hwnd, exe, el), `words.tcore` alone (words.json is gone),
+  `state\menu.json`, `state\recording.json` = `settings/1`. Settings: `%APPDATA%\Mindoo\settings.json` over the built-in
+  `src\settings.json` (SETTINGS.md); config.ini and user.ini are gone (`user-ini-to-settings.ps1` takes user.ini over
+  once), and only the Rust code reads settings: Python and the scripts get what they need handed over. Drawdoo's new files
+  (its branch file-formats) are needed for drawings in a session. Entries above and below that name the old files are
+  history. Tests: cargo test, tests-manual\{chats_test.ps1, mod_test.mjs, capture_test.py, recodoo_test.py, menu_test.py}.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

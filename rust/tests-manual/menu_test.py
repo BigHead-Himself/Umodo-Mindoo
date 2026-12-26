@@ -4,6 +4,7 @@ captures). C:\Anaconda\envs\py312\python.exe menu_test.py <out folder> [mindoo.e
 """
 import ctypes
 import ctypes.wintypes as W
+import json
 import subprocess
 import sys
 import time
@@ -136,14 +137,16 @@ def height():
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    # the projects and repositories: a user.ini of the test's own (UMOD-General has no repository, UMOD-Drawdoo has)
-    ini = OUT / 'user.ini'
-    ini.write_text('[recodoo]\nprojects=UMOD-General, UMOD-Drawdoo, META\n\n[repo BigHead-Himself/Umodo-Drawdoo]\n'
-                   'project=UMOD-Drawdoo\npath=C:\\WORKSPACE\\UMOD\\apps\\drawdoo\nissues=on\n', encoding='utf-8')
-    p = subprocess.Popen([str(EXE), '--test'], env=dict(os.environ, MINDOO_USER_INI=str(ini)))
+    # the projects and repositories: settings of the test's own (UMOD-General has no repository, UMOD-Drawdoo has)
+    own = OUT / 'settings.json'
+    own.write_text(json.dumps({'umodo': 'settings/1', 'of': 'mindoo', 'set': {
+        'projects': [{'project': p} for p in ('UMOD-General', 'UMOD-Drawdoo', 'META')],
+        'repositories': [{'repository': 'BigHead-Himself/Umodo-Drawdoo', 'project': 'UMOD-Drawdoo', 'folder': 'C:/WORKSPACE/UMOD/apps/drawdoo'}],
+    }}), encoding='utf-8')
+    p = subprocess.Popen([str(EXE), '--test'], env=dict(os.environ, MINDOO_SETTINGS=str(own)))
     PID[0] = p.pid
     state = ROOT / 'state-test' / 'menu.json'
-    state.unlink(missing_ok=True)           # Dual Stage starts as config.ini says (on)
+    state.unlink(missing_ok=True)           # Dual Stage starts as it comes (on)
     ok = True
     try:
         for _ in range(50):
@@ -174,7 +177,7 @@ def main():
         click(110, y_proj + 24 + 20 * 1 + 3)   # the second item (UMOD-General: no GitHub repository)
         shot('4-project-chosen')
         assert height() == h_dual, 'AUTO and a project without a repository: no Branch box'
-        # Issues starts off ([github] issues); UMOD-General has no GitHub repository: a click changes nothing
+        # Issues starts off (github/issues); UMOD-General has no GitHub repository: a click changes nothing
         click(*toggle(1))
         time.sleep(0.3)
         assert '"issues":false' in state.read_text().replace(' ', ''), 'Issues stays off without a repository'

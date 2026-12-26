@@ -277,7 +277,7 @@ def write_track(folder: Path, segs: list[dict], voice_from: float, info: dict) -
     """words.tcore: what ran, then the words with the time that each was said."""
     device = ''.join(c if c.isalnum() or c == '-' else '-' for c in os.environ.get('COMPUTERNAME', '').strip().lower())
     text = line({'umodo': 'track/1', 'track': f'{device or "this-device"}/mindoo/mindoo.word', 'kind': 'mindoo.word/1',
-                 'shape': 'event', 'source': {'program': 'mindoo', **info}})
+                 'shape': 'event', 'source': {'app': 'mindoo', **info}})
     for k, seg in enumerate(segs, 1):
         for w in seg['words']:
             t, end = (round((voice_from + s) * 1e6) for s in (w['s'], w['e']))

@@ -329,9 +329,9 @@ pub fn target_words(points_at: &Value) -> String {
     } else if !typ.is_empty() {
         parts.push(format!("a {typ}"));
     }
-    let (title, exe) = (text("window"), text("program"));
-    if !title.is_empty() || !exe.is_empty() {
-        parts.push(format!("in \"{}\" ({exe})", util::cut(&title, 80)));
+    let (title, app) = (text("window"), text("app"));
+    if !title.is_empty() || !app.is_empty() {
+        parts.push(format!("in \"{}\" ({app})", util::cut(&title, 80)));
     }
     parts.join(" ")
 }
@@ -382,7 +382,7 @@ mod tests {
         ]);
         assert_eq!(later(&draw, 3000.0), 1);
         assert_eq!((middle(&steps[1]["object"]), middle(&Value::Null)), (Some((50.0, 15.0)), None));
-        let at = json!([{"by": "start", "at": [1, 1], "window": "Notes"}, {"by": "end", "at": [9, 9], "window": "Blender", "program": "blender.exe", "element": "Fat", "type": "slider"}]);
+        let at = json!([{"by": "start", "at": [1, 1], "window": "Notes"}, {"by": "end", "at": [9, 9], "window": "Blender", "app": "blender.exe", "element": "Fat", "type": "slider"}]);
         assert_eq!(target_words(&at), "\"Fat\" (slider) in \"Blender\" (blender.exe)");
         std::fs::remove_dir_all(&d).unwrap();
     }

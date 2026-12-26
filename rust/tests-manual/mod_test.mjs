@@ -75,7 +75,7 @@ assert.deepEqual(lines[0], {
   umodo: 'track/1',
   kind: 'mindoo.heard/1',
   shape: 'event',
-  source: { program: 'mindoo', chat: 'c1', account: 'b', chunk: 2 },
+  source: { app: 'mindoo', chat: 'c1', account: 'b', chunk: 2 },
 })
 let text = ''
 for (const l of lines.slice(1, -1)) text = text.slice(0, l.v.keep) + l.v.add

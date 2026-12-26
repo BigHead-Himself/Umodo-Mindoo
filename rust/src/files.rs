@@ -135,6 +135,23 @@ fn seconds(v: &Value) -> Value {
     v.as_str().and_then(read_utc).map_or(Value::Null, |t| (t as f64 / 1e6).into())
 }
 
+/// The moments in what a recording says of its parts.
+fn moments(v: Value, one: fn(&Value) -> Value) -> Value {
+    match v {
+        Value::Object(m) => m
+            .into_iter()
+            .map(|(k, v)| {
+                let v = if ["started", "ended", "video_start", "voice_start"].contains(&k.as_str()) { one(&v) } else { moments(v, one) };
+                (k, v)
+            })
+            .filter(|(_, v)| !v.is_null())
+            .collect::<Keys>()
+            .into(),
+        Value::Array(l) => l.into_iter().map(|v| moments(v, one)).collect(),
+        v => v,
+    }
+}
+
 // --- the recodoo files -----------------------------------------------------------------------------------------------
 
 fn put(m: &mut Keys, k: &str, v: Value) {
@@ -357,6 +374,9 @@ fn capture_out(mut m: Keys) -> Keys {
             v.retain(|_, v| !v.is_null());
         }
     }
+    if let Some(v) = m.get_mut("segments") {
+        *v = moments(v.take(), moment);
+    }
     rest(&mut o, m);
     o
 }
@@ -379,6 +399,9 @@ fn capture_in(mut o: Keys) -> Keys {
         take(&mut o, k);
     }
     from_rest(&mut m, o);
+    if let Some(v) = m.get_mut("segments") {
+        *v = moments(v.take(), seconds);
+    }
     for r in media.as_array().into_iter().flatten() {
         let (k, at) = if r["shows"] == "voice" { ("voice", "start") } else { ("screen", "video_start") };
         let v = m.entry(k).or_insert_with(|| json!({}));
@@ -548,7 +571,7 @@ fn track_name(kind: &str) -> String {
 /// The first line of a track.
 pub fn head(name: &str) -> String {
     let (kind, shape) = kind_of(name).unwrap_or(("mindoo.record/1", Shape::Event));
-    let source = json!({"program": "mindoo", "version": env!("CARGO_PKG_VERSION")});
+    let source = json!({"app": "mindoo", "version": env!("CARGO_PKG_VERSION")});
     let head = TrackHead { track: Some(track_name(kind)), kind: Some(kind.into()), shape: Some(shape), source: source.as_object().cloned().unwrap_or_default(), ..Default::default() };
     Lines::<TrackHead>::new(head, vec![]).text()
 }
@@ -650,7 +673,7 @@ pub fn settings(path: &Path) -> Result<Keys, String> {
 /// `of`: what they are the settings of, such as "mindoo/menu". What else is in the file stays.
 pub fn set_settings(path: &Path, of: &str, set: &Value) -> std::io::Result<()> {
     let was = umodo_formats::disk::read(path).ok().and_then(|t| Some(umodo_formats::json::read(&t).ok()?.0));
-    let mut v = was.filter(|v| v.is_object()).unwrap_or_else(|| json!({"umodo": "settings/1", "of": of}));
+    let mut v = was.filter(|v| v["umodo"].is_string()).unwrap_or_else(|| json!({"umodo": "settings/1", "of": of}));
     v["set"] = set.clone();
     util::write_text(path, &umodo_formats::json::print(&v))
 }
@@ -710,10 +733,12 @@ mod tests {
             "epoch0": 1798276323.123456, "ended": 1798276783.5, "pauses": [{"start": 1798276324.623456, "t": 1500.0, "t_end": 2500.5}],
             "running": false, "monitors": [{"rect": [-10, 0, 10, 10], "work": [-10, 0, 10, 9], "dpi": 96}], "screen": {"ok": true, "mode": "ddagrab", "mic": "Mic", "video_start": 1798276323.5},
             "voice": {"mic": "Mic", "start": 1798276323.6, "file": "voice.flac"}, "counts": {"input": 3}, "errors": ["x: y"],
+            "segments": [{"n": 1, "started": 1798276323.25, "ended": 1798276783.5, "screen": "screen-1.mkv", "video_start": 1798276323.5, "screen_restarts": [{"file": "screen-1r2.mkv", "video_start": 1798276400.0}]}],
         });
         let f = there_and_back(&v, capture_out, capture_in);
         assert_eq!(f["media"], json!([{"file": "screen.mkv", "shows": "screen", "from": "2026-12-26T09:12:03.5Z"}, {"file": "voice.flac", "shows": "voice", "from": "2026-12-26T09:12:03.6Z", "words": "words.tcore"}]));
         assert_eq!(f["pauses"], json!([["2026-12-26T09:12:04.623456Z", "2026-12-26T09:12:05.623956Z"]]));
+        assert_eq!(f["mindoo:segments"][0]["screen-restarts"], json!([{"file": "screen-1r2.mkv", "video-start": "2026-12-26T09:13:20Z"}]));
         assert_eq!(f["mindoo:monitors"], json!([{"area": [-10, 0, 20, 10], "work-area": [-10, 0, 20, 9], "dpi": 96}]));
     }
 
@@ -763,7 +788,7 @@ mod tests {
         assert_eq!(back, all);
         write_track(&d, "mouse", &[json!([33.3, 5, -6])], start).unwrap();
         assert_eq!(records(&track(&d, "mouse"), start), [json!([33.3, 5, -6])]);
-        assert_eq!(source(&track(&d, "mouse")).unwrap()["program"], "mindoo");
+        assert_eq!(source(&track(&d, "mouse")).unwrap()["app"], "mindoo");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

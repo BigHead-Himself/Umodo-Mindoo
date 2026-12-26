@@ -5,8 +5,8 @@ picture of the whole screen for some seconds.
 
 A Drawdoo of its own (--test: its hooks take only marked input; its own folders) beside the user's, a small window with a
 button and a text field, `mindoo capture` on a temporary folder:
-1 a snip over the window: behind.jsonl has the window, the button and the text; an image is on the clipboard;
-2 a click on the snip where the button is: "pin", and what was behind it (the button is not pressed);
+1 a snip over the window: behind.tcore has the window, the button and the text; an image is on the clipboard;
+2 a click on the snip where the button is: "sticky", and what was behind it (the button is not pressed);
 3 Ctrl+V with the pointer on the snip reaches the window's text field, no letter typed;
 4 CapsLock & D's picture of the whole screen: the windows behind it, the click on it with the button behind it, the
   clipboard as it was; 5 it goes: a record that nothing is covered; 6 timeline.md and behind.md (mindoo process
@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from dictation_test import restore_clip, save_clip  # noqa: E402
+from session_files import said, track  # noqa: E402
 
 import win32clipboard as wc  # noqa: E402
 
@@ -153,13 +154,8 @@ def lines(p=log):
     return p.read_text(encoding='utf-8-sig').splitlines() if p.exists() else []
 
 
-def records(name):
-    p = ses / f'{name}.jsonl'
-    return [json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()] if p.exists() else []
-
-
 def covered(what):
-    return next((r for r in reversed(records('behind')) if any(c['what'] == what for c in r['covers'])), None)
+    return next((r for r in reversed(said(ses, 'behind')) if any(c['what'] == what for c in r['covers'])), None)
 
 
 try:
@@ -185,8 +181,11 @@ try:
     for k in range(1, 6):
         move(bx - 130 + 90 * k, by - 60 + 45 * k)
     click()
-    state = lambda: json.loads((app / 'state.json').read_text(encoding='utf-8')) if (app / 'state.json').exists() else {}
-    wait(lambda: state().get('covers'), 5, 'covers in state.json')
+    def view():
+        """What Drawdoo shows now: the last record of its track draw.view."""
+        files = sorted(app.rglob('draw.view/*.jsonl'))
+        return json.loads(files[-1].read_text(encoding='utf-8').splitlines()[-1]).get('v') or {} if files else {}
+    wait(lambda: view().get('covers'), 5, 'covers in the track draw.view')
     time.sleep(3.5)  # (the streams are written out once a second)
     # 2 a click on it, over the button; 3 Ctrl+V there
     move(bx, by)
@@ -222,18 +221,18 @@ try:
     time.sleep(1.2)
     (ses / 'stop').touch()
     cap.wait(20)
-    b = records('behind')
+    b = said(ses, 'behind')
     check('a record when nothing covers any more', b and b[-1]['covers'] == [])
-    inp = records('input')
-    downs = [i for i in inp if i['ev'] == 'down']
-    under = {i['t']: i for i in inp if i['ev'] == 'behind'}
-    pins = [under.get(d['t'], {}) for d in downs if d.get('pin')]
-    dds = [under.get(d['t'], {}) for d in downs if d.get('dd')]
-    check('the click on the snip: the button behind it', any(p.get('el', {}).get('name') == 'Send the report' and p['cover']['what'] == 'snip' for p in pins))
-    check("the click on the screen picture: the button behind it", any(p.get('el', {}).get('name') == 'Send the report' for p in dds))
+    inp = track(ses, 'input')
+    downs = [(t, i) for t, i in inp if i['event'] == 'button-down']
+    under = {t: i for t, i in inp if i['event'] == 'behind'}
+    pins = [under.get(t, {}) for t, d in downs if d.get('sticky')]
+    dds = [under.get(t, {}) for t, d in downs if d.get('drawing')]
+    check('the click on the snip: the button behind it', any(p.get('element', {}).get('name') == 'Send the report' and p['cover']['what'] == 'snip' for p in pins))
+    check("the click on the screen picture: the button behind it", any(p.get('element', {}).get('name') == 'Send the report' for p in dds))
     # 6 the processing
-    (ses / 'words.json').write_text('{}')
-    (ses / 'session.json').write_text(json.dumps({'id': 'behind-test', 'raw': str(ses), 'start': 0}))
+    (ses / 'words.tcore').write_text('{"umodo":"track/1","kind":"mindoo.word/1"}\n')
+    (ses / '_.recodoo').write_text(json.dumps({'umodo': 'recodoo/1', 'id': 'behind-test', 'from': '1970-01-01T00:00:01Z', 'mindoo:raw': ses.as_posix()}))
     subprocess.run([str(MINDOO), 'process', str(ses), '--no-ai1'], env=env, timeout=60, creationflags=0x08000000)
     tl = (ses / 'timeline.md').read_text(encoding='utf-8').splitlines() if (ses / 'timeline.md').exists() else []
     md = (ses / 'behind.md').read_text(encoding='utf-8') if (ses / 'behind.md').exists() else ''

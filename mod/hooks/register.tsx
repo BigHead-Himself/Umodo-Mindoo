@@ -146,7 +146,7 @@ async function vFlush($: any, force = false): Promise<void> {
   if (!session || (!vDirty && !force) || (!force && Date.now() - vWritten < 1000)) return
   vDirty = false
   vWritten = Date.now()
-  const source = { program: 'mindoo', chat: id, account, chunk: +chunk || 0 }
+  const source = { app: 'mindoo', chat: id, account, chunk: +chunk || 0 }
   const head = JSON.stringify({ umodo: 'track/1', kind: 'mindoo.heard/1', shape: 'event', source })
   try {
     await $.fs.write(`${session}/voice/${id}.tcore`, [head, ...vLines].join('\n') + '\n')
