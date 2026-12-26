@@ -7,14 +7,14 @@
 //! never). GitHub is reached through the GitHub CLI (`gh`) logged in as the user: Mindoo keeps no token.
 //!
 //! A recodoo with Issues on: AI1 sorts its requests into the ones done in the session (commits only) and the ones
-//! worth tracking, and lists those in recodoo.json `"github": {"issues": [...]}` by their number in recodoo.md's
+//! worth tracking, and lists those in _.recodoo `"github": {"issues": [...]}` by their number in recodoo.md's
 //! Requests; Mindoo files them (`after_folder`) with the request's own text, its screenshots, the recodoo's context
 //! and an environment line, about a second apart (GitHub's limit on content-creating requests), and adds a "GitHub"
 //! section to the recodoo (repository, branch to work on, the issues, how to close them). The wording Mindoo adds is
 //! in prompts\recodoo-github.md.
 //!
 //! A recodoo with several project/branch pairs (targets.rs, 2026-12-25) has one repository entry for each pair whose
-//! project has one: recodoo.json `"github": {"repos": [...]}`, each with its own branch, issues and parent issue
+//! project has one: _.recodoo `"github": {"repos": [...]}`, each with its own branch, issues and parent issue
 //! (`gh_repos`; before that date `"github"` was the one entry itself).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::targets::{self, Target};
-use crate::{config, util, win};
+use crate::{config, files, util, win};
 
 // --- the user's repositories --------------------------------------------------------------------------------
 
@@ -107,7 +107,7 @@ pub fn issues_available(project: &str) -> bool {
     repos_of(project).iter().any(|r| r.files_issues())
 }
 
-/// A session's recodoo files issues (session.json: Issues on, and a project of its pairs has a repository that files
+/// A session's recodoo files issues (the session's _.recodoo: Issues on, and a project of its pairs has a repository that files
 /// them): its recodoo.md then has the GitHub layout (`layout`).
 pub fn files_issues(info: &Value) -> bool {
     info["issues"].as_bool().unwrap_or(false) && targets::of(info).iter().any(|t| issues_available(&t.project))
@@ -200,7 +200,7 @@ fn parse_branches(out: &str, default: &str) -> Vec<Branch> {
 // --- the menu's Branch list ---------------------------------------------------------------------------------
 
 /// One entry of the Branch list. `value`: "" = AUTO (AI chooses), "+new" = a new branch (AI names it), else
-/// "<owner/name>:<branch>" (what the menu passes on, session.json `branch`).
+/// "<owner/name>:<branch>" (what the menu passes on, the session's _.recodoo `branch`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BranchItem {
     pub label: String,
@@ -342,24 +342,24 @@ pub fn snapshot() -> Value {
             j
         })
         .collect();
-    json!({"at": util::local().stamp(), "repos": list})
+    json!({"t": util::now_s() * 1000.0, "repos": list})
 }
 
-/// git.json in a session folder (recodoo's start: the branch each checkout was on when the session began).
+/// git.tcore in a session folder (recodoo's start: the branch each checkout was on when the session began).
 pub fn write_snapshot(dir: &Path) {
     if repos().is_empty() || !dir.is_dir() {
         return;
     }
     let v = snapshot();
     if dir.is_dir() {
-        let _ = util::write_json(&dir.join("git.json"), &v);
+        let _ = files::write_track(dir, "git", &[v], 0);
     }
 }
 
 fn snapshot_of(raw: &Path) -> Value {
-    util::read_json(&raw.join("git.json")).unwrap_or_else(|| {
+    files::records(&files::track(raw, "git"), 0).pop().unwrap_or_else(|| {
         let v = snapshot();
-        let _ = util::write_json(&raw.join("git.json"), &v);
+        let _ = files::write_track(raw, "git", std::slice::from_ref(&v), 0);
         v
     })
 }
@@ -1269,7 +1269,7 @@ fn which_repo(project: &str, pick: &Pick, ai1: &Value, cwd: &str) -> Option<Repo
         .cloned()
 }
 
-/// The recodoo's repository entries (recodoo.json `"github"`): `repos`, or the one entry of a recodoo from before
+/// The recodoo's repository entries (_.recodoo `"github"`): `repos`, or the one entry of a recodoo from before
 /// 2026-12-25 (and of an AI1 that wrote just one).
 pub fn gh_repos(github: &Value) -> Vec<Value> {
     match github["repos"].as_array() {
@@ -1362,7 +1362,7 @@ fn branch_line(all: &str, pick: &Pick, ai1_branch: &str, co: &Checkout, recodoo_
     (text, target, new)
 }
 
-/// The requests tracked as issues in one repository (an entry of recodoo.json "github" "repos").
+/// The requests tracked as issues in one repository (an entry of _.recodoo "github" "repos").
 fn issue_entries(g: &Value) -> Vec<Value> {
     g["issues"].as_array().cloned().unwrap_or_default()
 }
@@ -1377,7 +1377,7 @@ fn kind_of(v: &Value) -> String {
     .into()
 }
 
-/// The recodoo's title: recodoo.json's, else the parent issue's heading (GitHub layout), else recodoo.md's first
+/// The recodoo's title: _.recodoo's, else the parent issue's heading (GitHub layout), else recodoo.md's first
 /// heading.
 fn recodoo_title(md: &str, meta: &Value) -> String {
     let num = meta["recodoo"].as_u64().unwrap_or(0);
@@ -1496,10 +1496,10 @@ fn new_count(drafts: &[(Value, Draft)]) -> usize {
 
 /// Files a recodoo's drafts not filed yet, in each of its repositories: Ok(lines to print).
 pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
-    let meta = util::read_json(&folder.join("recodoo.json")).ok_or("no recodoo.json")?;
+    let meta = files::recodoo(folder).ok_or("no _.recodoo")?;
     let gs = gh_repos(&meta["github"]);
     if !gs.iter().any(|g| g["repo"].is_string()) {
-        return Err("this recodoo has no repository (recodoo.json github)".into());
+        return Err("this recodoo has no repository (_.recodoo github)".into());
     }
     let (mut lines, mut failed) = (Vec::new(), Vec::new());
     for (i, g) in gs.iter().enumerate() {
@@ -1514,13 +1514,12 @@ pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
     if failed.is_empty() { Ok(lines) } else { Err(failed.join("; ")) }
 }
 
-/// The same for one of its repositories, the `i`-th entry of recodoo.json "github" (its "issues" get their numbers).
+/// The same for one of its repositories, the `i`-th entry of _.recodoo "github" (its "issues" get their numbers).
 fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
-    let mpath = folder.join("recodoo.json");
-    let mut meta = util::read_json(&mpath).ok_or("no recodoo.json")?;
+    let mut meta = files::recodoo(folder).ok_or("no _.recodoo")?;
     let mut all = gh_repos(&meta["github"]);
     let mut g = all.get(i).cloned().ok_or("no such repository entry")?;
-    let slug = g["repo"].as_str().ok_or("this recodoo has no repository (recodoo.json github)")?.to_string();
+    let slug = g["repo"].as_str().ok_or("this recodoo has no repository (_.recodoo github)")?.to_string();
     let mut shortened = Vec::new();
     let new_ones = new_count(&recodoo_drafts(folder, &meta, &g, false, &mut Vec::new()));
     let label = config::setting("github", "label");
@@ -1582,7 +1581,7 @@ fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
     }
     all[i] = g;
     set_gh_repos(&mut meta, all);
-    let _ = util::write_json(&mpath, &meta);
+    let _ = files::set_recodoo(folder, &meta);
     write_section(folder, &meta);
     if failed.is_empty() { Ok(lines) } else { Err(format!("{} (filed: {})", failed.join("; "), lines.len())) }
 }
@@ -1590,7 +1589,7 @@ fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
 /// issues.md: the drafts as they would be filed, for the user to read first. `gs`: the repositories' entries to show.
 fn write_drafts_md(folder: &Path, meta: &Value, gs: &[Value]) -> PathBuf {
     let slugs: Vec<&str> = gs.iter().filter_map(|g| g["repo"].as_str()).collect();
-    let mut t = format!("# Issues to file in {}\n\nDrafted by Mindoo from this recodoo; not filed yet. To file them as they are: `post-issues.cmd`, or `mindoo.exe gh post-recodoo \"{}\"`. Change them in recodoo.json (`github`, each repository's `issues`) and the recodoo's requests first if needed.\n\n", slugs.join(" and "), folder.display());
+    let mut t = format!("# Issues to file in {}\n\nDrafted by Mindoo from this recodoo; not filed yet. To file them as they are: `post-issues.cmd`, or `mindoo.exe gh post-recodoo \"{}\"`. Change them in _.recodoo (`github`, each repository's `issues`) and the recodoo's requests first if needed.\n\n", slugs.join(" and "), folder.display());
     let mut sh = Vec::new();
     for g in gs {
         if gs.len() > 1 {
@@ -1645,7 +1644,7 @@ fn section_at(md: &str) -> usize {
     md.find("\n\n---\n\nRaw stream").or_else(|| md.find("\r\n\r\n---\r\n\r\nRaw stream")).unwrap_or(md.len())
 }
 
-/// The recodoo's "GitHub" section, made again from recodoo.json "github" (between its markers).
+/// The recodoo's "GitHub" section, made again from _.recodoo "github" (between its markers).
 fn write_section(folder: &Path, meta: &Value) {
     let mdp = folder.join(meta["file"].as_str().unwrap_or(""));
     let Ok(md) = std::fs::read_to_string(&mdp) else { return };
@@ -1746,17 +1745,16 @@ fn repo_section(all: &str, folder: &Path, g: &Value) -> String {
     out.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// After the recodoo's folder is made (both stages): each pair's repository and branch go into its recodoo.json
+/// After the recodoo's folder is made (both stages): each pair's repository and branch go into its _.recodoo
 /// ("github") and its GitHub section, and with Issues on the tracked requests are filed (or drafted for the user to
-/// read first). `ai1_meta`: AI1's recodoo.json. Returns the lines `process --file` prints (issue: / issues-review:),
+/// read first). `ai1_meta`: AI1's _.recodoo. Returns the lines `process --file` prints (issue: / issues-review:),
 /// and a short summary for the notification ("" when nothing was done).
 pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, log: &dyn Fn(&str)) -> (Vec<String>, String) {
     let issues = info["issues"].as_bool().unwrap_or(false);
     if !issues && targets::of(info).iter().all(|t| t.pick() == Pick::Auto) {
         return (vec![], String::new());
     }
-    let mpath = folder.join("recodoo.json");
-    let Some(mut meta) = util::read_json(&mpath) else { return (vec![], String::new()) };
+    let Some(mut meta) = files::recodoo(folder) else { return (vec![], String::new()) };
     let all = templates();
     let (mut gs, notes) = repo_entries(&all, info, raw, &meta, ai1_meta);
     for n in &notes {
@@ -1799,12 +1797,12 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
         }
     }
     set_gh_repos(&mut meta, gs);
-    let _ = util::write_json(&mpath, &meta);
+    let _ = files::set_recodoo(folder, &meta);
     let mut lines = Vec::new();
     let mut summary: Vec<String> = Vec::new();
     // Entries whose drafts go into issues.md: the ones to read first, and those that could not be filed
     let mut drafted = review.clone();
-    let now = || util::read_json(&mpath).unwrap_or_default();
+    let now = || files::recodoo(folder).unwrap_or_default();
     for i in file_now {
         let slug = gh_repos(&meta["github"])[i]["repo"].as_str().unwrap_or("").to_string();
         match post_repo(folder, i) {
@@ -1848,13 +1846,13 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
         }
     }
     set_gh_repos(&mut m, gs);
-    let _ = util::write_json(&mpath, &m);
+    let _ = files::set_recodoo(folder, &m);
     write_section(folder, &m);
     summary.extend(notes.into_iter().filter(|n| n.contains("not filed")));
     (lines, summary.join(" · "))
 }
 
-/// The repository entries of a recodoo just made (nothing filed yet): for each of its pairs (recodoo.json `targets`)
+/// The repository entries of a recodoo just made (nothing filed yet): for each of its pairs (_.recodoo `targets`)
 /// whose project has a repository, that repository, the state of its checkout, the branch to work on and AI1's issues
 /// for it. Two pairs that come to the same branch are one entry. Also what there is to say for the log.
 fn repo_entries(all: &str, info: &Value, raw: &Path, meta: &Value, ai1_meta: &Value) -> (Vec<Value>, Vec<String>) {
@@ -2054,10 +2052,10 @@ pub fn main(args: &[String]) -> i32 {
                 return 2;
             };
             let folder = std::path::absolute(f).unwrap_or_else(|_| PathBuf::from(f));
-            let meta = util::read_json(&folder.join("recodoo.json")).unwrap_or_default();
+            let meta = files::recodoo(folder).unwrap_or_default();
             let gs: Vec<Value> = gh_repos(&meta["github"]).into_iter().filter(|g| g["repo"].is_string()).collect();
             if gs.is_empty() {
-                say("error: no recodoo.json with a GitHub repository in that folder");
+                say("error: no _.recodoo with a GitHub repository in that folder");
                 return 1;
             }
             say(&write_drafts_md(&folder, &meta, &gs).display().to_string());
@@ -2524,9 +2522,11 @@ mod tests {
             return;
         };
         let (dir, raw) = (PathBuf::from(&dir), PathBuf::from(&dir).join("raw"));
-        let _ = util::write_json(
-            &raw.join("git.json"),
-            &json!({"repos": [{"repo": "me/Core", "branch": "work", "default": "main", "dirty": 1}, {"repo": "me/Draw", "branch": "main", "default": "main", "dirty": 0}]}),
+        let _ = files::write_track(
+            &raw,
+            "git",
+            &[json!({"t": 1000, "repos": [{"repo": "me/Core", "branch": "work", "default": "main", "dirty": 1}, {"repo": "me/Draw", "branch": "main", "default": "main", "dirty": 0}]})],
+            0,
         );
         let ts = vec![Target::new("CORE", "me/Core:work"), Target::new("", ""), Target::new("META", "")];
         let info = json!({"targets": targets::to_json(&ts), "issues": true, "screenshots": true});
@@ -2543,13 +2543,13 @@ mod tests {
         )
         .unwrap();
         let meta = json!({"recodoo": 1, "file": "recodoo-00001.md", "name": "both", "title": "Core and Draw", "cwd": "", "targets": targets::to_json(&resolved)});
-        let _ = util::write_json(&dir.join("recodoo.json"), &meta);
+        let _ = files::set_recodoo(&dir, &meta);
         let said = std::cell::RefCell::new(Vec::new());
         let (lines, summary) = after_folder(&info, &raw, &dir, &ai1, &|w| said.borrow_mut().push(w.to_string()));
         assert_eq!(lines.iter().filter(|l| l.starts_with("issues-review:")).count(), 2, "{lines:?}");
         assert!(summary.contains("2 issue(s) drafted for me/Core") && summary.contains("1 issue(s) drafted for me/Draw"), "{summary}");
         assert!(said.borrow().iter().any(|l| l.contains("no repository for project META")));
-        let m = util::read_json(&dir.join("recodoo.json")).unwrap();
+        let m = files::recodoo(&dir).unwrap();
         let gs = gh_repos(&m["github"]);
         assert_eq!(gs.len(), 2);
         assert_eq!((gs[0]["work_branch"].as_str(), gs[1]["new_branch"].as_str()), (Some("work"), Some("draw-side")));

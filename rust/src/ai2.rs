@@ -24,7 +24,7 @@ use windows_sys::Win32::Foundation as F;
 use windows_sys::Win32::System::Threading as T;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::{config, trust, util, win};
+use crate::{config, files, trust, util, win};
 
 const WT_CLASS: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 
@@ -271,7 +271,7 @@ pub fn main(args: &[String]) -> i32 {
     win::dpi_aware();
     say(&format!("start-ai2.cmd: {}", folder.display()));
     let res = (|| -> Result<String, String> {
-        let info = util::read_json(&folder.join("recodoo.json")).ok_or_else(|| format!("no recodoo.json in {}", folder.display()))?;
+        let info = files::recodoo(&folder).ok_or_else(|| format!("no _.recodoo in {}", folder.display()))?;
         wait_for_parent(Duration::from_secs(10));
         settle_windows(&say, Duration::from_secs(4));
         Ok(launch(&folder, &config::chat_start_dir(info["cwd"].as_str().unwrap_or("")), &say, script.as_deref(), focus))

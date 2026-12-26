@@ -66,7 +66,8 @@ fn outward(v: Value) -> Value {
     }
 }
 
-fn inward(v: Value) -> Value {
+/// As Mindoo's code has it.
+pub fn inward(v: Value) -> Value {
     match v {
         Value::Object(m) => m
             .into_iter()
@@ -495,7 +496,7 @@ const KINDS: &[(&str, &str, Shape)] = &[
     ("transcript", "mindoo.said/1", Shape::Event),
     ("frames", "mindoo.frame/1", Shape::Event),
     ("git", "mindoo.git/1", Shape::State),
-    ("steps", "draw.op/1", Shape::Event),
+    ("drawdoo-steps", "draw.op/1", Shape::Event),
 ];
 
 fn kind_of(name: &str) -> Option<(&'static str, Shape)> {
@@ -568,6 +569,21 @@ pub fn records(path: &Path, start: i64) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// Steps of drawdoos, as they stand in their histories; `of` says which drawdoo each belongs to.
+pub fn write_steps(dir: &Path, steps: &[Value]) -> std::io::Result<()> {
+    let text = steps.iter().fold(head("drawdoo-steps"), |text, s| {
+        let mut m = s.as_object().cloned().unwrap_or_default();
+        let path = take(&mut m, "path").as_str().unwrap_or_default().replace('\\', "/");
+        for k in ["file", "object", "ts"] {
+            take(&mut m, k);
+        }
+        m["t"] = ((m["t"].as_f64().unwrap_or(0.0) * 1000.0).round() as i64).into();
+        m.insert("of".into(), path.into());
+        text + &umodo_formats::json::line(&m.into()) + "\n"
+    });
+    util::write_text(&track(dir, "drawdoo-steps"), &text)
 }
 
 /// A track that is written at once.

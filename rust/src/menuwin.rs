@@ -19,7 +19,7 @@ use crate::modes::{self, Choice, Mode};
 use crate::shared::{Action, MenuCmd, SharedRef};
 use crate::targets::{self, Target};
 use crate::ui::{Ev, push};
-use crate::{config, drawdoo, github, recorded, util, win};
+use crate::{config, drawdoo, files, github, recorded, util, win};
 
 /// What a row of the recording pop-up switches: Mindoo's widgets in recordings, or one of Drawdoo's options (its
 /// bit in `drawdoo::OPTIONS`).
@@ -348,7 +348,7 @@ impl MenuWin {
         register(TIP_CLASS, Some(tip_proc));
         let hwnd = layered(MENU_CLASS, false);
         let tip_hwnd = layered(TIP_CLASS, true);
-        let saved = util::read_json(&state_file()).unwrap_or_default();
+        let saved = serde_json::Value::from(files::settings(&state_file()));
         let widget_pos = saved["widget"].as_array().and_then(|a| Some((a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32)));
         let mode = match saved["mode"].as_str() {
             Some("markodoo") => Mode::Marko,
@@ -557,7 +557,7 @@ impl MenuWin {
         if let Some((x, y)) = self.widget_pos {
             j["widget"] = serde_json::json!([x, y]);
         }
-        let _ = util::write_json(&state_file(), &j);
+        let _ = files::set_settings(&state_file(), "mindoo/menu", &j);
     }
 
     // --- forms ------------------------------------------------------------------------------------------------

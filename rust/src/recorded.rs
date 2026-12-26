@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::{config, util, win};
+use crate::{config, files, util, win};
 
 const WDA_NONE: u32 = 0;
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
@@ -33,7 +33,7 @@ fn load() {
     if LOADED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let on = util::read_json(&file()).and_then(|j| j["mindoo"].as_bool()).unwrap_or_else(config::test);
+    let on = files::settings(&file()).get("widgets").and_then(|w| w.as_bool()).unwrap_or_else(config::test);
     RECORDED.store(on, Ordering::SeqCst);
 }
 
@@ -52,7 +52,7 @@ pub fn recorded() -> bool {
 pub fn set_recorded(on: bool) {
     load();
     if RECORDED.swap(on, Ordering::SeqCst) != on {
-        let _ = util::write_json(&file(), &serde_json::json!({"mindoo": on}));
+        let _ = files::set_settings(&file(), "mindoo/recording", &serde_json::json!({"widgets": on}));
         util::log(&format!("Mindoo's widgets {} screen recordings", if on { "in" } else { "out of" }));
     }
     apply();

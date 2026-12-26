@@ -21,7 +21,7 @@ use crate::menu::Phase;
 use crate::modes::{self, Choice, Mode};
 use crate::selection::{self, Context};
 use crate::targets::{self, Target};
-use crate::{config, util, win};
+use crate::{config, files, util, win};
 
 const OVERLAP_S: f64 = 1.0;
 const QUIET_S: f64 = 1.5;
@@ -80,14 +80,10 @@ pub struct Recodoo {
     note: Option<(String, Instant)>,
 }
 
-fn session_json(s: &Session) -> PathBuf {
-    s.dir.join("session.json")
-}
-
 fn update_json(s: &Session, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
-    let mut info = util::read_json(&session_json(s)).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let mut info = files::session(&s.dir).and_then(|v| v.as_object().cloned()).unwrap_or_default();
     f(&mut info);
-    let _ = util::write_json(&session_json(s), &serde_json::Value::Object(info));
+    let _ = files::set_session(&s.dir, &serde_json::Value::Object(info));
 }
 
 /// The capture and the processing: `mindoo capture` / `mindoo process`. The old Python scripts only when
@@ -240,8 +236,8 @@ impl Recodoo {
                 "picture": img, "text_file": "selection.txt",
             });
         }
-        let _ = util::write_json(&staging.join("session.json"), &info);
-        // The branch each of the user's repositories is on now (git.json, for AI1 and the recodoo's GitHub section).
+        let _ = files::set_session(&staging, &info);
+        // The branch each of the user's repositories is on now (git.tcore, for AI1 and the recodoo's GitHub section).
         let snap_dir = staging.clone();
         std::thread::spawn(move || crate::github::write_snapshot(&snap_dir));
         let mut cmd = helper_command("capture", &staging);
@@ -369,7 +365,7 @@ impl Recodoo {
         if helper.is_none() {
             return false;
         }
-        voice_index(s, serde_json::json!({"chunk": s.chunk, "chat": c.id, "account": c.account, "start": util::now_s()}));
+        voice_index(s, util::now_s(), serde_json::json!({"chunk": s.chunk, "chat": c.id, "account": c.account}), "began");
         util::log(&format!("recodoo {}: voice chunk {} in {} (account {})", s.id, s.chunk, c.id, c.account));
         s.chats.push(c.id.clone());
         let prev = s.voice.take().map(Box::new);
@@ -521,9 +517,13 @@ fn close_pause(j: &mut serde_json::Map<String, serde_json::Value>, now: f64) {
     }
 }
 
-fn voice_index(s: &Session, rec: serde_json::Value) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(s.dir.join(r"voice\chunks.jsonl")) {
-        let _ = writeln!(f, "{rec}");
+/// Notes when a voice chat began to listen, or ended. `at`: seconds since 1970.
+fn voice_index(s: &Session, at: f64, mut rec: serde_json::Value, ev: &str) {
+    let (path, new) = (files::track(&s.dir.join("voice"), "chunks"), !files::track(&s.dir.join("voice"), "chunks").exists());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        rec["t"] = (at * 1000.0).into();
+        rec["ev"] = ev.into();
+        let _ = write!(f, "{}{}", if new { files::head("chunks") } else { String::new() }, files::line(&rec, 0));
     }
 }
 
@@ -534,13 +534,13 @@ fn voice_stop(s: &mut Session, mut v: Voice, cancel: bool) {
     chats::stop_holder(&v.chat, cancel);
     v.cancel = cancel;
     v.stop_t = Some(Instant::now());
-    voice_index(s, serde_json::json!({"chunk": v.chunk, "chat": v.chat, "end": util::now_s()}));
+    voice_index(s, util::now_s(), serde_json::json!({"chunk": v.chunk, "chat": v.chat}), "ended");
     s.ending.push(v);
 }
 
 /// No change to what this chat heard for QUIET_S (its log is rewritten at most once a second).
 fn quiet(dir: &std::path::Path, chat: &str) -> bool {
-    let p = dir.join("voice").join(format!("{chat}.jsonl"));
+    let p = dir.join("voice").join(format!("{chat}.tcore"));
     match std::fs::metadata(&p).and_then(|m| m.modified()) {
         Ok(t) => t.elapsed().unwrap_or_default().as_secs_f64() >= QUIET_S + 1.0,
         Err(_) => true,

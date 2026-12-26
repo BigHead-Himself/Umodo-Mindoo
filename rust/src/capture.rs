@@ -2,7 +2,7 @@
 //! python\recodoo\capture.py, 2026-12-02).
 //!
 //! Streams, one JSON-lines file each in the session folder, every record with t = milliseconds since the session
-//! clock's origin (capture.json: epoch0); see ..\..\README.md for the layout:
+//! clock's origin (capture.recodoo: from); see ..\..\README.md for the layout:
 //! - screen.mkv: the screen at 10 fps with the mouse pointer (screen.rs, ffmpeg; the processing adds the voice to it)
 //! - voice.flac: the default microphone, 16 kHz mono, every sample (a second ffmpeg; Whisper's word times come from it)
 //! - input.jsonl: keys (down/up, virtual key, the character it typed), mouse buttons (with the window under the
@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
 use crate::screen::{Recorder, Segment};
-use crate::{behind, config, drawdoo, explorer, screen, selection, uia, util, win};
+use crate::{behind, config, drawdoo, explorer, files, screen, selection, uia, util, win};
 
 /// Drawdoo's windows (its see-through layers, its message window) and Mindoo's menu / widget: never the active
 /// window, never listed.
@@ -154,8 +154,7 @@ impl Cap {
             return;
         }
         let Some(s) = self.streams.get(stream) else { return };
-        let mut line = serde_json::to_string(rec).unwrap_or_default();
-        line.push('\n');
+        let line = files::line(rec, files::micros(self.epoch0));
         if let Some(w) = s.w.lock().unwrap().as_mut() {
             let _ = w.write_all(line.as_bytes());
             s.count.fetch_add(1, Ordering::Relaxed);
@@ -662,11 +661,8 @@ fn drawdoo_state(cap: &Cap, p: &mut Poll) {
         rec["objects"] = (b & drawdoo::OBJECTS != 0).into();
         rec["plain"] = (b & drawdoo::PLAIN != 0).into();
         rec["covers"] = (b & drawdoo::COVERS != 0).into();
-        let i = drawdoo::info();
-        for k in ["file", "path"] {
-            if let Some(v) = i.get(k).filter(|v| !v.is_null() && v.as_str() != Some("")) {
-                rec[k] = v.clone();
-            }
+        if let Some(v) = drawdoo::info().get("drawdoo") {
+            rec["drawdoo"] = v.clone();
         }
     }
     cap.put("drawdoo", &rec, false);
@@ -930,7 +926,7 @@ impl Run {
         let video_start = self.video_start.or_else(|| first_screen.and_then(|s| s.video_start(dir))).or_else(|| screen::video_start(dir));
         let voice_start = first_voice.and_then(|s| s.voice_start(dir));
         let info = json!({
-            "epoch0": self.cap.epoch0, "running": running, "ended": if running { Value::Null } else { util::now_s().into() },
+            "epoch0": self.cap.epoch0, "streams": STREAMS, "running": running, "ended": if running { Value::Null } else { util::now_s().into() },
             "monitors": win::monitors(),
             "screen": {"ok": self.screen_ok(), "mode": mode, "mic": mic, "video_start": video_start},
             "voice": {"mic": mic, "file": if first_voice.is_some() { Some("voice.flac") } else { None }, "start": voice_start},
@@ -939,7 +935,7 @@ impl Run {
             "segments": self.segs.iter().map(|s| s.json(dir)).collect::<Vec<_>>(),
             "pauses": self.pauses,
         });
-        let _ = util::write_json(&dir.join("capture.json"), &info);
+        let _ = files::set_capture(dir, &info);
     }
 
     fn start_segment(&mut self) {
@@ -1062,7 +1058,13 @@ fn probe(out: Option<PathBuf>) -> i32 {
 }
 
 fn open_stream(dir: &Path, name: &str) -> Stream {
-    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("{name}.jsonl"))).ok();
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(files::track(dir, name)).ok();
+    let f = f.map(|mut f| {
+        if f.metadata().is_ok_and(|m| m.len() == 0) {
+            let _ = f.write_all(files::head(name).as_bytes());
+        }
+        f
+    });
     Stream { w: Mutex::new(f.map(|f| BufWriter::with_capacity(1 << 16, f))), count: AtomicU64::new(0) }
 }
 
@@ -1073,7 +1075,8 @@ fn run(dir: &Path) -> i32 {
     let cap = Arc::new(Cap {
         dir: dir.to_path_buf(),
         p0: Instant::now(),
-        epoch0: util::now_s(),
+        // (To the microsecond, as it is written down.)
+        epoch0: files::micros(util::now_s()) as f64 / 1e6,
         paused: AtomicBool::new(false),
         stop: AtomicBool::new(false),
         resets: AtomicU32::new(0),
