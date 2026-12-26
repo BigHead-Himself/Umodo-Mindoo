@@ -170,6 +170,10 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
 - 2026-12-25 (same branch): no recording outlives Mindoo. The capture's ffmpegs are in a kill-on-close job
   (`win::Job`), and the capture ends when the daemon that started it is gone (`MINDOO_OWNER`, `win::Watch`).
   tests-manual\runaway_test.py: FAIL on the build of 2026-12-04, PASS now.
+- 2026-12-25 (branch recodoo-behind-snips): what is behind Drawdoo's pictures (a snip, CapsLock & D's picture of the
+  screen) while they hide it: `src\behind.rs` + `behind_thread` in capture.rs, behind.jsonl / behind.md, 🔎 in the timeline,
+  clicks on them ("pin", "behind" records). Needs Drawdoo's `covers` (its branch snip-clipboard); without it nothing is
+  written. tests-manual\behind_test.py.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

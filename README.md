@@ -232,6 +232,18 @@ clipboard is put back. `[selection]` in config.ini.
   "✏️ active: circle-4" lines (and a list in `drawdoos.md`) say which drawing had the active point when, from
   Drawdoo's `selection` events (the last one before the session too), so AI1 knows what "this shape" meant: the
   point marks are not in the recording.
+- **Behind Drawdoo's pictures** (2026-12-25, `rust\src\behind.rs`): a snip, a picture, or CapsLock & D's picture of the
+  whole screen hides the programs from the video, not from the streams. The window in front, the address bar, File
+  Explorer, the clipboard and the keys go on as always (they come from the windows, not from the screen); and while a
+  picture shows (Drawdoo's state bit 256, its places in `covers` of Drawdoo's state.json), `behind.jsonl` gets the windows
+  behind it, only the parts that would show there without it, each with what Windows' UI Automation says is in it (names,
+  values, the text that shows in editors and terminals; at most 900 elements and 2.5 s a window, 4 s in all): when a
+  picture comes or has moved, when the windows behind it change, and every 20 s if something there changed. Never what is
+  in a password field, and only the title of a program in `no_keys_in`. A click on a picture gets the window and element
+  behind it (`"ev": "behind"` in `input.jsonl`); on a sticky object while Drawdoo is off it is marked `"pin"` (the program
+  there got nothing). Afterwards: `behind.md` (each window in full once, then what changed) and 🔎 lines in the timeline.
+  Some programs say little (games, canvases, VS Code's editor without its screen reader mode). `mindoo capture --behind
+  <left> <top> <right> <bottom> [out.json]` looks at a place on the screen now; `rust\tests-manual\behind_test.py`.
 - After the session, **Whisper** (small, on the less busy GPU) gives every word the time it was said
   (`words.md`, to about 0.1 s); the polished sentences get those times too, and `voice.flac` becomes the
   video's sound track.
@@ -358,7 +370,8 @@ subcommands for the processes a recodoo session needs:
      82 ms, worst 155 ms).
   2. `transcript.md`: each polished sentence matched to Whisper's words (`words.rs`: difflib's matching, ported),
      from its first word's start to its last one's end (`[~time]` when nothing matched: the live time).
-  3. `timeline.md` (everything in one list: ✏️ the drawings, ⏸ ▶ the pauses), `drawdoos.md` + `drawdoo-ops.jsonl`
+  3. `timeline.md` (everything in one list: ✏️ the drawings, 🔎 behind Drawdoo's pictures, ⏸ ▶ the pauses), `behind.md`
+     (when a picture covered programs), `drawdoos.md` + `drawdoo-ops.jsonl`
      + `drawdoos\` (when Drawdoo was used), and `frames\` + `frames.md`: screenshots from the video at clicks,
      finished drawings, window changes, the words this / these / those / here, sentences and every 20 s (none
      while paused). When several fall within 1.5 s, the most exact moment is kept; clicks and those words also

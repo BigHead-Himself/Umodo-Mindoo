@@ -18,6 +18,10 @@
 //! - drawdoo.jsonl: Drawdoo's state at each change (running, active, visible, peek, the file open). While it is
 //!   active, clicks are drawing gestures ("dd": 1 in input.jsonl, and no UI Automation lookup, which would only find
 //!   Drawdoo's own window), and its keys never reach raw input (its hooks swallow them)
+//! - behind.jsonl: while Drawdoo shows pictures over the programs (a snip, CapsLock & D's picture of the screen), what is
+//!   behind them: the windows, and the elements in them (behind.rs), when a picture comes or moves, when the windows
+//!   behind change, and every 20 s if anything there changed. Clicks on such a picture get a "behind" record in
+//!   input.jsonl: the window and the element under it; a click on a sticky object while Drawdoo is off is marked "pin"
 //!
 //! Keys typed while a password manager or a Windows credential prompt is in front are logged without the key
 //! ([recodoo] no_keys_in in config.ini).
@@ -45,14 +49,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
 use crate::screen::{Recorder, Segment};
-use crate::{config, drawdoo, explorer, screen, selection, uia, util, win};
+use crate::{behind, config, drawdoo, explorer, screen, selection, uia, util, win};
 
 /// Drawdoo's windows (its see-through layers, its message window) and Mindoo's menu / widget: never the active
 /// window, never listed.
 const SKIP_CLASSES: [&str; 8] =
     ["DrawdooLayer", "Drawdoo", "Mindoo_Menu", "Mindoo_MenuTip", "Progman", "WorkerW", "Shell_TrayWnd", "tooltips_class32"];
 const BROWSERS: [&str; 7] = ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe", "arc.exe"];
-const STREAMS: [&str; 7] = ["input", "mouse", "windows", "browser", "explorer", "clipboard", "drawdoo"];
+const STREAMS: [&str; 8] = ["input", "mouse", "windows", "browser", "explorer", "clipboard", "drawdoo", "behind"];
 const BUTTONS: [(u16, &str, &str); 10] = [
     (0x0001, "L", "down"),
     (0x0002, "L", "up"),
@@ -73,6 +77,13 @@ enum Ctx {
     Browser { hwnd: isize, exe: String },
     /// After `delay` s (0: now).
     Explorer { hwnd: isize, delay: f64 },
+}
+
+/// A click on what may be a picture over the programs, for the thread that knows what is behind.
+struct Click {
+    t: f64,
+    x: i32,
+    y: i32,
 }
 
 struct Stream {
@@ -103,6 +114,9 @@ struct Cap {
     no_keys: Vec<String>,
     clip_n: AtomicU32,
     dd_on: AtomicBool,
+    /// Drawdoo shows pictures over the programs.
+    covered: AtomicBool,
+    clicks: Mutex<Sender<Click>>,
     errors: Mutex<Vec<String>>,
     hwnd: AtomicIsize,
 }
@@ -307,10 +321,16 @@ fn raw_input(cap: &Cap, lp: isize) {
             }
             let mut rec = json!({"t": t, "ev": ev, "btn": btn, "x": x, "y": y});
             if ev == "down" {
-                if cap.dd_on.load(Ordering::SeqCst) {
+                let (on, w) = (cap.dd_on.load(Ordering::SeqCst), win::window_at(x, y));
+                let pin = !on && win::class_name(w) == SKIP_CLASSES[0];
+                if (on || pin) && cap.covered.load(Ordering::SeqCst) {
+                    let _ = cap.clicks.lock().unwrap().send(Click { t, x, y });
+                }
+                if on {
                     rec["dd"] = 1.into(); // a Drawdoo gesture: under the pointer is Drawdoo's own window
+                } else if pin {
+                    rec["pin"] = 1.into(); // on a sticky object (a snip): nothing the program there got
                 } else {
-                    let w = win::window_at(x, y);
                     rec["win"] = w.into();
                     rec["title"] = cut(&win::title(w), 200).into();
                     rec["exe"] = win::window_exe(w).into();
@@ -632,6 +652,7 @@ fn drawdoo_state(cap: &Cap, p: &mut Poll) {
         return;
     }
     p.dd_bits = Some(bits);
+    cap.covered.store(bits.is_some_and(|b| b & drawdoo::COVERS != 0), Ordering::SeqCst);
     cap.dd_on.store(bits.is_some_and(|b| b & drawdoo::ACTIVE != 0), Ordering::SeqCst);
     let mut rec = json!({"t": cap.t(), "running": bits.is_some()});
     if let Some(b) = bits {
@@ -640,6 +661,7 @@ fn drawdoo_state(cap: &Cap, p: &mut Poll) {
         rec["peek"] = (b & drawdoo::PEEK != 0).into();
         rec["objects"] = (b & drawdoo::OBJECTS != 0).into();
         rec["plain"] = (b & drawdoo::PLAIN != 0).into();
+        rec["covers"] = (b & drawdoo::COVERS != 0).into();
         let i = drawdoo::info();
         for k in ["file", "path"] {
             if let Some(v) = i.get(k).filter(|v| !v.is_null() && v.as_str() != Some("")) {
@@ -756,6 +778,132 @@ fn context_thread(cap: Arc<Cap>, rx: Receiver<Ctx>) {
     }
 }
 
+// --- behind Drawdoo's pictures -----------------------------------------------------------------------------------
+
+/// Looks at what is behind the pictures Drawdoo shows (behind.rs): on a thread of its own, since a look can take
+/// seconds. Never more than a fifth of the time.
+fn behind_thread(cap: Arc<Cap>, rx: Receiver<Click>) {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let mut looker = None;
+    /// The pictures' places and the windows behind them; looked at when it changes.
+    type Seen = (Vec<Value>, Vec<behind::Win>);
+    /// Where they are, whatever the titles say (one with a spinner in it changes all the time).
+    fn places(s: &Seen) -> (Vec<Value>, Vec<(isize, behind::Rect)>) {
+        (s.0.clone(), s.1.iter().map(|w| (w.hwnd, w.rect)).collect())
+    }
+    let mut before = None;
+    let mut last: Option<(Seen, Vec<Value>, Instant, Duration)> = None;
+    let mut resets = 0u32;
+    // Clicks not answered yet (before the first look).
+    let mut clicks: Vec<Click> = Vec::new();
+    loop {
+        let click = match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(c) => Some(c),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if cap.stop.load(Ordering::SeqCst) && click.is_none() {
+            break;
+        }
+        let r = cap.resets.load(Ordering::SeqCst);
+        if r != resets {
+            resets = r;
+            last = None;
+        }
+        if cap.paused.load(Ordering::SeqCst) {
+            continue;
+        }
+        if !cap.covered.load(Ordering::SeqCst) {
+            before = None;
+            clicks.clear();
+            if last.take().is_some() {
+                cap.put("behind", &json!({"t": cap.t(), "covers": []}), false);
+            }
+            continue;
+        }
+        let clicked = click.is_some();
+        clicks.extend(click);
+        let answer = |clicks: &mut Vec<Click>, covers: &[Value], looked: &[Value]| {
+            for c in clicks.drain(..) {
+                let Some(cover) = behind::cover_at(covers, c.x, c.y) else { continue };
+                if let Some(mut rec) = behind::at(looked, c.x, c.y) {
+                    rec["cover"] = cover.clone();
+                    rec["t"] = c.t.into();
+                    rec["ev"] = "behind".into();
+                    cap.put("input", &rec, false);
+                }
+            }
+        };
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let (true, Some((seen, looked, ..))) = (clicked, &last) {
+                answer(&mut clicks, &seen.0, looked);
+                return;
+            }
+            let covers: Vec<Value> = drawdoo::covers().iter().map(|c| json!({"what": c["what"], "name": c["name"], "rect": c["rect"]})).collect();
+            let rects: Vec<behind::Rect> = covers.iter().filter_map(|c| serde_json::from_value(c["rect"].clone()).ok()).collect();
+            if rects.is_empty() {
+                return;
+            }
+            let now: Seen = (covers, behind::windows(&rects));
+            // Not while a picture or a window moves: once it is where it was a quarter of a second ago.
+            let still = before.as_ref() == Some(&places(&now));
+            before = Some(places(&now));
+            let due = match &last {
+                None => true,
+                Some((was, _, at, took)) => {
+                    // A title alone: no hurry.
+                    let wait = if places(was) != places(&now) { 1 } else if *was != now { 10 } else { 20 };
+                    at.elapsed() >= Duration::from_secs(wait).max(*took * 5)
+                }
+            };
+            if !due || !(still || last.is_none()) {
+                return;
+            }
+            if looker.is_none() {
+                looker = behind::Looker::new();
+            }
+            let Some(l) = &looker else { return };
+            let (t, t0) = (cap.t(), Instant::now());
+            let looked = l.look(&now.1, &cap.no_keys);
+            let took = t0.elapsed();
+            // What is as it was is not written again ("same").
+            let old = last.as_ref().map(|l| l.1.clone()).unwrap_or_default();
+            let mut news = last.as_ref().is_none_or(|l| l.0.0 != now.0 || l.1.len() != looked.len());
+            let written: Vec<Value> = looked
+                .iter()
+                .map(|w| {
+                    let mut w = w.clone();
+                    let o = old.iter().find(|o| o["hwnd"] == w["hwnd"]);
+                    if o.is_some_and(|o| o["elements"] == w["elements"] && o["title"] == w["title"]) {
+                        news |= o.is_some_and(|o| o["rect"] != w["rect"]);
+                        if let Some(m) = w.as_object_mut() {
+                            m.remove("elements");
+                        }
+                        w["same"] = true.into();
+                    } else {
+                        news = true;
+                    }
+                    w
+                })
+                .collect();
+            if news {
+                cap.put("behind", &json!({"t": t, "ms": took.as_millis() as u64, "covers": now.0, "windows": written}), false);
+            }
+            answer(&mut clicks, &now.0, &looked);
+            last = Some((now, looked, Instant::now(), took));
+        }));
+        if res.is_err() {
+            cap.error("behind", "panic");
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    drop(looker);
+    if init.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+}
+
 // --- the session ---------------------------------------------------------------------------------------------------
 
 struct Run {
@@ -846,6 +994,9 @@ pub fn main(args: &[String]) -> i32 {
     if args.first().map(|s| s.as_str()) == Some("--probe") {
         return probe(args.get(1).map(PathBuf::from));
     }
+    if args.first().map(|s| s.as_str()) == Some("--behind") {
+        return behind::probe(&args[1..]);
+    }
     let Some(folder) = args.first() else { return 2 };
     let dir = PathBuf::from(folder);
     let _ = std::fs::create_dir_all(dir.join("clipboard"));
@@ -918,6 +1069,7 @@ fn open_stream(dir: &Path, name: &str) -> Stream {
 fn run(dir: &Path) -> i32 {
     win::dpi_aware();
     let (tx, rx) = mpsc::channel();
+    let (click_tx, click_rx) = mpsc::channel();
     let cap = Arc::new(Cap {
         dir: dir.to_path_buf(),
         p0: Instant::now(),
@@ -932,6 +1084,8 @@ fn run(dir: &Path) -> i32 {
         no_keys: config::setting_list("recodoo", "no_keys_in"),
         clip_n: AtomicU32::new(0),
         dd_on: AtomicBool::new(false),
+        covered: AtomicBool::new(false),
+        clicks: Mutex::new(click_tx),
         errors: Mutex::new(Vec::new()),
         hwnd: AtomicIsize::new(0),
     });
@@ -949,6 +1103,10 @@ fn run(dir: &Path) -> i32 {
         std::thread::Builder::new().name("context".into()).spawn({
             let c = cap.clone();
             move || context_thread(c, rx)
+        }),
+        std::thread::Builder::new().name("behind".into()).spawn({
+            let c = cap.clone();
+            move || behind_thread(c, click_rx)
         }),
     ];
     let mut run = Run { cap: cap.clone(), rec: Recorder::new(dir), segs: Vec::new(), pauses: Vec::new(), video_start: None };

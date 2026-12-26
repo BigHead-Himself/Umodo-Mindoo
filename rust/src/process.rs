@@ -41,7 +41,7 @@ use serde_json::{Map, Value, json};
 
 use crate::util::{cut, jsonl, show, truthy};
 use crate::words::{fmt_t, match_words, norm};
-use crate::{accounts, ai2, config, drawdoo, github, screen, targets, util, win};
+use crate::{accounts, ai2, behind, config, drawdoo, github, screen, targets, util, win};
 
 /// Drawdoo operations that change what is drawn (a frame is taken once each is done)
 const DRAWN: [&str; 21] = [
@@ -1039,7 +1039,14 @@ impl Session {
         let frames = self.frames(&inputs, &windows, &speech, &dd);
         let elements: HashMap<String, Value> =
             inputs.iter().filter(|r| r["ev"] == "element").map(|r| (r["t"].to_string(), r["el"].clone())).collect();
+        // What was under a click on one of Drawdoo's pictures (behind.rs).
+        let under: HashMap<String, &Value> = inputs.iter().filter(|r| r["ev"] == "behind").map(|r| (r["t"].to_string(), r)).collect();
         let mut ev: Vec<(f64, String)> = Vec::new();
+        let _ = std::fs::remove_file(self.dir.join("behind.md"));
+        if let Some((md, lines)) = behind::report(&jsonl(&self.dir.join("behind.jsonl")), &fmt_t) {
+            let _ = util::write_text(&self.dir.join("behind.md"), &md);
+            ev.extend(lines);
+        }
         for (a, b) in &dd.intervals {
             ev.push((
                 *a,
@@ -1134,6 +1141,11 @@ impl Session {
             if truthy(&r["dd"]) || dd.on(t) {
                 continue; // a Drawdoo gesture: the ✏️ lines say what it drew
             }
+            if truthy(&r["pin"]) {
+                let what = behind::click_words(under.get(&r["t"].to_string()).copied().unwrap_or(&Value::Null));
+                ev.push((t, format!("🖱 {} click at ({}, {}) {what}", show(&r["btn"]), show(&r["x"]), show(&r["y"]))));
+                continue;
+            }
             let el = elements.get(&r["t"].to_string()).cloned().unwrap_or(Value::Null);
             let mut what = String::new();
             let (name, typ) = (el["name"].as_str().unwrap_or(""), el["type"].as_str().unwrap_or(""));
@@ -1211,7 +1223,8 @@ impl Session {
                  when its first word was said to when its last one ended, from Whisper's word times; words.md has every word's \
                  time), 🪟 window in front, 🌐 address bar, 📁 File Explorer (active tab), 🖱 click (with the UI element under \
                  it), ⌨ typing and shortcuts, 📋 clipboard, ✏️ a drawing made with Drawdoo over the screen (drawdoos.md: the \
-                 drawings and what they point at), ⏸ ▶ the user paused the recording and went on, 🎞 frame.",
+                 drawings and what they point at), 🔎 the programs behind a picture Drawdoo showed over them (behind.md: what was \
+                 in them), ⏸ ▶ the user paused the recording and went on, 🎞 frame.",
                 self.id(),
                 self.info["start_local"].as_str().unwrap_or("")
             ),

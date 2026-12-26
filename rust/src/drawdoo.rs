@@ -7,7 +7,7 @@
 //! them), and clicks while it is on are drawing gestures, not clicks on programs.
 //!
 //! - state(recording): its state bits now (1 on, 2 shown, 4 peeking, 8 has objects, 16 glitch pixels, 32 names,
-//!   64 scribbles, 128 plain strokes shown for a recording); None when it isn't running. recording=true (the capture,
+//!   64 scribbles, 128 plain strokes shown for a recording, 256 pictures cover something: `covers`); None when it isn't running. recording=true (the capture,
 //!   five times a second) also tells it a recodoo records: for 2.5 s after each, everyone sees plain strokes, so the
 //!   video never shows its artistic looks (F5 glitch pixels, F6 scribbles); the looks come back after.
 //! - recording_ended(): the looks back at once (the capture, once the screen recorder has stopped or paused)
@@ -25,6 +25,7 @@ pub const VISIBLE: u32 = 2;
 pub const PEEK: u32 = 4;
 pub const OBJECTS: u32 = 8;
 pub const PLAIN: u32 = 128;
+pub const COVERS: u32 = 256;
 
 const MSG_CMD: u32 = 0x8541;
 
@@ -32,8 +33,22 @@ fn send(cmd: usize) -> Option<u32> {
     send_with(cmd, 0)
 }
 
+/// Its message window. Tests: MINDOO_DRAWDOO_PID names a Drawdoo of their own beside the user's (with
+/// MINDOO_DRAWDOO_DIR, where its state.json is).
+fn window() -> isize {
+    let Some(pid) = std::env::var("MINDOO_DRAWDOO_PID").ok().and_then(|p| p.parse::<u32>().ok()) else { return win::find_window("Drawdoo") };
+    let class = win::wide("Drawdoo");
+    let mut h = std::ptr::null_mut();
+    loop {
+        h = unsafe { W::FindWindowExW(std::ptr::null_mut(), h, class.as_ptr(), std::ptr::null()) };
+        if h.is_null() || win::window_pid(h as isize) == pid {
+            return h as isize;
+        }
+    }
+}
+
 fn send_with(cmd: usize, lparam: isize) -> Option<u32> {
-    let h = win::find_window("Drawdoo");
+    let h = window();
     if h == 0 {
         return None;
     }
@@ -82,6 +97,9 @@ pub fn wait_plain(timeout: Duration) -> bool {
 }
 
 pub fn app_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("MINDOO_DRAWDOO_DIR") {
+        return PathBuf::from(d);
+    }
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Users\Anon\AppData\Local"))
@@ -92,6 +110,12 @@ pub fn app_dir() -> PathBuf {
 /// Its state.json ({} when there is none).
 pub fn info() -> serde_json::Value {
     util::read_json(&app_dir().join("state.json")).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// The pictures it shows over the programs now (its state.json; state bit 256 while there are any, 2026-12-25): each
+/// {id, name, what: "screen" (CapsLock & D's picture of the screen) / "snip" / "picture", rect, file}.
+pub fn covers() -> Vec<serde_json::Value> {
+    info()["covers"].as_array().cloned().unwrap_or_default()
 }
 
 // --- after the session (the processing) ----------------------------------------------------------------------------

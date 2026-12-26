@@ -13,6 +13,7 @@
 
 mod accounts;
 mod ai2;
+mod behind;
 mod capture;
 mod chats;
 mod config;

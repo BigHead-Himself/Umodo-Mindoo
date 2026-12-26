@@ -20,6 +20,9 @@ Session {{SESSION}}, started {{START}}, {{DURATION}} s long.
   window and UI element under a shape's centre or an arrow's head), and what was drawn when. The drawings
   are in the frames (a frame is taken as each one is finished). `drawdoo-ops.jsonl` and `drawdoos\` hold
   the full detail.
+- `behind.md` (only when there was one) - what was behind a picture Drawdoo showed over the programs (a snip pinned on
+  the screen, or a picture of the whole screen the user drew on): the windows there and the texts, buttons and fields in
+  them, with their places on the screen, from Windows itself (the video and the frames show only the picture).
 - `transcript.md` - what the user said, sentence by sentence, as Claude Code's voice mode heard it (the best
   text; still expect mis-heard words). Times `[start–end]` come from Whisper's word times; `[~time]` marks a
   sentence timed only by the live transcription (about 1 s late). Chunks overlap by about a second, so a
@@ -33,7 +36,7 @@ Session {{SESSION}}, started {{START}}, {{DURATION}} s long.
   pointer, `-crop.jpg`). Open the ones that matter with the Read tool: the crops are cheaper and more
   readable when you only need what was clicked or pointed at.
 - `input.jsonl`, `mouse.jsonl` (`[t, x, y]` of the pointer while it moves), `windows.jsonl`, `browser.jsonl`,
-  `explorer.jsonl`, `clipboard.jsonl` (+ `clipboard\`), `words.jsonl` - the raw streams (t = milliseconds
+  `explorer.jsonl`, `clipboard.jsonl` (+ `clipboard\`), `behind.jsonl`, `words.jsonl` - the raw streams (t = milliseconds
   from the start), only if you need more detail.
 - `selection.txt` (+ `selection.png`; only when there is one) - what the user had selected (copied) in the
   window in front when they started the session: often what "this" means at the start. `session.json` says
@@ -67,6 +70,11 @@ touches its topic. Words the speech recognition often gets wrong are in
   drew; yellow on their screen, but the point marks are not in the recording). "This shape", "this one",
   "this arrow" or "make it bigger" said while one is active usually mean that drawing: name it, say what it
   marks (drawdoos.md, its frame), and that it was the active one then.
+- 🔎 lines say which programs were behind a picture Drawdoo showed over them; behind.md says what was in them. What the
+  user sees and talks about is the picture (the frames show it), usually of those same programs a moment before: use
+  behind.md for exact names, texts and which program and control it is, by the place on the screen, and mind that the
+  program may have changed since the picture was taken, and that a snip may have been moved away from what it shows. A
+  click "on the snip" did nothing in the program behind it.
 - The user thinks aloud. Drop what they took back or abandoned ("do X... no, better Y" -> only Y) and side
   remarks that are not part of the task. If they changed their mind, keep the final version.
 - Typing, copied text and URLs can carry exact names, paths, errors or values AI2 needs: quote them exactly
