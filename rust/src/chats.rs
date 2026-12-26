@@ -1,8 +1,8 @@
 //! The chats: ghost Claude Code chats, each in a headless console of its own, used for one recording each
-//! (as python\s2t\chats.py).
+//! (as the Python version did).
 //!
 //! A chat is `conhost.exe --headless claude ...` (no window anywhere, so starting one never shows or activates
-//! anything): `[tidydoo] chat_model` / `chat_effort` (Haiku, low) on the account with the most usage left, the
+//! anything): tidydoo/chat-model, tidydoo/chat-effort (Haiku, low) on the account with the most usage left, the
 //! session settings in ..\settings.json (voice hold-to-talk with autoSubmit, notifications off, only the mod in
 //! ..\mod), CLAUDE_CODE_SKIP_PROMPT_HISTORY (no transcript), no MCP servers. Its mod reports in state\<id>.txt and
 //! does what state\<id>.role says with the transcript.

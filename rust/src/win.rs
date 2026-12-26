@@ -165,7 +165,7 @@ pub fn scale_at(x: i32, y: i32) -> f32 {
     }
 }
 
-/// Every screen: rect, work area, primary, dpi (session.json).
+/// Every screen: rect, work area, primary, dpi.
 pub fn monitors() -> serde_json::Value {
     unsafe extern "system" fn cb(mon: G::HMONITOR, _: G::HDC, _: *mut F::RECT, lp: F::LPARAM) -> windows_sys::core::BOOL {
         let out = unsafe { &mut *(lp as *mut Vec<serde_json::Value>) };

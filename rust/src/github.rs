@@ -280,7 +280,7 @@ pub fn menu_items(project: &str) -> Vec<BranchItem> {
     items
 }
 
-/// `git fetch` (so branches made on GitHub show), at most every [github] fetch_minutes per repository.
+/// `git fetch` (so branches made on GitHub show), at most every github/fetch-minutes per repository.
 fn maybe_fetch(r: &Repo, path: &Path) {
     let every = config::setting_num("github/fetch-minutes");
     if every <= 0.0 {
@@ -1455,7 +1455,7 @@ fn recodoo_drafts(folder: &Path, meta: &Value, g: &Value, with_context: bool, sh
 }
 
 /// The parent issue's draft (the Summary and the parent section; classic: the intro and the Context), when the
-/// recodoo files at least [github] parent_min new ones in the repository of `g`.
+/// recodoo files at least github/parent-min new ones in the repository of `g`.
 fn parent_draft(folder: &Path, meta: &Value, g: &Value, new_ones: usize, shortened: &mut Vec<String>) -> Option<Draft> {
     let min = config::setting_num("github/parent-min");
     if min <= 0.0 || (new_ones as f64) < min {
@@ -2473,7 +2473,7 @@ mod tests {
         assert!(gh_repos(&json!({"repos": []})).is_empty());
     }
 
-    /// AI1's entries and the pairs with a chosen branch (the ones of AUTO branches need the user's [repo ...] list:
+    /// AI1's entries and the pairs with a chosen branch (the ones of AUTO branches need the settings' repositories:
     /// `several_repositories`).
     #[test]
     fn entries_go_with_their_pairs() {

@@ -23,6 +23,10 @@ pub fn root() -> &'static Path {
         if let Some(r) = std::env::var_os("MINDOO_ROOT").filter(|r| !r.is_empty()) {
             return PathBuf::from(r);
         }
+        if cfg!(test) {
+            // The prompts of the repository, not the installed ones.
+            return Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap_or(Path::new("")).into();
+        }
         let installed = std::env::current_exe().ok().and_then(|exe| {
             let bin = exe.parent()?;
             let root = bin.parent()?;
@@ -55,6 +59,9 @@ pub fn test() -> bool {
 pub fn state() -> PathBuf {
     if let Some(s) = std::env::var_os("S2T_STATE") {
         return PathBuf::from(s);
+    }
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("mindoo-state-{}", std::process::id()));
     }
     root().join(if test() { "state-test" } else { "state" })
 }

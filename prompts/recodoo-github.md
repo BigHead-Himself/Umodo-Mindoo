@@ -15,7 +15,7 @@ this PC:
 
 {{ISSUES}}
 
-Put what this asks for into recodoo.json as one object, `"github": {"repos": [{"repo": "<owner/name>", ...}]}`:
+Put what this asks for into `_.recodoo` under one key, `"mindoo:github": {"repos": [{"repo": "<owner/name>", ...}]}`:
 {{ENTRIES}} You never touch GitHub yourself: Mindoo does, after you.
 
 === ai1-entries-one
@@ -68,7 +68,7 @@ things done in this session only go into commits, not into issues. So:
   `{"request": 2, "title": "<the issue's title, under 70 characters>", "type": "Bug" | "Feature" | "Task", "later": false}`.
   `request` is the request's number (`### Request <n>`). `later`: true when the user wants it filed for later rather than
   done in this session (Mindoo then tells the chat that carries the recodoo out to leave it).
-- Write the requests as requests: what Mindoo does with them (filing, commenting) goes only in the "github" object.
+- Write the requests as requests: what Mindoo does with them (filing, commenting) goes only under `mindoo:github`.
 - The open issues are in `{{OPEN_ISSUES}}` (read it). When a request is one of them again, don't file a duplicate:
   `{"request": 3, "existing": 7}` makes Mindoo add the request to #7 as a comment.
 - Nothing worth tracking: `"issues": []`.
@@ -131,7 +131,7 @@ issue), then `git fetch` and switch to it.
 
 === issues-review
 - Issues: drafted, not filed yet ({{WHY}}). Before anything else, show the user `{{DRAFTS}}` (titles, texts,
-  screenshots) and ask. Once they agree (after changing recodoo.json's `issues` under `github` or the requests if they want),
+  screenshots) and ask. Once they agree (after changing the `issues` under `mindoo:github` in `_.recodoo` or the requests if they want),
   file them with `"{{MINDOO}}" gh post-recodoo "{{FOLDER}}"`; if they don't want them, go on without.
 
 === issues-none

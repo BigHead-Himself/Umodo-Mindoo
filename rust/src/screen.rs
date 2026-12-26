@@ -95,7 +95,7 @@ pub fn dshow_audio_devices() -> Vec<(String, String)> {
     out
 }
 
-/// (name, the DirectShow input to use) per config [recodoo] audio: default / off / a device name.
+/// (name, the DirectShow input to use) for the setting recodoo/audio: default / off / a device name.
 pub fn microphone(devices: &mut Option<Vec<(String, String)>>) -> (String, String) {
     let want = config::setting("recodoo/audio");
     if want.eq_ignore_ascii_case("off") {
@@ -244,7 +244,7 @@ impl Recorder {
         Ok(p)
     }
 
-    /// Segment n: the microphone (unless [recodoo] audio is off), then the screen: the GPU path, else the CPU one
+    /// Segment n: the microphone (unless recodoo/audio is off), then the screen: the GPU path, else the CPU one
     /// (1.5 s each to see it keeps running).
     pub fn start(&mut self, n: u32) -> Segment {
         let (sv, sl, vf, vl) = names(n);

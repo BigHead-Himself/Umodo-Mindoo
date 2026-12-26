@@ -23,7 +23,7 @@ Until the recodoo is filed, only read the session and write in {{OUT}}: change n
 === single-finish
 ## Then: file the recodoo, and carry it out
 
-Once recodoo.md and recodoo.json are written:
+Once recodoo.md and _.recodoo are written:
 
 1. File the recodoo with this command (it makes the recodoo's folder under O:\Mindoos, `<PROJECT>__<name>`,
    with recodoo-#####.md, its screenshots and start-ai2.cmd, and prints three lines: `folder:`, `recodoo:` and
@@ -31,9 +31,9 @@ Once recodoo.md and recodoo.json are written:
    - Bash: `"{{MINDOO}}" process --file "{{RAW}}"`
    - PowerShell: `& "{{MINDOO}}" process --file "{{RAW}}" | Out-String` (the pipe makes PowerShell wait for it)
 
-   The same three paths are written to `{{OUT}}\filed.json`. If the command prints `error:`, tell the user what
+   (`{{RAW}}\_.recodoo` then also names the folder: `mindoo:recodoo`.) If the command prints `error:`, tell the user what
    it says and stop. It may also print `command:` lines: the commands of the user's trigger words you listed in
-   recodoo.json (see step 3), and `issue:` lines (GitHub issues Mindoo filed from your recodoo.json "github") or an
+   _.recodoo (see step 3), and `issue:` lines (GitHub issues Mindoo filed from its `mindoo:github`) or an
    `issues-review:` / `issues-failed:` line (drafts not filed yet: the filed recodoo's GitHub section says what to do).
 2. Say in one or two lines what you filed (the recodoo's number, title and project).
 3. Carry the task out now, as the user's own request in this chat: follow the filed recodoo-#####.md (the

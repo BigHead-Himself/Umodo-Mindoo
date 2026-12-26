@@ -277,7 +277,7 @@ fn kind_of(project: &str) -> Kind {
     }
 }
 
-/// The project list: AUTO and [recodoo] projects, each with its icon.
+/// The project list: AUTO and the settings' projects, each with its icon.
 pub fn project_items() -> Vec<ListItem> {
     modes::projects().into_iter().map(|p| ListItem { kind: Some(kind_of(&p)), label: p, ..Default::default() }).collect()
 }

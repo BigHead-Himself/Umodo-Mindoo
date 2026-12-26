@@ -2,14 +2,14 @@
 //!
 //! On: a session folder in the staging dir on C: (yyyy-mm-dd__hh-mm-ss-mmm), the capture process (screen +
 //! microphone, input, windows, URLs, Explorer, clipboard) and the voice: a ready dictation chat with role=recodoo
-//! holds Space and its mod logs what is said into voice\<chat>.jsonl. A chat records one chunk: every
-//! voice_chunk_minutes, at a pause, the next chat starts and the previous one stops a second later.
+//! holds Space and its mod logs what is said into voice\<chat>.tcore. A chat records one chunk: every
+//! recodoo/voice-chunk-minutes, at a pause, the next chat starts and the previous one stops a second later.
 //! Pause: the voice chunk ends and the capture is told to pause (<session>\pause); Continue: a new chunk, the file
-//! goes. Pauses are listed in session.json.
+//! goes. Pauses are listed in _.recodoo.
 //! Off: the voice stops, then the capture; once the last chat has handed in its transcript the processing (Whisper,
 //! timeline, frames, the move to O:, AI1, the recodoo folder) runs as a process of its own.
-//! The menu's choices (project/branch pairs, name, Dual Stage, AI1's and AI2's models and efforts) and the selection at the start go into session.json
-//! and selection.*.
+//! The menu's choices (project/branch pairs, name, Dual Stage, AI1's and AI2's models and efforts) and the selection at the
+//! start go into _.recodoo and selection.*.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -382,7 +382,7 @@ impl Recodoo {
             let why = if s.cap.try_wait().ok().flatten().is_some() {
                 Some("the capture process ended by itself")
             } else if rec_s > config::setting_num("recodoo/max-minutes") * 60.0 {
-                Some("max_minutes reached")
+                Some("it reached recodoo/max-minutes")
             } else {
                 None
             };

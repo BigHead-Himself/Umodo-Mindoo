@@ -2,8 +2,8 @@
 //! several projects, or several branches, in one go. Either half of a pair can be AUTO: AI1 then chooses that half, and
 //! what the user chose stays as it is.
 //!
-//! session.json `targets` holds the menu's pairs; recodoo.json `targets` the same pairs with every AUTO project filled
-//! in, and `projects` the projects, each once. The folder is `<project1>_<project2>_...__<name>`.
+//! `targets` holds them (in files: `places`): in the session's _.recodoo the menu's pairs, in the finished recodoo's the same
+//! with every AUTO project filled in, and `projects` the projects, each once. The folder is `<project1>_<project2>_...__<name>`.
 
 use serde_json::{Value, json};
 
@@ -37,30 +37,25 @@ impl Target {
     }
 }
 
-/// The pairs of a session.json or recodoo.json, never none: `targets`, else the one pair of a file from before
-/// 2026-12-25 (`project` and `branch`).
+/// The pairs of a session or a recodoo, never none.
 pub fn of(info: &Value) -> Vec<Target> {
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     let v: Vec<Target> = info["targets"].as_array().map(|a| a.iter().map(|t| Target::new(&s(&t["project"]), &s(&t["branch"]))).collect()).unwrap_or_default();
-    if v.is_empty() { vec![Target::new(&s(&info["project"]), &s(&info["branch"]))] } else { v }
+    if v.is_empty() { vec![Target::default()] } else { v }
 }
 
 pub fn to_json(ts: &[Target]) -> Value {
     ts.iter().map(|t| json!({"project": t.project, "branch": t.branch})).collect::<Vec<_>>().into()
 }
 
-/// AI1's projects (its recodoo.json: `projects`, or one `project`).
+/// The projects that AI1 wrote into its _.recodoo.
 pub fn ai1_projects(meta: &Value) -> Vec<String> {
-    match (&meta["projects"], &meta["project"]) {
-        (Value::Array(a), _) => a.iter().map(|p| p.as_str().unwrap_or("").trim().to_string()).collect(),
-        (Value::String(p), _) | (_, Value::String(p)) => vec![p.trim().to_string()],
-        _ => Vec::new(),
-    }
+    meta["projects"].as_array().into_iter().flatten().map(|p| p.as_str().unwrap_or("").trim().to_string()).collect()
 }
 
 /// The pairs with their AUTO projects filled in from AI1's: the ones the user chose stay; the others of AI1's list, in
 /// its order, go into the AUTO ones in theirs. An AUTO pair AI1 has no project for (UNKW, or none left) is left out,
-/// unless nothing would remain. `known`: [recodoo] projects, for the spelling (anything else is UNKW).
+/// unless nothing would remain. `known`: the settings' projects, for the spelling (anything else is UNKW).
 pub fn resolve(ts: &[Target], ai1: &[String], known: &[String]) -> Vec<Target> {
     let canon = |p: &str| known.iter().find(|k| k.eq_ignore_ascii_case(p.trim())).cloned().unwrap_or_else(|| UNKNOWN.into());
     let mut rest: Vec<String> = ai1.iter().map(|p| canon(p)).collect();
@@ -102,7 +97,7 @@ pub fn prefix(projects: &[String]) -> String {
     projects.join("_")
 }
 
-/// What AI1 is told about recodoo.json's `projects` ({{TARGETS}} in recodoo-ai1.md; the wording:
+/// What AI1 is told about the `places` it writes ({{TARGETS}} in recodoo-ai1.md; the wording:
 /// prompts\recodoo-projects.md).
 pub fn ai1_text(ts: &[Target]) -> String {
     let all = std::fs::read_to_string(config::prompts().join("recodoo-projects.md")).unwrap_or_default();
@@ -142,14 +137,12 @@ mod tests {
     }
 
     #[test]
-    fn pairs_of_new_and_old_sessions() {
+    fn pairs_of_a_session() {
         let ts = vec![Target::new("UMOD-Core", "me/core:x"), Target::new("AUTO", "+new")];
         assert_eq!(of(&json!({"targets": to_json(&ts)})), ts);
         assert!(ts[1].auto_project() && ts[1].pick() == Pick::New);
-        assert_eq!(of(&json!({"project": "META", "branch": ""})), vec![Target::new("META", "")]);
         assert_eq!(of(&json!({})), vec![Target::default()]);
         assert_eq!(ai1_projects(&json!({"projects": ["A", " B "]})), ["A", "B"]);
-        assert_eq!(ai1_projects(&json!({"project": "A"})), ["A"]);
         assert!(ai1_projects(&json!({})).is_empty());
     }
 
@@ -185,7 +178,7 @@ mod tests {
     #[test]
     fn what_ai1_is_told() {
         assert!(ai1_text(&[Target::default()]).contains("exactly one"));
-        assert!(ai1_text(&[Target::new("META", "")]).contains("`[\"META\"]`"));
+        assert!(ai1_text(&[Target::new("META", "")]).contains("the title `META`"));
         let t = ai1_text(&[Target::new("UMOD-Core", "me/core:fix-x"), Target::new("", "+new"), Target::new("UMOD-Web", "")]);
         assert!(t.contains("3 project/branch pairs") && !t.contains("{{"), "{t}");
         assert!(t.contains("1. `UMOD-Core`, on branch `fix-x` of `me/core`\n") && t.contains("2. AUTO (you choose it), on a new branch\n") && t.contains("3. `UMOD-Web`\n"), "{t}");

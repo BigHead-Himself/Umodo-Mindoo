@@ -1,5 +1,5 @@
 //! `mindoo hold <pid> <stop file> [max seconds]`: holds Space in a chat's console without a window or the
-//! keyboard (voice mode's hold-to-talk), as python\s2t\hold.py did.
+//! keyboard (voice mode's hold-to-talk), as the Python version did.
 //!
 //! Attaches to the console of the process `pid` (the claude of a chat) and writes a Space key event into its
 //! input every 30 ms: voice mode starts after 5 events at most 120 ms apart and stops 200 ms after the last.

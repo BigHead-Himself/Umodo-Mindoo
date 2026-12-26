@@ -1,30 +1,31 @@
 //! Recodoo capture: `mindoo capture <session folder>`, one process per session, until <folder>\stop (the port of
 //! python\recodoo\capture.py, 2026-12-02).
 //!
-//! Streams, one JSON-lines file each in the session folder, every record with t = milliseconds since the session
-//! clock's origin (capture.recodoo: from); see ..\..\README.md for the layout:
+//! What it records, in the session folder. A track (`*.tcore`, Umodo's format track/1) has one record per line; what each
+//! kind holds is in kinds.md of Umodo-Core's formats:
 //! - screen.mkv: the screen at 10 fps with the mouse pointer (screen.rs, ffmpeg; the processing adds the voice to it)
 //! - voice.flac: the default microphone, 16 kHz mono, every sample (a second ffmpeg; Whisper's word times come from it)
-//! - input.jsonl: keys (down/up, virtual key, the character it typed), mouse buttons (with the window under the
+//! - input.tcore: keys (down/up, their names, the characters they typed), mouse buttons (with the window under the
 //!   pointer) and the wheel, from Raw Input (delivered to our own window: never slows the user's input down);
 //!   "element" records: what UI Automation says was under each click (name, control type, bounds); "pause" /
 //!   "continue" records
-//! - mouse.jsonl: [t, x, y] of the pointer, 30 times a second while it moves
-//! - windows.jsonl: the window in front (title, program, class, position) at each change; "list" records: the
+//! - mouse.tcore: [x, y] of the pointer, 30 times a second while it moves
+//! - windows.tcore: the window in front (title, program, class, position) at each change; "list" records: the
 //!   visible windows
-//! - browser.jsonl: the address bar of the browser in front (Chrome, Edge, Firefox, ...)
-//! - explorer.jsonl: the folder and the selected files of the File Explorer tab in front (the ACTIVE tab)
-//! - clipboard.jsonl (+ clipboard\*.png, *.txt): what was copied, by which program
-//! - drawdoo.jsonl: Drawdoo's state at each change (running, active, visible, peek, the file open). While it is
-//!   active, clicks are drawing gestures ("dd": 1 in input.jsonl, and no UI Automation lookup, which would only find
+//! - browser.tcore: the address bar of the browser in front (Chrome, Edge, Firefox, ...)
+//! - explorer.tcore: the folder and the selected files of the File Explorer tab in front (the ACTIVE tab)
+//! - clipboard.tcore (+ clipboard\*.png, *.txt): what was copied, by which program
+//! - drawdoo.tcore: Drawdoo's state at each change (running, on, shown, peek, the drawdoo open). While it is
+//!   on, clicks are drawing gestures ("drawing" in input.tcore, and no UI Automation lookup, which would only find
 //!   Drawdoo's own window), and its keys never reach raw input (its hooks swallow them)
-//! - behind.jsonl: while Drawdoo shows pictures over the programs (a snip, CapsLock & D's picture of the screen), what is
+//! - behind.tcore: while Drawdoo shows pictures over the programs (a snip, CapsLock & D's picture of the screen), what is
 //!   behind them: the windows, and the elements in them (behind.rs), when a picture comes or moves, when the windows
 //!   behind change, and every 20 s if anything there changed. Clicks on such a picture get a "behind" record in
-//!   input.jsonl: the window and the element under it; a click on a sticky object while Drawdoo is off is marked "pin"
+//!   input.tcore: the window and the element under it; a click on a sticky object while Drawdoo is off is "sticky"
+//! - capture.recodoo: from when to when, the recordings with their beginnings, the pauses, the microphone, the screens
 //!
 //! Keys typed while a password manager or a Windows credential prompt is in front are logged without the key
-//! ([recodoo] no_keys_in in config.ini).
+//! (the setting recodoo/no-keys-in).
 //!
 //! Pause (<folder>\pause, written by the daemon): nothing is written to the streams, and the screen and microphone
 //! recordings end; Continue starts them again as a new segment (screen.rs), and everything in front is written
@@ -1134,7 +1135,7 @@ fn run(dir: &Path) -> i32 {
         }
         let rec_s = cap.p0.elapsed().as_secs_f64() - paused_total - paused_at.map(|p| p.elapsed().as_secs_f64()).unwrap_or(0.0);
         if rec_s > max_s + 30.0 {
-            cap.log("max_minutes (+30 s) reached");
+            cap.log("recodoo/max-minutes (+30 s) reached");
             break;
         }
         std::thread::sleep(Duration::from_millis(250));

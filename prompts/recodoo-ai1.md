@@ -18,8 +18,8 @@ Session {{SESSION}}, started {{START}}, {{DURATION}} s long.
   lines the user drew over the screen with Drawdoo to point at things or mark regions, each with its name
   (circle-4, arrow-7: the user may say these), what it looks like, where it is and what it points at (the
   window and UI element under a shape's centre or an arrow's head), and what was drawn when. The drawings
-  are in the frames (a frame is taken as each one is finished). `drawdoo-ops.jsonl` and `drawdoos\` hold
-  the full detail.
+  are in the frames (a frame is taken as each one is finished). `drawdoo-steps.tcore` (each step) and
+  `drawdoos\*.draw` (the drawings) hold the full detail.
 - `behind.md` (only when there was one) - what was behind a picture Drawdoo showed over the programs (a snip pinned on
   the screen, or a picture of the whole screen the user drew on): the windows there and the texts, buttons and fields in
   them, with their places on the screen, from Windows itself (the video and the frames show only the picture).
@@ -35,15 +35,16 @@ Session {{SESSION}}, started {{START}}, {{DURATION}} s long.
   pointer; for clicks and for the words "this", "these", "those", "here" also an 800x450 crop around the
   pointer, `-crop.jpg`). Open the ones that matter with the Read tool: the crops are cheaper and more
   readable when you only need what was clicked or pointed at.
-- `input.jsonl`, `mouse.jsonl` (`[t, x, y]` of the pointer while it moves), `windows.jsonl`, `browser.jsonl`,
-  `explorer.jsonl`, `clipboard.jsonl` (+ `clipboard\`), `behind.jsonl`, `words.jsonl` - the raw streams (t = milliseconds
-  from the start), only if you need more detail.
+- `input.tcore`, `mouse.tcore` (`[x, y]` of the pointer while it moves), `windows.tcore`, `browser.tcore`,
+  `explorer.tcore`, `clipboard.tcore` (+ `clipboard\`), `behind.tcore`, `words.tcore` - the raw streams, only if you need
+  more detail: JSON, a line for each record. `t` is when it was, in microseconds since 1970 (the session began at
+  {{CLOCK}}, and all times in the .md files count from there), `d` how long it lasted, `v` what it was.
 - `selection.txt` (+ `selection.png`; only when there is one) - what the user had selected (copied) in the
-  window in front when they started the session: often what "this" means at the start. `session.json` says
-  where it came from (`selection`).
-- `session.json` - `name`, when not empty, was chosen by the user in Mindoo's menu: use it as the recodoo's name (the
-  projects chosen there, `targets`, are explained under recodoo.json below). `pauses` lists the times the user paused
-  the recording (nothing was captured then).
+  window in front when they started the session: often what "this" means at the start. `_.recodoo` says
+  where it came from (`mindoo:selection`).
+- `_.recodoo` - the session as Mindoo knows it. `title`, when there is one, is the name that the user chose in Mindoo's
+  menu: use it as the recodoo's name (the projects chosen there, `places`, are explained under "What to write").
+  `pauses` lists from when to when the user paused the recording (nothing was captured then).
 - `screen.mkv` (the recording, with the voice as its sound track) and `voice.flac` (the microphone) - you
   can't watch or hear them; the frames and words come from them.
 
@@ -91,20 +92,30 @@ touches its topic. Words the speech recognition often gets wrong are in
 
 {{STRUCTURE}}
 
-2. `recodoo.json` -
-   `{"projects": ["..."], "name": "...", "title": "...", "summary": "...", "cwd": "..."}` (plus `"github"`, only when a
-   GitHub section below asks for it)
-   - projects: {{TARGETS}}
-     Each is one of {{PROJECTS}} (the user's projects, from their own settings), spelt exactly so:
+2. `_.recodoo` - JSON (write `/` in paths):
+
+   ```json
+   {
+     "umodo": "recodoo/1",
+     "title": "...",
+     "summary": "...",
+     "places": [{"title": "<project>", "folder": "C:/..."}],
+     "mindoo:name": "..."
+   }
+   ```
+
+   - `title`: the task's title (recodoo.md's first heading; with the Summary / Personal Setup / GitHub Content
+     layout, the parent issue's); `summary`: one sentence
+   - `places`: {{TARGETS}}
+     Each `title` is one of {{PROJECTS}} (the user's projects, from their own settings), spelt exactly so:
 {{PROJECT_LIST}}
      - UNKW - when you can't tell for certain
-   - name: 3 to 6 lowercase words joined by hyphens that name this task uniquely, e.g.
+   - `folder`, in the first of them: the folder AI2 should work in (and start in, unless the user's settings start every
+     chat in one folder): the repository or project folder the task is about when there
+     is one (e.g. C:/WORKSPACE/UMOD/umodo_web), otherwise C:/Users/Anon
+   - `mindoo:name`: 3 to 6 lowercase words joined by hyphens that name this task uniquely, e.g.
      `fix-adhoc-marker-numbering` (it becomes the folder name and AI2's chat name)
-   - title: the task's title (recodoo.md's first heading; with the Summary / Personal Setup / GitHub Content
-     layout, the parent issue's); summary: one sentence
-   - cwd: the folder AI2 should work in (and start in, unless the user's settings start every chat in one folder):
-     the repository or project folder the task is about when there
-     is one (e.g. C:\WORKSPACE\UMOD\umodo_web), otherwise C:\Users\Anon
+   - `mindoo:triggers` and `mindoo:github`: only when a section below asks for them
 
 3. Optionally other files AI2 will need (e.g. a long copied text or error log in full, notes): put them in
    the same folder and mention them in recodoo.md by name.

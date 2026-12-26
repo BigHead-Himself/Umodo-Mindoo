@@ -5,7 +5,7 @@
 //! mindoo process --file <raw session folder>              (the single-stage AI1 files its recodoo: step 8)
 //! 1. words.tcore/.md: Whisper on voice.flac (python recodoo_words.pyw: Whisper stays Python) on the least
 //!    burdened GPU, for when each word was said
-//! 2. transcript.md/.json from voice\ (the chats' logs: interim text with times, then the final text per chunk);
+//! 2. transcript.md/.tcore from voice\ (the chats' logs: interim text with times, then the final text per chunk);
 //!    each sentence timed by Whisper's times of its words (else by when it showed in the live transcription)
 //! 3. timeline.md: speech, windows, web pages, Explorer selections, clicks (with the UI element), typing,
 //!    shortcuts, the clipboard, pauses and the drawings made with Drawdoo (✏️) in one list, with the frames taken at
@@ -13,22 +13,22 @@
 //! 4. frames\ + frames.md: screenshots from screen.mkv at clicks (+ a crop around the pointer), window changes,
 //!    sentences, the words "this / these / those / here" (+ a crop around the pointer) and every 20 s (not in pauses)
 //! 5. voice.flac into screen.mkv as its sound track (in sync), for watching
-//! 6. the folder moves from the staging dir on C: to [recodoo] raw_dir (O:\Mindoos\raw)
-//! 7. AI1: `claude -p` with [recodoo] ai1_model / ai1_effort on the account with the most usage left, no
+//! 6. the folder moves from the staging dir on C: to recodoo/raw-folder (O:\Mindoos\raw)
+//! 7. AI1: `claude -p` with the menu's (or recodoo/ai1-model, recodoo/ai1-effort) on the account with the most usage left, no
 //!    transcript kept (--no-session-persistence), no hooks or mods, reading anything and writing only into
-//!    raw\<id>\recodoo (prompts\recodoo-ai1.md, with [recodoo] projects): recodoo.md (the task), _.recodoo
-//!    (projects, name, title, cwd), maybe more files
+//!    raw\<id>\recodoo (prompts\recodoo-ai1.md, with the settings' projects): recodoo.md (the task), _.recodoo
+//!    (title, summary, places, mindoo:name), maybe more files
 //! 8. O:\Mindoos\<PROJECT>__<name>\: recodoo-#####.md (numbers go on rising across all the folders: one more than
 //!    the highest ever given, kept in O:\Mindoos\.last-recodoo-number), screenshots\, AI1's other files,
 //!    _.recodoo, start-ai2.cmd (double-click: AI2, a visible chat named <name>), and "raw stream.lnk"; a balloon
 //!    says it's ready. The project and name chosen in Mindoo's menu (the session's _.recodoo) win over AI1's.
-//! 9. A session started with the menu's right-click on Send (the session's _.recodoo auto_ai2): AI2 starts on it by itself
+//! 9. A session sent with the menu's right-click on Send (the session's _.recodoo mindoo:auto-ai2): AI2 starts on it by itself
 //!    (ai2.rs: a new tab in the Windows Terminal window with the most tabs, the focus left where it is)
 //!
-//! Dual Stage off in the menu (the session's _.recodoo dual_stage false, 2026-12-02): no hidden AI1 and no AI2. Steps 7-9 become
-//! one visible chat (scripts\ai1.ps1 in a new tab, as AI2's; the menu's AI1 model and effort): it writes recodoo.md
+//! Dual Stage off in the menu (the session's _.recodoo has one AI that does both, 2026-12-02): no hidden AI1 and no AI2.
+//! Steps 7-9 become one visible chat (scripts\ai1.ps1 in a new tab, as AI2's; the menu's AI1 model and effort): it writes recodoo.md
 //! and _.recodoo as AI1 does, files them with `mindoo process --file <raw>` (step 8; it prints the folder), then
-//! carries the task out itself. The AI1 model and effort chosen in the menu (the session's _.recodoo ai1_model / ai1_effort) are
+//! carries the task out itself. The AI1 model and effort chosen in the menu are
 //! used in both cases.
 
 use std::collections::{BTreeMap, HashMap};
@@ -217,12 +217,17 @@ impl Session {
     }
 
     /// The records of one of its tracks, their times in milliseconds since it began.
+    /// When the session began, in microseconds since 1970: what its times count from.
+    fn clock(&self) -> i64 {
+        files::micros(self.epoch0)
+    }
+
     fn records(&self, name: &str) -> Vec<Value> {
-        files::records(&files::track(&self.dir, name), files::micros(self.epoch0))
+        files::records(&files::track(&self.dir, name), self.clock())
     }
 
     fn write_track(&self, name: &str, records: &[Value]) {
-        let _ = files::write_track(&self.dir, name, records, files::micros(self.epoch0));
+        let _ = files::write_track(&self.dir, name, records, self.clock());
     }
 
     fn id(&self) -> String {
@@ -230,7 +235,7 @@ impl Session {
     }
 
     fn ended(&self) -> f64 {
-        self.cap["ended"].as_f64().unwrap_or_else(util::now_s)
+        self.cap["ended"].as_f64().or(self.info["end"].as_f64()).unwrap_or_else(util::now_s)
     }
 
     fn video_start(&self) -> Option<f64> {
@@ -1438,6 +1443,7 @@ fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
         .replace("{{RAW}}", &s.dir.display().to_string())
         .replace("{{OUT}}", &out.display().to_string())
         .replace("{{SESSION}}", &s.id())
+        .replace("{{CLOCK}}", &s.clock().to_string())
         .replace("{{START}}", s.info["start_local"].as_str().unwrap_or(""))
         .replace("{{DURATION}}", &s.info["duration_s"].as_f64().map(|d| d.to_string()).unwrap_or_default())
         .replace("{{PROJECT_LIST}}", projects_text().trim_end_matches('\n'))
@@ -1669,7 +1675,7 @@ pub fn start_ai2_cmd(n: u32, project: &str, name: &str, cwd: &str) -> String {
          rem the Windows Terminal window with the most tabs, started in {cwd}, on the account with the most usage left.\r\n\
          rem See {} (mindoo ai2) and {}\r\n\
          if exist \"{}\" (\r\n  start \"\" \"{}\" ai2 \"%~dp0.\"\r\n) else (\r\n  \
-         start \"\" wt.exe -w new nt -p \"PowerShell 7\" -d \"{cwd}\" pwsh.exe -NoExit -ExecutionPolicy Bypass -File \"{}\" \"%~dp0.\"\r\n)\r\n",
+         start \"\" wt.exe -w new nt -p \"PowerShell 7\" -d \"{cwd}\" pwsh.exe -NoExit -ExecutionPolicy Bypass -File \"{}\" \"%~dp0.\" \"{cwd}\"\r\n)\r\n",
         exe.display(),
         ps1.display(),
         exe.display(),

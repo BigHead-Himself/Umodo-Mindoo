@@ -67,17 +67,41 @@ fn areas(v: &Value, one: fn(&Value) -> Option<Value>) -> Option<Value> {
     one(v).or_else(|| v.as_array()?.iter().map(one).collect::<Option<Vec<_>>>().map(Value::from))
 }
 
+/// The names (Mindoo's) of what can be a path, or a list of them. Files have `/` in paths, Windows has `\`.
+const PATHS: &[&str] = &["cwd", "drawdoo", "file", "files", "focused", "folder", "out_dir", "path", "prompt_file", "raw", "recodoo", "selected", "staging"];
+
+/// Whole paths with this sign between their folders. What isn't one stays.
+fn with_sign(v: Value, sign: &str) -> Value {
+    match v {
+        Value::String(s) if matches!(s.as_bytes(), [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic()) || s.starts_with(r"\\") || s.starts_with("//") => s.replace(['\\', '/'], sign).into(),
+        Value::Array(l) => l.into_iter().map(|v| with_sign(v, sign)).collect(),
+        v => v,
+    }
+}
+
+/// A key as the files have it, with what it holds.
+fn out_pair(k: String, v: Value) -> (String, Value) {
+    if let Some(((_, name), v)) = AREAS.iter().find(|a| a.0 == k).and_then(|a| Some((a, areas(&v, area)?))) {
+        return (name.to_string(), v);
+    }
+    let v = if PATHS.contains(&k.as_str()) { with_sign(v, "/") } else { v };
+    (if NAMES.contains(&k.as_str()) { k.replace('_', "-") } else { k }, outward(v))
+}
+
+/// A key as Mindoo's code has it.
+fn in_pair(k: String, v: Value) -> (String, Value) {
+    if let Some(((name, _), v)) = AREAS.iter().find(|a| a.1 == k).and_then(|a| Some((a, areas(&v, rect)?))) {
+        return (name.to_string(), v);
+    }
+    let k = own_name(k);
+    let v = if PATHS.contains(&k.as_str()) { with_sign(v, "\\") } else { v };
+    (k, inward(v))
+}
+
 /// As the files have it.
 fn outward(v: Value) -> Value {
     match v {
-        Value::Object(m) => m
-            .into_iter()
-            .map(|(k, v)| match AREAS.iter().find(|a| a.0 == k).and_then(|a| Some((a.1, areas(&v, area)?))) {
-                Some((k, v)) => (k.to_string(), v),
-                None => (if NAMES.contains(&k.as_str()) { k.replace('_', "-") } else { k }, outward(v)),
-            })
-            .collect::<Keys>()
-            .into(),
+        Value::Object(m) => m.into_iter().map(|(k, v)| out_pair(k, v)).collect::<Keys>().into(),
         Value::Array(l) => l.into_iter().map(outward).collect::<Vec<_>>().into(),
         v => v,
     }
@@ -86,14 +110,7 @@ fn outward(v: Value) -> Value {
 /// As Mindoo's code has it.
 pub fn inward(v: Value) -> Value {
     match v {
-        Value::Object(m) => m
-            .into_iter()
-            .map(|(k, v)| match AREAS.iter().find(|a| a.1 == k).and_then(|a| Some((a.0, areas(&v, rect)?))) {
-                Some((k, v)) => (k.to_string(), v),
-                None => (own_name(k), inward(v)),
-            })
-            .collect::<Keys>()
-            .into(),
+        Value::Object(m) => m.into_iter().map(|(k, v)| in_pair(k, v)).collect::<Keys>().into(),
         Value::Array(l) => l.into_iter().map(inward).collect::<Vec<_>>().into(),
         v => v,
     }
@@ -142,7 +159,10 @@ fn rest(out: &mut Keys, m: Keys) {
     for (k, v) in m {
         match k.strip_prefix(OTHERS) {
             Some(k) => drop(out.insert(k.into(), v)),
-            None => put(out, &format!("{OWN}{}", if NAMES.contains(&k.as_str()) { k.replace('_', "-") } else { k }), outward(v)),
+            None => {
+                let (k, v) = out_pair(k, v);
+                put(out, &format!("{OWN}{k}"), v);
+            }
         }
     }
 }
@@ -150,7 +170,7 @@ fn rest(out: &mut Keys, m: Keys) {
 fn from_rest(out: &mut Keys, m: Keys) {
     for (k, v) in m {
         match k.strip_prefix(OWN) {
-            Some(k) => drop(out.insert(own_name(k.into()), inward(v))),
+            Some(k) => out.extend([in_pair(k.into(), v)]),
             None if k == "umodo" => {}
             None => drop(out.insert(format!("{OTHERS}{k}"), v)),
         }
@@ -179,7 +199,7 @@ fn places(targets: &Value, folder: &Value) -> Value {
         out.push(json!({}));
     }
     if let Some(p) = out.first_mut().and_then(|p| p.as_object_mut()) {
-        put(p, "folder", folder.clone());
+        put(p, "folder", with_sign(folder.clone(), "/"));
     }
     // Nothing was chosen, so there is nothing to say.
     if out.len() == 1 && out[0] == json!({}) { json!([]) } else { out.into() }
@@ -196,7 +216,7 @@ fn targets(places: &Value) -> (Value, Value) {
         };
         json!({"project": p["title"].as_str().unwrap_or_default(), "branch": branch})
     };
-    let folder = l.iter().find_map(|p| p["folder"].as_str()).map_or(Value::Null, Value::from);
+    let folder = with_sign(l.iter().map(|p| p["folder"].clone()).find(|f| f.is_string()).unwrap_or_default(), "\\");
     (l.iter().map(one).collect(), folder)
 }
 
@@ -671,7 +691,7 @@ mod tests {
         assert_eq!((&f["from"], &f["title"]), (&json!("2026-12-26T09:12:03.12Z"), &json!("round-corners")));
         assert_eq!(f["places"], json!([{"title": "UMOD-Core", "branch": "round", "web": "https://github.com/me/Core"}, {"mindoo:new-branch": true}, {"title": "META"}]));
         assert_eq!(f["ai"][1], json!({"does": "do the task", "model": "opus", "effort": "max"}));
-        assert_eq!(f["mindoo:foreground-at-start"]["title"], "a_b.rs");
+        assert_eq!((&f["mindoo:foreground-at-start"]["title"], &f["mindoo:raw"]), (&json!("a_b.rs"), &json!("O:/Mindoos/raw/x")));
 
         // One AI does it all; a pause is under way; and somebody else noted something in the file.
         v["dual_stage"] = false.into();
@@ -712,7 +732,7 @@ mod tests {
         o.sort_keys();
         let f = there_and_back(&v, filed_out, filed_in);
         assert_eq!((&f["id"], &f["task"], &f["files"]), (&json!("recodoo-00012"), &json!("recodoo-00012.md"), &json!(["screenshots/001.png", "log.txt"])));
-        assert_eq!(f["places"][0], json!({"title": "CORE", "branch": "round", "web": "https://github.com/me/Core", "folder": "C:\\Work\\Core"}));
+        assert_eq!(f["places"][0], json!({"title": "CORE", "branch": "round", "web": "https://github.com/me/Core", "folder": "C:/Work/Core"}));
 
         // As an AI may write it.
         let p = std::env::temp_dir().join(format!("mindoo-files-{}", std::process::id()));
@@ -729,14 +749,14 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let start = 1_798_276_323_123_456;
         let all = [
-            json!({"t": 1234.5, "event": "click", "x": 3, "rect": [10, 20, 110, 70], "seen": [[0, 1, 2, 3], [4, 5, 6, 7]], "element": {"rect": [1.5, 2.0, 3.0, 4.0], "window_at": "x"}}),
+            json!({"t": 1234.5, "event": "click", "x": 3, "rect": [10, 20, 110, 70], "seen": [[0, 1, 2, 3], [4, 5, 6, 7]], "element": {"rect": [1.5, 2.0, 3.0, 4.0], "window_at": "x"}, "folder": "This PC", "selected": ["C:\\a b\\c.txt", r"\\nas\d"]}),
             json!({"t": 1300.1, "end": 1450.0, "w": "this", "p": 0.93}),
         ];
         write_track(&d, "input", &all, start).unwrap();
         let text = std::fs::read_to_string(track(&d, "input")).unwrap();
         let l: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!((&l[0]["umodo"], &l[0]["kind"]), (&json!("track/1"), &json!("mindoo.input/1")));
-        assert_eq!(l[1], json!({"t": 1_798_276_324_357_956i64, "v": {"event": "click", "x": 3, "area": [10, 20, 100, 50], "seen": [[0, 1, 2, 2], [4, 5, 2, 2]], "element": {"area": [1.5, 2, 1.5, 2], "window-at": "x"}}}));
+        assert_eq!(l[1], json!({"t": 1_798_276_324_357_956i64, "v": {"event": "click", "x": 3, "area": [10, 20, 100, 50], "seen": [[0, 1, 2, 2], [4, 5, 2, 2]], "element": {"area": [1.5, 2, 1.5, 2], "window-at": "x"}, "folder": "This PC", "selected": ["C:/a b/c.txt", "//nas/d"]}}));
         assert_eq!(l[2]["d"], 149_900);
         let mut back = records(&track(&d, "input"), start);
         back[0]["element"]["rect"] = json!([1.5, 2.0, 3.0, 4.0]);

@@ -52,7 +52,7 @@ depersonalized, and the user's own setup is kept apart). Mindoo files the issues
 
    # GitHub Content
 
-   ## Parent issue: <a short title, the same as recodoo.json's title>
+   ## Parent issue: <a short title, the same as _.recodoo's title>
 
    <The context every request shares: the project's parts that matter (paths relative to the repository),
    errors and log lines, versions, what was tried, what was seen.>
@@ -85,7 +85,7 @@ depersonalized, and the user's own setup is kept apart). Mindoo files the issues
      programs and their routines. It never goes to GitHub. Mindoo adds a "GitHub" part to it after filing (the
      branch to work on, the issues, how to close them).
    - The requests are numbered in a sensible order (`### Request <n>: <title>`). Every request is here, also the
-     small ones that are done in commits only and filed as no issue: recodoo.json's `issues` say which
+     small ones that are done in commits only and filed as no issue: _.recodoo's `issues` say which
      ones Mindoo files.
    - Screenshots: put the ones that help right under the request they belong to (usually 1 to 8 in all), with
      the path exactly as `frames/<file>` (they are copied next to the recodoo and the links fixed afterwards).

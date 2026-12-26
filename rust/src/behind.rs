@@ -1,10 +1,10 @@
 //! What is behind the pictures Drawdoo shows over the programs (a snip, CapsLock & D's picture of the screen), for the
 //! capture (2026-12-25): a picture hides the programs from the user's eyes and from the video, not from Windows, so
-//! their windows and what UI Automation says is in them are written while it is there (behind.jsonl, `behind_thread` in
+//! their windows and what UI Automation says is in them are written while it is there (behind.tcore, `behind_thread` in
 //! capture.rs; behind.md after the session).
 //!
 //! Only what the pictures cover, and only the part of each window that would show there without them. Never a password
-//! field's content, and nothing of the programs in [recodoo] no_keys_in but their titles.
+//! field's content, and nothing of the programs in recodoo/no-keys-in but their titles.
 //!
 //! `mindoo capture --behind <left> <top> <right> <bottom> [out.json]`: the same look at a place on the screen now.
 
@@ -399,7 +399,7 @@ fn line(e: &Value) -> String {
     s
 }
 
-/// behind.md and the timeline's lines (session ms, text) from behind.jsonl; `fmt`: a time as the timeline writes it.
+/// behind.md and the timeline's lines (session ms, text) from behind.tcore; `fmt`: a time as the timeline writes it.
 pub fn report(stream: &[Value], fmt: &dyn Fn(f64) -> String) -> Option<(String, Vec<(f64, String)>)> {
     const LINES: usize = 400;
     const ALL: usize = 5000;
@@ -476,7 +476,7 @@ pub fn report(stream: &[Value], fmt: &dyn Fn(f64) -> String) -> Option<(String, 
                     }
                     md.extend(lines.iter().take(LINES).cloned());
                     if lines.len() > LINES {
-                        md.push(format!("- … {} more (behind.jsonl)", lines.len() - LINES));
+                        md.push(format!("- … {} more (behind.tcore)", lines.len() - LINES));
                     }
                 }
             }
@@ -486,7 +486,7 @@ pub fn report(stream: &[Value], fmt: &dyn Fn(f64) -> String) -> Option<(String, 
         }
     }
     if md.len() > ALL {
-        md.extend([String::new(), "(The rest is in behind.jsonl.)".into()]);
+        md.extend([String::new(), "(The rest is in behind.tcore.)".into()]);
     }
     Some((md.join("\n") + "\n", events))
 }

@@ -1,13 +1,13 @@
 //! The selection as context: before a mode starts, what is selected in the window in front is copied. If the
 //! clipboard changes, its content becomes context for the AI; if it doesn't (nothing selected), nothing does.
 //!
-//! - Usually Ctrl+C, then up to `[selection] wait_ms` for the clipboard to change.
-//! - Terminals (`[selection] terminals`): the selection is read through UI Automation instead and put on the
+//! - Usually Ctrl+C, then up to `selection/wait-ms` for the clipboard to change.
+//! - Terminals (`selection/terminals`): the selection is read through UI Automation instead and put on the
 //!   clipboard by us. Ctrl+C there would reach the program when nothing is selected (in Claude Code it clears
 //!   the prompt).
-//! - Apps that copy the whole line when nothing is selected (`[selection] line_copy`: VS Code, Obsidian): one
+//! - Apps that copy the whole line when nothing is selected (`selection/line-copy`: VS Code, Obsidian): one
 //!   copied line ending in a line break counts as "nothing selected", and the clipboard is put back as it was.
-//! - `[selection] skip`: not copied at all (Blender: Ctrl+C over a field copies its value).
+//! - `selection/skip`: not copied at all (Blender: Ctrl+C over a field copies its value).
 
 use std::time::{Duration, Instant};
 

@@ -615,7 +615,7 @@ impl Controller {
                 DPhase::Recording => {
                     let exited = d.helper.as_mut().and_then(|h| h.try_wait().ok().flatten());
                     if let Some(code) = exited {
-                        let why = if code.code() == Some(4) { "max_minutes".to_string() } else { format!("the holder stopped ({:?})", code.code()) };
+                        let why = if code.code() == Some(4) { "chats/max-minutes".to_string() } else { format!("the holder stopped ({:?})", code.code()) };
                         let fields = self.role_fields(self.dict.as_ref().unwrap(), false);
                         if let Some(c) = &self.dict.as_ref().unwrap().chat {
                             chats::set_role(&c.id, &fields);
@@ -649,7 +649,7 @@ impl Controller {
             self.flash(t, s);
         }
         if reco_was && !self.reco.active() && self.running().is_none() && self.shared.lock().unwrap().run.mode.is_some() {
-            self.ended(); // stopped by itself (max_minutes, the capture ended)
+            self.ended(); // stopped by itself (recodoo/max-minutes, the capture ended)
         }
         if now >= self.next_deliver {
             self.next_deliver = now + Duration::from_millis(250);
