@@ -31,7 +31,8 @@ if ($h -ne [IntPtr]::Zero) {
     [void][M.U]::PostMessageW($h, 0x8531, [IntPtr]9, [IntPtr]::Zero)
     for ($i = 0; $i -lt 50 -and [M.U]::FindWindowW('S2T_Daemon', [IntPtr]::Zero) -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
 }
-# Only a daemon left over (no subcommand): a capture, a holder or a processing of a session still running keep on.
+# Only a daemon left over (no subcommand): a holder or a processing of a session still running keeps on (a capture
+# ends by itself, as at a stop, once its daemon is gone).
 $exe = Join-Path $bin 'mindoo.exe'
 Get-CimInstance Win32_Process -Filter "Name = 'mindoo.exe'" | Where-Object {
     $_.ExecutablePath -eq $exe -and $_.CommandLine -notmatch '\s(capture|hold|process|ai2|gh)\s'

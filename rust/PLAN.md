@@ -167,6 +167,9 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   (session.json / recodoo.json `targets`, AUTO projects filled from AI1's `projects`, the folder
   `<project1>_<project2>__<name>`); recodoo.json `github.repos`, one entry per pair with a repository (branch, issues,
   parent issue each); prompts\recodoo-projects.md. Old session.json / recodoo.json files are still read.
+- 2026-12-25 (same branch): no recording outlives Mindoo. The capture's ffmpegs are in a kill-on-close job
+  (`win::Job`), and the capture ends when the daemon that started it is gone (`MINDOO_OWNER`, `win::Watch`).
+  tests-manual\runaway_test.py: FAIL on the build of 2026-12-04, PASS now.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

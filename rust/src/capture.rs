@@ -25,6 +25,9 @@
 //! Pause (<folder>\pause, written by the daemon): nothing is written to the streams, and the screen and microphone
 //! recordings end; Continue starts them again as a new segment (screen.rs), and everything in front is written
 //! again (window, list, URL, Explorer, Drawdoo). At the end the segments are merged on the session clock.
+//!
+//! The daemon that started it (MINDOO_OWNER, its process id) gone: the capture ends as at a stop, since nothing shows
+//! that it records or could stop it any more (2026-12-25).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufWriter, Write};
@@ -954,6 +957,7 @@ fn run(dir: &Path) -> i32 {
     run.write_info(true);
     let stop_file = dir.join("stop");
     let pause_file = dir.join("pause");
+    let owner = std::env::var("MINDOO_OWNER").ok().and_then(|p| p.parse().ok()).map(win::Watch::new);
     let max_s = config::setting_num("recodoo", "max_minutes").max(1.0) * 60.0;
     let mut paused_total = 0.0f64;
     let mut paused_at: Option<Instant> = None;
@@ -961,6 +965,10 @@ fn run(dir: &Path) -> i32 {
     let mut told_voice = 0u32;
     loop {
         if stop_file.exists() || !dir.exists() {
+            break;
+        }
+        if owner.as_ref().is_some_and(|o| o.gone()) {
+            cap.log("Mindoo's daemon is gone: the recording ends here (the session stays in this folder, not processed)");
             break;
         }
         let rec_s = cap.p0.elapsed().as_secs_f64() - paused_total - paused_at.map(|p| p.elapsed().as_secs_f64()).unwrap_or(0.0);

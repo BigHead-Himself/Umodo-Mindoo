@@ -20,6 +20,9 @@
 //! DXGI_ERROR_ACCESS_LOST, at Ctrl+Alt+Delete; also a display mode change or a driver reset) is started again in the
 //! same segment as soon as the screen can be captured (`restart_screen`, every 2 s): screen-<n>r<k>.mkv with its own
 //! log, merged with the others at the end (the gap jumped over, as a pause).
+//!
+//! No recording outlives the capture process (2026-12-25): its ffmpegs are in a job Windows ends with it. (2026-12-23
+//! the capture went within seconds of its start and ffmpeg recorded the screen for 2 h 43 min, unseen.)
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -192,11 +195,17 @@ impl Segment {
 pub struct Recorder {
     pub dir: PathBuf,
     devices: Option<Vec<(String, String)>>,
+    /// Ends the ffmpegs with this process, however it ends.
+    job: Option<win::Job>,
 }
 
 impl Recorder {
     pub fn new(dir: &Path) -> Recorder {
-        Recorder { dir: dir.to_path_buf(), devices: None }
+        let job = win::Job::new();
+        if job.is_none() {
+            util::log_in(dir, "capture.log", "no job for the recordings: they would run on if the capture crashed");
+        }
+        Recorder { dir: dir.to_path_buf(), devices: None, job }
     }
 
     fn video_args(&self, gpu: bool, file: &str) -> Vec<String> {
@@ -228,7 +237,11 @@ impl Recorder {
         let logf = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join(log))?;
         let mut c = ffmpeg();
         c.args(args).current_dir(&self.dir).stdin(Stdio::piped()).stdout(Stdio::from(logf.try_clone()?)).stderr(Stdio::from(logf));
-        win::spawn(&mut c, true)
+        let p = win::spawn(&mut c, true)?;
+        if self.job.as_ref().is_some_and(|j| !j.add(&p)) {
+            util::log_in(&self.dir, "capture.log", &format!("ffmpeg {} is not in the job: it would run on if the capture crashed", p.id()));
+        }
+        Ok(p)
     }
 
     /// Segment n: the microphone (unless [recodoo] audio is off), then the screen: the GPU path, else the CPU one

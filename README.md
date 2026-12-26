@@ -238,6 +238,9 @@ clipboard is put back. `[selection]` in config.ini.
 - **Keys are logged as typed, passwords included**, except while a program in `no_keys_in` is in front
   (password managers, Windows credential prompts). Treat `O:\Mindoos\raw` as private: it holds your voice too.
   AI1 is told never to copy secrets into a recodoo.
+- No recording goes on unseen (2026-12-25): when the capture process ends in any way, Windows ends its ffmpegs with
+  it, and when Mindoo itself is gone the capture ends as at a stop. That session stays, not processed, in
+  `%LOCALAPPDATA%\Mindoo\raw` (`mindoo.exe process <folder>` processes it).
 - A session under 3 s is discarded; CapsLock & Delete discards one at any time. `max_minutes` (60) stops a
   session by itself.
 
@@ -413,7 +416,7 @@ In the installed folder (`%LOCALAPPDATA%\Umodo\Mindoo`) unless said; the reposit
 | `bin\mindoo.exe` | The program (installed by `install.ps1` in the repository, which asks the running daemon to quit, copies the files below and starts the new one) |
 | `install.ps1` | (repository) Build + install: `pwsh -File install.ps1 [-NoBuild] [-NoStart] [-Dest <folder>]` |
 | `rust\src\` | Its code: `main.rs`, `controller.rs`, `ui.rs`, `menu.rs`, `menuwin.rs`, `tooltip.rs`, `meter.rs`, `selection.rs`, `chats.rs`, `hold.rs`, `deliver.rs`, `obsidian.rs`, `accounts.rs`, `config.rs`, `modes.rs`, `shared.rs`, `util.rs`, `win.rs`; recodoo: `recodoo.rs`, `capture.rs`, `screen.rs`, `uia.rs`, `explorer.rs`, `drawdoo.rs`, `process.rs`, `targets.rs`, `github.rs`, `words.rs`, `ai2.rs`, `trust.rs` |
-| `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`menu_test.py`, `recodoo_test.py`, `capture_test.py`) |
+| `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`menu_test.py`, `recodoo_test.py`, `capture_test.py`, `runaway_test.py`) |
 | `python\recodoo_words.pyw`, `python\recodoo\words.py`, `python\s2t\common.py` | Whisper's word times, the one Python part (`C:\Anaconda\envs\py312`) |
 | `scripts\ai2.ps1` | AI2's chat (account, model, effort, name, prompt) |
 | `scripts\ai1.ps1` | The single-stage AI1's chat (Dual Stage off; reads `<raw>\ai1-chat.json`) |

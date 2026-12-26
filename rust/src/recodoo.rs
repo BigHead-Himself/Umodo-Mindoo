@@ -105,6 +105,8 @@ fn helper_command(what: &str, dir: &std::path::Path) -> Command {
     };
     // the balloons (notify-*.json) and logs go to this instance's state folder (state-test in a test instance)
     c.env("S2T_STATE", config::state());
+    // the capture ends when this daemon does (capture.rs)
+    c.env("MINDOO_OWNER", std::process::id().to_string());
     c
 }
 

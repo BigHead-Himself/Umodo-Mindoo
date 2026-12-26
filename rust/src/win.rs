@@ -9,6 +9,7 @@ use windows_sys::Win32::Foundation as F;
 use windows_sys::Win32::Graphics::Gdi as G;
 use windows_sys::Win32::System::DataExchange as DE;
 use windows_sys::Win32::System::Diagnostics::ToolHelp as TH;
+use windows_sys::Win32::System::JobObjects as J;
 use windows_sys::Win32::System::Memory as M;
 use windows_sys::Win32::System::Threading as T;
 use windows_sys::Win32::UI::HiDpi as D;
@@ -274,6 +275,63 @@ pub fn spawn(cmd: &mut Command, console: bool) -> std::io::Result<Child> {
     match cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
         Ok(c) => Ok(c),
         Err(_) => cmd.creation_flags(flags).spawn(), // a job that doesn't allow breaking away
+    }
+}
+
+/// Children that must not outlive this process: Windows ends them when the job's last handle closes, which it does
+/// however this process ends (killed or crashed too). Ending them properly first is still up to the caller.
+pub struct Job(isize);
+
+impl Job {
+    /// None when Windows refuses (the children then run on as before).
+    pub fn new() -> Option<Job> {
+        unsafe {
+            let h = J::CreateJobObjectW(null(), null());
+            if h.is_null() {
+                return None;
+            }
+            let job = Job(h as isize);
+            let mut i: J::JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            i.BasicLimitInformation.LimitFlags = J::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = std::mem::size_of_val(&i) as u32;
+            (J::SetInformationJobObject(h, J::JobObjectExtendedLimitInformation, &i as *const _ as *const _, size) != 0).then_some(job)
+        }
+    }
+
+    pub fn add(&self, child: &Child) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        unsafe { J::AssignProcessToJobObject(self.0 as F::HANDLE, child.as_raw_handle() as F::HANDLE) != 0 }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        unsafe { F::CloseHandle(self.0 as F::HANDLE) };
+    }
+}
+
+/// Another process, watched until it ends (its handle is kept, so a process that gets its number later isn't it).
+pub struct Watch(isize, u32);
+
+impl Watch {
+    pub fn new(pid: u32) -> Watch {
+        Watch(unsafe { T::OpenProcess(T::PROCESS_SYNCHRONIZE, 0, pid) } as isize, pid)
+    }
+
+    /// It has ended (or had already when the watch began).
+    pub fn gone(&self) -> bool {
+        if self.0 == 0 {
+            return !alive(self.1); // not allowed to watch it: by its number then
+        }
+        unsafe { T::WaitForSingleObject(self.0 as F::HANDLE, 0) == F::WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { F::CloseHandle(self.0 as F::HANDLE) };
+        }
     }
 }
 
