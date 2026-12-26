@@ -14,7 +14,6 @@ name = "mindoo"
 path = "src/main.rs"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 skia-safe = "0.157"
 # All of Umodo's file formats (Umodo-Core, crates/umodo-formats). For now a commit of its branch umodex-and-file-formats.

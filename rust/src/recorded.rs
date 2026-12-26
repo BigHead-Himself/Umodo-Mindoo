@@ -33,7 +33,7 @@ fn load() {
     if LOADED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let on = files::settings(&file()).get("widgets").and_then(|w| w.as_bool()).unwrap_or_else(config::test);
+    let on = files::settings(&file()).ok().and_then(|s| s.get("widgets")?.as_bool()).unwrap_or_else(config::test);
     RECORDED.store(on, Ordering::SeqCst);
 }
 

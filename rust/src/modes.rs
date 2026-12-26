@@ -35,47 +35,46 @@ impl Mode {
         }
     }
 
-    /// config.ini's default model and effort for the menu's sliders: the model that writes the result
-    /// (tidydoo, markodoo) or AI2's (recodoo).
+    /// The model and effort of the settings, where the menu's sliders start: of the model that writes the result
+    /// (tidydoo, markodoo) or of AI2 (recodoo).
     pub fn default_model(self) -> String {
         match self {
-            Mode::Reco => config::setting("recodoo", "ai2_model"),
-            m => config::setting(m.name(), "model"),
+            Mode::Reco => config::setting("recodoo/ai2-model"),
+            m => config::setting(&format!("{}/model", m.name())),
         }
     }
 
     pub fn default_effort(self) -> String {
         match self {
-            Mode::Reco => config::setting("recodoo", "ai2_effort"),
-            m => config::setting(m.name(), "effort"),
+            Mode::Reco => config::setting("recodoo/ai2-effort"),
+            m => config::setting(&format!("{}/effort", m.name())),
         }
     }
 }
 
-/// recodoo's AI1 (the filter; with Dual Stage off it also carries the task out): config.ini's model and effort.
+/// recodoo's AI1 (the filter; with Dual Stage off it also carries the task out): the model and effort of the settings.
 pub fn ai1_default_model() -> String {
-    config::setting("recodoo", "ai1_model")
+    config::setting("recodoo/ai1-model")
 }
 
 pub fn ai1_default_effort() -> String {
-    config::setting("recodoo", "ai1_effort")
+    config::setting("recodoo/ai1-effort")
 }
 
 /// recodoo's Dual Stage switch at first (the menu keeps the user's last choice in state\menu.json).
 pub fn dual_default() -> bool {
-    let v = config::setting("recodoo", "dual_stage");
-    v.trim().is_empty() || config::setting_on("recodoo", "dual_stage")
+    config::setting_on("recodoo/dual-stage")
 }
 
-/// recodoo's Issues button at first ([github] issues; the menu keeps the user's last choice in state\menu.json).
+/// recodoo's Issues button at first (`github/issues`; the menu keeps the user's last choice in state\menu.json).
 pub fn issues_default() -> bool {
-    config::setting_on("github", "issues")
+    config::setting_on("github/issues")
 }
 
-/// recodoo's Screenshots button at first ([github] screenshots: the recodoo's screenshots go to GitHub with its
+/// recodoo's Screenshots button at first (`github/screenshots`: the recodoo's screenshots go to GitHub with its
 /// issues; the menu keeps the user's last choice in state\menu.json).
 pub fn screenshots_default() -> bool {
-    config::setting_on("github", "screenshots")
+    config::setting_on("github/screenshots")
 }
 
 /// What the menu set for a run; empty strings = the defaults. model / effort: the writer's (tidydoo, markodoo) or
@@ -88,7 +87,7 @@ pub struct Choice {
     pub targets: Vec<Target>,
     /// recodoo: "" = AI1 chooses.
     pub name: String,
-    /// recodoo: AI1's model and effort ("" = config.ini's).
+    /// recodoo: AI1's model and effort ("" = those of the settings).
     pub ai1_model: String,
     pub ai1_effort: String,
     /// recodoo: Dual Stage (AI1 filters, AI2 carries out); false: one AI (SOLO AI in the menu, AI1 in the
@@ -102,15 +101,9 @@ pub struct Choice {
     pub screenshots: bool,
 }
 
-/// The slider's steps: `[menu] models` (or efforts), with the default added when it isn't one of them.
-pub fn steps(list_key: &str, default: &str) -> (Vec<String>, usize) {
-    let mut v = config::setting_list("menu", list_key);
-    if v.is_empty() {
-        v = if list_key == "models" { vec!["haiku", "sonnet", "opus", "fable"] } else { vec!["low", "medium", "high", "xhigh", "max"] }
-            .into_iter()
-            .map(String::from)
-            .collect();
-    }
+/// The slider's steps: the setting `menu/models` or `menu/efforts`, with the default added when it isn't one of them.
+pub fn steps(list: &str, default: &str) -> (Vec<String>, usize) {
+    let mut v = config::setting_list(list);
     let d = default.trim().to_ascii_lowercase();
     let pos = match v.iter().position(|x| x.eq_ignore_ascii_case(&d)) {
         Some(p) => p,
@@ -125,6 +118,6 @@ pub fn steps(list_key: &str, default: &str) -> (Vec<String>, usize) {
 
 pub fn projects() -> Vec<String> {
     let mut v = vec!["AUTO".to_string()];
-    v.extend(config::setting_list("recodoo", "projects"));
+    v.extend(crate::process::projects());
     v
 }

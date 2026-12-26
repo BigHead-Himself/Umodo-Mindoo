@@ -1,12 +1,22 @@
-//! Paths and settings (config.ini, read at each use), as `python\s2t\common.py` had them.
+//! Paths and settings.
+//!
+//! The settings are a file in Umodo's format for them (`settings/1`), outside Mindoo's folder so that sharing Mindoo
+//! never shares them: `%APPDATA%\Mindoo\settings.json`. It holds what somebody wants otherwise than it comes, and what
+//! is only theirs: their projects, trigger words and repositories. How everything comes is in `settings.json` beside this
+//! file, and SETTINGS.md says what each setting is for.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
-/// Where Mindoo is installed (config.ini, prompts, the chats' mod and settings, state\): `MINDOO_ROOT`, else the
-/// folder above the exe's `bin\` when it holds config.ini (the installed exe), else `%LOCALAPPDATA%\Umodo\Mindoo`
-/// (a build in the repository's target\ uses the installed files). Since 2026-12-03 the code is in the Umodo-Mindoo
-/// repository and install.ps1 puts the app there; until then everything was C:\Users\Anon\speech2text-claude.
+use serde_json::{Map, Value};
+use umodo_formats::address::Address;
+
+use crate::{files, util};
+
+/// Where Mindoo is installed (prompts, the chats' mod and settings, state\): `MINDOO_ROOT`, else the folder above the
+/// exe's `bin\` when it holds the prompts (the installed exe), else `%LOCALAPPDATA%\Umodo\Mindoo` (a build in the
+/// repository's target\ uses the installed files).
 pub fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -16,7 +26,7 @@ pub fn root() -> &'static Path {
         let installed = std::env::current_exe().ok().and_then(|exe| {
             let bin = exe.parent()?;
             let root = bin.parent()?;
-            (bin.file_name()?.eq_ignore_ascii_case("bin") && root.join("config.ini").is_file()).then(|| root.to_path_buf())
+            (bin.file_name()?.eq_ignore_ascii_case("bin") && root.join(r"prompts\recodoo-ai1.md").is_file()).then(|| root.to_path_buf())
         });
         installed.unwrap_or_else(default_root)
     })
@@ -72,7 +82,6 @@ pub fn ai1_ps1() -> PathBuf {
     root().join(r"scripts\ai1.ps1")
 }
 
-pub const PYTHONW: &str = r"C:\Anaconda\envs\py312\pythonw.exe";
 pub const PYTHON: &str = r"C:\Anaconda\envs\py312\python.exe";
 pub const FFMPEG: &str = r"F:\SOFTWARE\FFMPEG\bin\ffmpeg.exe";
 pub const FFPROBE: &str = r"F:\SOFTWARE\FFMPEG\bin\ffprobe.exe";
@@ -110,63 +119,116 @@ pub fn claude_exe() -> PathBuf {
     home().join(r".local\bin\claude.exe")
 }
 
-/// Defaults for keys that config.ini leaves out or empty.
-fn default(section: &str, key: &str) -> &'static str {
-    match (section, key) {
-        ("speech2text-claude", "max_minutes") => "10",
-        ("speech2text-claude", "ready_chats") => "1",
-        ("speech2text-claude", "chat_max_age_minutes") => "30",
-        ("tidydoo", "model") => "haiku",
-        ("tidydoo", "effort") => "low",
-        ("tidydoo", "chat_model") => "haiku",
-        ("tidydoo", "chat_effort") => "low",
-        ("markodoo", "model") => "sonnet",
-        ("markodoo", "effort") => "medium",
-        ("recodoo", "raw_dir") => r"O:\Mindoos\raw",
-        ("recodoo", "out_dir") => r"O:\Mindoos",
-        ("recodoo", "staging_dir") => r"C:\Users\Anon\AppData\Local\Mindoo\raw",
-        ("recodoo", "max_minutes") => "60",
-        ("recodoo", "voice_chunk_minutes") => "4",
-        ("recodoo", "fps") => "10",
-        ("recodoo", "audio") => "default",
-        ("recodoo", "no_keys_in") => {
-            "KeePass.exe, KeePassXC.exe, 1Password.exe, Bitwarden.exe, CredentialUIBroker.exe, consent.exe, LogonUI.exe"
-        }
-        ("recodoo", "whisper_model") => "small",
-        ("recodoo", "whisper_language") => "en",
-        ("recodoo", "whisper_device") => "auto",
-        ("recodoo", "whisper_align") => "off",
-        ("recodoo", "whisper_timeout_minutes") => "20",
-        ("recodoo", "ai1_model") => "opus",
-        ("recodoo", "ai1_effort") => "xhigh",
-        ("recodoo", "ai1_timeout_minutes") => "45",
-        ("recodoo", "ai2_default_cwd") => r"C:\Users\Anon",
-        ("recodoo", "chat_start") => "project",
-        ("recodoo", "projects") => "UNKW",
-        ("github", "issues") => "off",
-        ("github", "label") => "from-recodoo",
-        ("github", "parent_min") => "3",
-        ("github", "fetch_minutes") => "10",
-        ("github", "pause_s") => "1",
-        ("menu", "models") => "haiku, sonnet, opus, fable",
-        ("menu", "efforts") => "low, medium, high, xhigh, max",
-        ("menu", "keep_after_hotkey") => "no",
-        ("selection", "copy") => "on",
-        ("selection", "skip") => "blender.exe",
-        ("selection", "line_copy") => "code.exe, cursor.exe, obsidian.exe, windsurf.exe",
-        ("selection", "terminals") => "WindowsTerminal.exe, conhost.exe, OpenConsole.exe, wezterm-gui.exe, alacritty.exe",
-        ("selection", "wait_ms") => "450",
-        ("selection", "max_chars") => "20000",
-        _ => "",
+type Keys = Map<String, Value>;
+
+/// Every setting, as it comes.
+fn defaults() -> &'static Keys {
+    static ALL: OnceLock<Keys> = OnceLock::new();
+    ALL.get_or_init(|| match serde_json::from_str::<Value>(include_str!("settings.json")).map(|mut v| v["set"].take()) {
+        Ok(Value::Object(m)) => m,
+        _ => unreachable!("settings.json is built in"),
+    })
+}
+
+/// The user's own settings (`MINDOO_SETTINGS`: another file).
+pub fn settings_file() -> PathBuf {
+    if let Some(p) = std::env::var_os("MINDOO_SETTINGS") {
+        return PathBuf::from(p);
+    }
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join(r"AppData\Roaming")).join(r"Mindoo\settings.json")
+}
+
+/// What they say about one setting. The file is read again once it has changed; while it can't be read, such as in the
+/// middle of an edit, what it said before still holds.
+fn own(name: &str) -> Option<Value> {
+    static LAST: Mutex<Option<(PathBuf, Option<SystemTime>, Keys)>> = Mutex::new(None);
+    let path = settings_file();
+    let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref().is_none_or(|(p, t, _)| *p != path || *t != changed) {
+        let before = last.take().filter(|l| l.0 == path).map(|l| l.2).unwrap_or_default();
+        let now = match changed.map(|_| files::settings(&path)) {
+            None => Keys::new(),
+            Some(Ok(now)) => now,
+            Some(Err(why)) => {
+                util::log(&format!("{} can't be read, the settings stay as they were: {why}", path.display()));
+                before
+            }
+        };
+        *last = Some((path, changed, now));
+    }
+    last.as_ref()?.2.get(name).filter(|v| !v.is_null()).cloned()
+}
+
+/// A setting: the environment variable MINDOO_SET_<ITS NAME> (for tests: MINDOO_SET_RECODOO_CHAT_START), else what the
+/// user's file says, else how it comes.
+fn value(name: &str) -> Value {
+    if let Ok(v) = std::env::var(format!("MINDOO_SET_{}", name.to_uppercase().replace(['/', '-'], "_"))) {
+        return v.into();
+    }
+    own(name).unwrap_or_else(|| defaults().get(name).cloned().unwrap_or_default())
+}
+
+/// A setting as text ("" if there is nothing).
+pub fn setting(name: &str) -> String {
+    match value(name) {
+        Value::String(s) => s.trim().to_string(),
+        Value::Null => String::new(),
+        v => v.to_string(),
     }
 }
 
-/// Where the chat that carries a recodoo out (AI2) starts, for `work`, the folder AI1 named (recodoo.json's cwd):
-/// there with `[recodoo] chat_start=project`, or in ai2_default_cwd with `chat_start=default_cwd`, so that every
-/// recodoo chat is in /resume from that one folder (its prompt then names the folder to work in, scripts\ai2.ps1).
+pub fn setting_num(name: &str) -> f64 {
+    let num = |v: &Value| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok());
+    num(&value(name)).or_else(|| num(defaults().get(name)?)).unwrap_or(0.0)
+}
+
+pub fn setting_on(name: &str) -> bool {
+    match value(name) {
+        Value::Bool(b) => b,
+        Value::String(s) => matches!(s.trim().to_ascii_lowercase().as_str(), "on" | "yes" | "true" | "1"),
+        _ => false,
+    }
+}
+
+/// A setting that is a list of texts, or a text with commas.
+pub fn setting_list(name: &str) -> Vec<String> {
+    texts(&value(name))
+}
+
+pub fn texts(v: &Value) -> Vec<String> {
+    let all: Vec<&str> = match v {
+        Value::Array(l) => l.iter().filter_map(|x| x.as_str()).collect(),
+        Value::String(s) => s.split(',').collect(),
+        _ => vec![],
+    };
+    all.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// A setting that is a list of things: `projects`, `triggers`, `repositories`. `called`: the key that says which one it
+/// is; without it, a thing is left out.
+pub fn setting_things(name: &str, called: &str) -> Vec<Value> {
+    let Value::Array(l) = value(name) else { return vec![] };
+    l.into_iter().filter(|x| x[called].as_str().is_some_and(|s| !s.trim().is_empty())).collect()
+}
+
+/// A setting that is a folder, as Windows writes it: `O:/Mindoos`, or in the user's own folder `home:/raw`.
+pub fn setting_folder(name: &str) -> String {
+    folder(&setting(name))
+}
+
+pub fn folder(address: &str) -> String {
+    let places = |p: &str| (p == "home").then(home);
+    let at = if address.trim().is_empty() { None } else { Address::read(address).path(&home(), &places) };
+    at.map(|p| p.display().to_string()).unwrap_or_default()
+}
+
+/// Where the chat that carries a recodoo out (AI2) starts, for `work`, the folder AI1 named: there, or with
+/// `recodoo/chat-start` "default-folder" always in `recodoo/default-folder`, so that every recodoo chat is in /resume from
+/// that one folder (its prompt then names the folder to work in, scripts\ai2.ps1).
 pub fn chat_start_dir(work: &str) -> String {
-    if setting("recodoo", "chat_start").trim().eq_ignore_ascii_case("default_cwd") {
-        let d = setting("recodoo", "ai2_default_cwd");
+    if setting("recodoo/chat-start").eq_ignore_ascii_case("default-folder") {
+        let d = setting_folder("recodoo/default-folder");
         if Path::new(&d).is_dir() {
             return d;
         }
@@ -174,111 +236,92 @@ pub fn chat_start_dir(work: &str) -> String {
     work.to_string()
 }
 
-/// The user's own settings, kept outside Mindoo's folder so that sharing Mindoo never shares them:
-/// `%APPDATA%\Mindoo\user.ini` (`MINDOO_USER_INI` overrides the path). Same format as config.ini; any key there wins
-/// over config.ini's, and it holds what is only the user's (their trigger words, words added to recodoo prompts).
-pub fn user_ini() -> PathBuf {
-    if let Some(p) = std::env::var_os("MINDOO_USER_INI") {
-        return PathBuf::from(p);
-    }
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join(r"AppData\Roaming")).join(r"Mindoo\user.ini")
-}
-
-/// An ini file as (section, key, value) lines, in order (`;` / `#` comments, also after a value; empty values kept).
-fn ini_entries(path: &Path) -> Vec<(String, String, String)> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let mut out = Vec::new();
-    let mut sec = String::new();
-    for line in text.lines() {
-        let l = line.trim().trim_start_matches('\u{feff}');
-        if l.starts_with(';') || l.starts_with('#') || l.is_empty() {
-            continue;
-        }
-        if l.starts_with('[') && l.ends_with(']') {
-            sec = l[1..l.len() - 1].trim().to_string();
-            continue;
-        }
-        if let Some((k, v)) = l.split_once('=') {
-            let v = v.split(" ;").next().unwrap_or("").split("\t;").next().unwrap_or("").trim();
-            out.push((sec.clone(), k.trim().to_string(), v.to_string()));
-        }
-    }
-    out
-}
-
-/// A setting: the environment variable MINDOO_SET_<SECTION>_<KEY> (tests: a --test daemon with another setting),
-/// else the user's user.ini, else config.ini (`[section]`, `key=value`, `;` comments), else the built-in default;
-/// read at each call. An empty value counts as not set.
-pub fn setting(section: &str, key: &str) -> String {
-    if let Ok(v) = std::env::var(format!("MINDOO_SET_{}_{}", section.to_uppercase(), key.to_uppercase())) {
-        return v;
-    }
-    for file in [user_ini(), root().join("config.ini")] {
-        if let Some((_, _, v)) = ini_entries(&file).into_iter().find(|(s, k, v)| s == section && k == key && !v.is_empty()) {
-            return v;
-        }
-    }
-    default(section, key).to_string()
-}
-
-/// The sections whose name starts with `prefix` (e.g. "trigger "), user.ini's first, then config.ini's not already
-/// there: (the rest of the name, its keys and values).
-pub fn sections(prefix: &str) -> Vec<(String, Vec<(String, String)>)> {
-    let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
-    for (i, file) in [user_ini(), root().join("config.ini")].iter().enumerate() {
-        let mut mine: Vec<(String, Vec<(String, String)>)> = Vec::new();
-        for (s, k, v) in ini_entries(file) {
-            let Some(name) = s.strip_prefix(prefix).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) else { continue };
-            if i > 0 && out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
-                continue;
-            }
-            match mine.iter_mut().find(|(n, _)| *n == name) {
-                Some((_, kv)) => kv.push((k, v)),
-                None => mine.push((name, vec![(k, v)])),
-            }
-        }
-        out.extend(mine);
-    }
-    out
-}
-
-pub fn setting_num(section: &str, key: &str) -> f64 {
-    setting(section, key)
-        .parse()
-        .unwrap_or_else(|_| default(section, key).parse().unwrap_or(0.0))
-}
-
-/// A comma-separated setting as a list (empty items dropped).
-pub fn setting_list(section: &str, key: &str) -> Vec<String> {
-    setting(section, key).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
-}
-
-pub fn setting_on(section: &str, key: &str) -> bool {
-    matches!(setting(section, key).to_ascii_lowercase().as_str(), "on" | "yes" | "true" | "1")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// In a process of its own, whose settings are `text` in a file in `dir`.
+    fn alone(test: &str, dir: &Path, text: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, text).unwrap();
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([test, "--exact", "--nocapture"]).env("MINDOO_TEST_ALONE", dir).env("MINDOO_SETTINGS", &file).env("S2T_STATE", dir);
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test]
     fn chat_start_dir_follows_the_setting() {
-        let home = std::env::temp_dir().display().to_string();
         let work = r"C:\nowhere\project";
+        let home = std::env::temp_dir().display().to_string();
+        let home = home.trim_end_matches('\\');
         // SAFETY: only this test reads these two settings.
-        unsafe {
-            std::env::set_var("MINDOO_SET_RECODOO_AI2_DEFAULT_CWD", &home);
-            std::env::set_var("MINDOO_SET_RECODOO_CHAT_START", "project");
-        }
+        let set = |name: &str, v: &str| unsafe { std::env::set_var(name, v) };
+        set("MINDOO_SET_RECODOO_DEFAULT_FOLDER", home);
+        set("MINDOO_SET_RECODOO_CHAT_START", "project");
         assert_eq!(chat_start_dir(work), work);
-        unsafe { std::env::set_var("MINDOO_SET_RECODOO_CHAT_START", "default_cwd") };
+        set("MINDOO_SET_RECODOO_CHAT_START", "default-folder");
         assert_eq!(chat_start_dir(work), home);
-        // a default folder that isn't there: the work folder
-        unsafe { std::env::set_var("MINDOO_SET_RECODOO_AI2_DEFAULT_CWD", r"C:\nowhere\home") };
+        // A default folder that isn't there.
+        set("MINDOO_SET_RECODOO_DEFAULT_FOLDER", "C:/nowhere/home");
         assert_eq!(chat_start_dir(work), work);
-        unsafe {
-            std::env::remove_var("MINDOO_SET_RECODOO_CHAT_START");
-            std::env::remove_var("MINDOO_SET_RECODOO_AI2_DEFAULT_CWD");
+        for name in ["MINDOO_SET_RECODOO_DEFAULT_FOLDER", "MINDOO_SET_RECODOO_CHAT_START"] {
+            unsafe { std::env::remove_var(name) };
         }
+    }
+
+    #[test]
+    fn a_file_of_settings() {
+        let Some(dir) = std::env::var_os("MINDOO_TEST_ALONE").map(PathBuf::from) else {
+            let dir = std::env::temp_dir().join(format!("mindoo-settings-{}", std::process::id()));
+            // As people write: a comment, a comma too many, and what isn't written comes as it comes.
+            alone(
+                "config::tests::a_file_of_settings",
+                &dir,
+                r#"{"umodo": "settings/1", "of": "mindoo", "set": {
+                    "recodoo/fps": 15, "recodoo/whisper-align": true, "github/label": "", "recodoo/folder": "home:/Recodoos", "menu/models": ["opus", "fable"],
+                    "recodoo/max-minutes": "90", // as text
+                    "projects": [{"project": "CORE", "about": "The core."}, {"about": "Without a name."}, {"project": "META"}],
+                }}"#,
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        };
+        let look = || (setting("recodoo/fps"), setting_num("recodoo/max-minutes"), setting_on("recodoo/whisper-align"), setting("github/label"), setting_list("menu/models"));
+        let first = look();
+        assert_eq!(first, ("15".into(), 90.0, true, String::new(), vec!["opus".to_string(), "fable".into()]));
+        assert_eq!(setting_folder("recodoo/folder"), home().join("Recodoos").display().to_string());
+        assert_eq!(setting_folder("recodoo/default-folder"), home().display().to_string());
+        assert_eq!((setting("recodoo/ai1-model"), setting_num("chats/ready"), setting_list("selection/skip")), ("opus".into(), 1.0, vec!["blender.exe".to_string()]));
+        let names: Vec<Value> = setting_things("projects", "project").into_iter().map(|p| p["project"].clone()).collect();
+        assert_eq!(names, ["CORE", "META"]);
+        // Half of it is written: what it said before still holds. Then it is there again, and then gone.
+        let (file, later) = (dir.join("settings.json"), |s| SystemTime::now() + std::time::Duration::from_secs(s));
+        let write = |text: &str, at| {
+            std::fs::write(&file, text).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+        };
+        write("{\"umodo\": \"settings/1\", \"set\": {\"recodoo/fps\" 20 ]", later(5));
+        assert_eq!(look(), first);
+        assert!(std::fs::read_to_string(dir.join("daemon.log")).unwrap().contains("can't be read"));
+        write("{\"umodo\": \"settings/1\", \"of\": \"mindoo\", \"set\": {\"recodoo/fps\": 20}}", later(10));
+        assert_eq!((setting("recodoo/fps"), setting("github/label")), ("20".into(), "from-recodoo".into()));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(setting("recodoo/fps"), "10");
+    }
+
+    /// The table in SETTINGS.md has every setting with how it comes, and no other.
+    #[test]
+    fn settings_md_has_them_all() {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../SETTINGS.md")).unwrap();
+        let mut left = defaults().clone();
+        for row in text.lines().filter_map(|l| l.strip_prefix("| `")) {
+            let cells: Vec<&str> = row.split(" | ").collect();
+            let name = cells[0].trim_end_matches('`');
+            let v = left.shift_remove(name).unwrap_or_else(|| panic!("SETTINGS.md: {name} isn't a setting, or is there twice"));
+            assert_eq!(cells[1].trim_matches('`'), v.to_string().replace("\",\"", "\", \""), "{name}");
+        }
+        assert!(left.is_empty(), "not in SETTINGS.md: {:?}", left.keys().collect::<Vec<_>>());
     }
 }

@@ -86,19 +86,10 @@ fn update_json(s: &Session, f: impl FnOnce(&mut serde_json::Map<String, serde_js
     let _ = files::set_session(&s.dir, &serde_json::Value::Object(info));
 }
 
-/// The capture and the processing: `mindoo capture` / `mindoo process`. The old Python scripts only when
-/// `[recodoo] capture` / `process` = python and they are back in python\ (they went to .old on 2026-12-02).
+/// The capture and the processing: `mindoo capture` / `mindoo process`.
 fn helper_command(what: &str, dir: &std::path::Path) -> Command {
-    let pyw = config::python_dir().join(format!("recodoo_{what}.pyw"));
-    let mut c = if config::setting("recodoo", what) != "python" || !pyw.exists() {
-        let mut c = Command::new(std::env::current_exe().unwrap_or_else(|_| "mindoo.exe".into()));
-        c.arg(what).arg(dir);
-        c
-    } else {
-        let mut c = Command::new(config::PYTHONW);
-        c.args(["-X", "utf8"]).arg(pyw).arg(dir).current_dir(config::python_dir());
-        c
-    };
+    let mut c = Command::new(std::env::current_exe().unwrap_or_else(|_| "mindoo.exe".into()));
+    c.arg(what).arg(dir);
     // the balloons (notify-*.json) and logs go to this instance's state folder (state-test in a test instance)
     c.env("S2T_STATE", config::state());
     // the capture ends when this daemon does (capture.rs)
@@ -214,15 +205,15 @@ impl Recodoo {
         }
         let t = util::local();
         let sid = format!("{:04}-{:02}-{:02}__{:02}-{:02}-{:02}-{:03}", t.y, t.mo, t.d, t.h, t.mi, t.s, t.ms);
-        let staging = PathBuf::from(config::setting("recodoo", "staging_dir")).join(&sid);
-        let raw = PathBuf::from(config::setting("recodoo", "raw_dir")).join(&sid);
+        let staging = PathBuf::from(config::setting_folder("recodoo/staging-folder")).join(&sid);
+        let raw = PathBuf::from(config::setting_folder("recodoo/raw-folder")).join(&sid);
         std::fs::create_dir_all(staging.join("voice")).map_err(|e| format!("no session folder ({e})"))?;
         let fg = win::foreground();
         let start = util::now_s();
         let mut info = serde_json::json!({
             "id": sid, "status": "recording", "start": start, "start_local": t.stamp(),
             "staging": staging.display().to_string(), "raw": raw.display().to_string(), "monitors": win::monitors(),
-            "foreground_at_start": {"title": win::title(fg), "exe": win::window_exe(fg)},
+            "foreground_at_start": {"title": win::title(fg), "app": win::window_exe(fg)},
             "auto_ai2": auto_ai2, "pauses": [], "daemon": "rust",
         });
         if let Some(c) = ctx.filter(|c| !c.is_empty()) {
@@ -361,7 +352,7 @@ impl Recodoo {
         pool.take(&c);
         s.chunk += 1;
         chats::set_role(&c.id, &[("role", "recodoo".into()), ("session", s.dir.display().to_string()), ("chunk", s.chunk.to_string())]);
-        let helper = chats::start_holder(&c, config::setting_num("recodoo", "max_minutes") * 60.0 + 900.0);
+        let helper = chats::start_holder(&c, config::setting_num("recodoo/max-minutes") * 60.0 + 900.0);
         if helper.is_none() {
             return false;
         }
@@ -390,7 +381,7 @@ impl Recodoo {
             let rec_s = s.t0.elapsed().as_secs_f64() - s.paused_total.as_secs_f64() - s.paused_since.map(|p| p.elapsed().as_secs_f64()).unwrap_or(0.0);
             let why = if s.cap.try_wait().ok().flatten().is_some() {
                 Some("the capture process ended by itself")
-            } else if rec_s > config::setting_num("recodoo", "max_minutes") * 60.0 {
+            } else if rec_s > config::setting_num("recodoo/max-minutes") * 60.0 {
                 Some("max_minutes reached")
             } else {
                 None
@@ -403,7 +394,7 @@ impl Recodoo {
             if s.phase == SPhase::Paused {
                 return notes;
             }
-            let chunk_s = config::setting_num("recodoo", "voice_chunk_minutes") * 60.0;
+            let chunk_s = config::setting_num("recodoo/voice-chunk-minutes") * 60.0;
             // 1: a chunk now (none, or its holder stopped), 2: the next chunk (this one is long enough and quiet),
             // 3: the chunk before has overlapped long enough.
             let mut what = 0;
@@ -518,11 +509,11 @@ fn close_pause(j: &mut serde_json::Map<String, serde_json::Value>, now: f64) {
 }
 
 /// Notes when a voice chat began to listen, or ended. `at`: seconds since 1970.
-fn voice_index(s: &Session, at: f64, mut rec: serde_json::Value, ev: &str) {
+fn voice_index(s: &Session, at: f64, mut rec: serde_json::Value, event: &str) {
     let (path, new) = (files::track(&s.dir.join("voice"), "chunks"), !files::track(&s.dir.join("voice"), "chunks").exists());
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         rec["t"] = (at * 1000.0).into();
-        rec["ev"] = ev.into();
+        rec["event"] = event.into();
         let _ = write!(f, "{}{}", if new { files::head("chunks") } else { String::new() }, files::line(&rec, 0));
     }
 }

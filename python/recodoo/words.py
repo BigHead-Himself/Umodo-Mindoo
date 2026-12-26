@@ -1,22 +1,23 @@
 """Recodoo word times: Whisper on the session's voice.flac after the session, for WHEN each word was said.
 
-    python recodoo_words.pyw <session folder> [--device auto|cpu|cuda:<n>] [--why <why that device>]
+    python recodoo_words.pyw <session folder> [--device auto|cpu|cuda:<n>] [--model small] [--language en|auto]
+                             [--align] [--why <why that device>]
 
-The processing (mindoo.exe process: rust/src/process.rs, run_words; since 2026-12-02 everything else of Mindoo is
-Rust, the old Python in .old) starts it after every session, on the least burdened of the
-GPUs (pick_device: nvidia-smi; the GPU is chosen by CUDA_VISIBLE_DEVICES in PCI bus order) or on the CPU when
-no GPU has the memory free. The voice chats (Claude Code's voice mode) give the better text but no word
-times; this gives every word a time on the session clock: faster-whisper ([recodoo] whisper_model, default
-small) with its VAD and word timestamps; a word starting in a silence is moved onto the speech onset
-(snap_to_onsets). Optionally ([recodoo] whisper_align=on) WhisperX's wav2vec2 alignment places the words.
+The processing (mindoo.exe process: rust/src/process.rs, run_words) starts it after every session with what Mindoo's
+settings say (SETTINGS.md, recodoo/whisper-...), on the least burdened of the GPUs (pick_device: nvidia-smi; the GPU
+is chosen by CUDA_VISIBLE_DEVICES in PCI bus order) or on the CPU when no GPU has the memory free. The voice chats
+(Claude Code's voice mode) give the better text but no word times; this says when each word was said: faster-whisper
+with its VAD and word timestamps; a word starting in a silence is moved onto the speech onset (snap_to_onsets). With
+--align, WhisperX's wav2vec2 alignment places the words.
 Measured 2026-11-28 on 60 TTS words with known times: Whisper's own times, snapped: median error 35 ms, 90 %
 within 82 ms, worst 155 ms; aligned: steadier (sd 32 ms) but 0.1 s late on average - so off by default.
 
 Writes, in the session folder:
-- words.jsonl: one word per line {t, end: ms on the session clock, w: the word, p: Whisper's probability,
-  src: w (Whisper) / a (aligned), seg: the phrase}
+- words.tcore: a track in Umodo's format (formats/track.md in Umodo-Core), one word per line: `t` when it began and `d`
+  how long it lasted, in microseconds, and in `v` the `word`, how `sure` Whisper is of it, the `phrase` it is in, and
+  `aligned` if the alignment placed it. The first line says under `source` what ran (the model, the device and why, the
+  language, how much was found, how long it took), or the `error`
 - words.md: for AI1 - each phrase with its start-end, then every word with the time it starts
-- words.json: what ran (model, device and why, language, counts, seconds), or the error
 - words.log
 """
 from __future__ import annotations
@@ -28,16 +29,40 @@ import re
 import subprocess
 import time
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
-
-from s2t.common import log as common_log, read_json, setting, write_json, write_text
 
 AUDIO_BUFFER_MS = 50  # DirectShow delivers the microphone in packets this long; a packet's time stamp is its end
 
 
+def write_log(folder: Path, what: str) -> None:
+    now = datetime.now()
+    with open(folder / 'words.log', 'a', encoding='utf-8') as f:
+        f.write(f'{now:%Y-%m-%d %H:%M:%S}.{now.microsecond // 1000:03d} {what}\n')
+
+
+def write_text(path: Path, text: str) -> None:
+    """Whole file at once (a new file beside it takes its place), so a reader never sees half of it."""
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    tmp.write_text(text, encoding='utf-8', newline='')
+    os.replace(tmp, path)
+
+
+def read_recodoo(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def seconds(time: str | None) -> float:
+    """A time in a file ("2026-12-26T09:12:03.05Z") as seconds since 1970; 0 if there is none."""
+    return datetime.fromisoformat(time).timestamp() if time else 0.0
+
+
 def voice_start(folder: Path) -> float | None:
-    """The epoch time of voice.flac's first sample: the first packet's arrival (the "start: <epoch>" of the last
-    ffmpeg run in voice.log) minus its length (as rust/src/screen.rs voice_start; capture.json has it too)."""
+    """When voice.flac's first sample was: the first packet's arrival (the "start: <seconds since 1970>" of the last
+    ffmpeg run in voice.log) minus its length (as rust/src/screen.rs voice_start; capture.recodoo has it too)."""
     try:
         text = (Path(folder) / 'voice.log').read_text(encoding='utf-8', errors='replace')
     except OSError:
@@ -118,10 +143,10 @@ def choose_gpu(gs: list[dict], need: float) -> dict | None:
 
 
 def pick_device(spec: str, model: str) -> tuple[str, str]:
-    """('cuda:<n>' or 'cpu', why) for [recodoo] whisper_device: auto (the least burdened GPU), cuda:<n>, cpu."""
+    """('cuda:<n>' or 'cpu', why) for --device: auto (the least burdened GPU), cuda:<n>, cpu."""
     spec = (spec or 'auto').strip().lower()
     if spec == 'cpu' or re.fullmatch(r'cuda:\d+', spec):
-        return spec, f'whisper_device={spec}'
+        return spec, f'--device {spec}'
     gs = gpus()
     if not gs:
         return 'cpu', 'no GPU (nvidia-smi gave none)'
@@ -159,7 +184,7 @@ _KEEP: list = []
 
 def transcribe(audio, device: str, model_name: str, language: str | None) -> tuple[list[dict], dict]:
     """faster-whisper with its VAD (no hallucinated words in the silences) and word timestamps:
-    [{start, end, text, words: [{s, e, w, p}]}] in seconds of the audio, and what it found."""
+    [{start, end, text, words: [{s, e, w, sure}]}] in seconds of the audio, and what it found."""
     kind = 'cuda' if device.startswith('cuda') else 'cpu'
     if kind == 'cuda':
         import torch  # noqa: F401  (puts torch's CUDA libraries, which CTranslate2 also needs, on the DLL path)
@@ -180,13 +205,13 @@ def transcribe(audio, device: str, model_name: str, language: str | None) -> tup
                                   condition_on_previous_text=False)
     out = []
     for s in segs:
-        ws = [{'s': float(w.start), 'e': float(w.end), 'w': w.word.strip(), 'p': round(float(w.probability), 3), 'src': 'w'}
+        ws = [{'s': float(w.start), 'e': float(w.end), 'w': w.word.strip(), 'sure': round(float(w.probability), 3)}
               for w in (s.words or []) if w.word.strip()]
         if ws:
             out.append({'start': float(s.start), 'end': float(s.end), 'text': s.text.strip(), 'words': ws})
-    return out, {'language': info.language, 'language_probability': round(float(info.language_probability), 3),
-                 'audio_s': round(float(info.duration), 1),
-                 'speech_s': round(float(getattr(info, 'duration_after_vad', 0) or 0), 1)}
+    return out, {'language': info.language, 'language-sure': round(float(info.language_probability), 3),
+                 'audio-seconds': round(float(info.duration), 1),
+                 'speech-seconds': round(float(getattr(info, 'duration_after_vad', 0) or 0), 1)}
 
 
 def snap_to_onsets(segments: list[dict], audio) -> int:
@@ -209,8 +234,8 @@ def snap_to_onsets(segments: list[dict], audio) -> int:
 
 
 def align(segments: list[dict], audio, language: str, device: str, log) -> int:
-    """WhisperX's wav2vec2 alignment, phrase by phrase: a word it places gets its start/end (src a); the rest
-    keep Whisper's own (src w). Returns how many words it placed."""
+    """WhisperX's wav2vec2 alignment, phrase by phrase: a word it places gets its start and end from it (aligned); the
+    rest keep Whisper's own. Returns how many words it placed."""
     import torch
     from whisperx.alignment import align as wx_align, load_align_model
     dev = 'cuda' if device.startswith('cuda') else 'cpu'
@@ -230,7 +255,7 @@ def align(segments: list[dict], audio, language: str, device: str, log) -> int:
             s0, e0 = a.get('start'), a.get('end')
             if s0 is None or e0 is None or not (seg['start'] - 0.5 <= s0 <= e0 <= seg['end'] + 0.5):
                 continue
-            ws[i].update({'s': float(s0), 'e': float(e0), 'src': 'a'})
+            ws[i].update({'s': float(s0), 'e': float(e0), 'aligned': True})
             placed += 1
         for k in range(1, len(ws)):  # in order, whatever mix of sources
             if ws[k]['s'] < ws[k - 1]['s']:
@@ -244,28 +269,41 @@ def align(segments: list[dict], audio, language: str, device: str, log) -> int:
 
 # --- output -------------------------------------------------------------------------------------------------
 
-def write_outputs(folder: Path, segs: list[dict], to_ms, info: dict) -> int:
-    lines, md = [], []
-    n = 0
+def line(record: dict) -> str:
+    return json.dumps(record, ensure_ascii=False, separators=(',', ':')) + '\n'
+
+
+def write_track(folder: Path, segs: list[dict], voice_from: float, info: dict) -> None:
+    """words.tcore: what ran, then the words with the time that each was said."""
+    device = ''.join(c if c.isalnum() or c == '-' else '-' for c in os.environ.get('COMPUTERNAME', '').strip().lower())
+    text = line({'umodo': 'track/1', 'track': f'{device or "this-device"}/mindoo/mindoo.word', 'kind': 'mindoo.word/1',
+                 'shape': 'event', 'source': {'program': 'mindoo', **info}})
     for k, seg in enumerate(segs, 1):
-        ws = [{'t': round(to_ms(w['s']), 1), 'end': round(to_ms(w['e']), 1), 'w': w['w'], 'p': w['p'], 'src': w['src'], 'seg': k}
-              for w in seg['words']]
-        lines += [json.dumps(w, ensure_ascii=False) for w in ws]
-        n += len(ws)
-        md.append(f'- [{fmt_t(ws[0]["t"])}–{fmt_t(ws[-1]["end"])}] {seg["text"]}')
-        md.append('  ' + ' · '.join(f'{fmt_t(w["t"])} {w["w"]}' for w in ws))
-    write_text(folder / 'words.jsonl', '\n'.join(lines) + ('\n' if lines else ''))
+        for w in seg['words']:
+            t, end = (round((voice_from + s) * 1e6) for s in (w['s'], w['e']))
+            v = {'word': w['w'], 'sure': w['sure'], 'phrase': k}
+            if w.get('aligned'):
+                v['aligned'] = True
+            text += line({'t': t, 'd': max(0, end - t), 'v': v})
+    write_text(folder / 'words.tcore', text)
+
+
+def write_md(folder: Path, segs: list[dict], to_ms, info: dict) -> None:
+    md = []
+    for seg in segs:
+        ws = seg['words']
+        md.append(f'- [{fmt_t(to_ms(ws[0]["s"]))}–{fmt_t(to_ms(ws[-1]["e"]))}] {seg["text"]}')
+        md.append('  ' + ' · '.join(f'{fmt_t(to_ms(w["s"]))} {w["w"]}' for w in ws))
     how = ('word times placed by wav2vec2 alignment (WhisperX; about 0.1 s late), the rest Whisper\'s own'
            if info.get('aligned') else 'word times Whisper\'s own (within about 0.1 s for most words)')
     head = ['# Words, timed (Whisper)', '',
-            f'Whisper {info.get("model")} on voice.flac (the microphone, recorded during the session), {how}. '
+            f'Whisper {info.get("whisper")} on voice.flac (the microphone, recorded during the session), {how}. '
             'FOR TIMING ONLY: the words can be wrong, names especially; transcript.md has the better text. '
             'Times are minutes:seconds from the session start, as in timeline.md. Each phrase: start-end and its '
             'text, then every word with the time it starts.', '']
     if not md:
         md = ['(Whisper heard no speech)']
     write_text(folder / 'words.md', '\n'.join(head + md) + '\n')
-    return n
 
 
 def main(argv: list[str]) -> int:
@@ -276,11 +314,11 @@ def main(argv: list[str]) -> int:
     dev = arg('--device', 'auto')
 
     def log(what: str) -> None:
-        common_log(what, 'words.log', folder)
+        write_log(folder, what)
 
     t0 = time.time()
-    model_name = setting('recodoo', 'whisper_model') or 'small'
-    lang = setting('recodoo', 'whisper_language').strip().lower()
+    model_name = arg('--model', '') or 'small'
+    lang = (arg('--language', '') or 'en').strip().lower()
     language = None if lang in ('', 'auto') else lang
     why = arg('--why', '--device ' + dev)
     if dev in ('auto', 'cuda'):
@@ -288,16 +326,15 @@ def main(argv: list[str]) -> int:
     if dev.startswith('cuda:'):  # before torch / CTranslate2 load: the chosen GPU is the only one they see
         os.environ['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
         os.environ['CUDA_VISIBLE_DEVICES'] = dev.split(':', 1)[1]
-    info = {'model': model_name, 'device': dev, 'why': why, 'language': language or 'auto', 'started': t0}
+    info = {'whisper': model_name, 'device': dev, 'why': why, 'language': language or 'auto',
+            'started': datetime.fromtimestamp(t0, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
     try:
-        cap = read_json(folder / 'capture.json', {}) or {}
-        sess = read_json(folder / 'session.json', {}) or {}
-        epoch0 = float(cap.get('epoch0') or sess.get('start') or 0)
-        astart = (cap.get('voice') or {}).get('start') or voice_start(folder)
+        cap = read_recodoo(folder / 'capture.recodoo')
+        epoch0 = seconds(cap.get('from') or read_recodoo(folder / '_.recodoo').get('from'))
+        astart = next((seconds(m.get('from')) for m in cap.get('media', []) if m.get('shows') == 'voice'), 0) or voice_start(folder)
         voice = folder / 'voice.flac'
         if not voice.exists() or not astart or not epoch0:
             raise RuntimeError(f'no voice.flac, or no time for it (voice start {astart}, session start {epoch0})')
-        info['voice_start'] = astart
         audio = load_voice(voice)
         log(f'voice.flac: {len(audio) / SR:.1f} s; Whisper {model_name} on {dev} ({why})')
         try:
@@ -310,9 +347,9 @@ def main(argv: list[str]) -> int:
             info['device'] = f'cpu (the GPU failed: {str(e)[:200]})'
             segs, found = transcribe(audio, 'cpu', model_name, language)
         info.update(found)
-        info['whisper_s'] = round(time.time() - t0, 1)
+        info['whisper-seconds'] = round(time.time() - t0, 1)
         info['aligned'] = 0
-        if segs and setting('recodoo', 'whisper_align').strip().lower() in ('on', 'yes', 'true', '1'):
+        if segs and '--align' in argv:
             try:
                 info['aligned'] = align(segs, audio, language or found['language'], dev, log)
             except Exception:
@@ -321,16 +358,17 @@ def main(argv: list[str]) -> int:
             info['snapped'] = snap_to_onsets(segs, audio) if segs else 0
         except Exception:
             log('snapping to the speech onsets failed: ' + traceback.format_exc(limit=4).replace('\n', ' | '))
-        info['words'] = write_outputs(folder, segs, lambda s: (astart + s - epoch0) * 1000, info)
-        info['segments'] = len(segs)
+        info['words'] = sum(len(s['words']) for s in segs)
+        info['phrases'] = len(segs)
         info['seconds'] = round(time.time() - t0, 1)
-        write_json(folder / 'words.json', info)
+        write_md(folder, segs, lambda s: (astart + s - epoch0) * 1000, info)
+        write_track(folder, segs, astart, info)
         log(f'{info["words"]} words in {len(segs)} phrases ({info["aligned"]} aligned), language {info.get("language")}, '
             f'{info["seconds"]} s')
         return 0
     except Exception:
         info['error'] = traceback.format_exc(limit=6)
         info['seconds'] = round(time.time() - t0, 1)
-        write_json(folder / 'words.json', info)
+        write_track(folder, [], 0, info)
         log('failed: ' + info['error'].replace('\n', ' | '))
         return 1

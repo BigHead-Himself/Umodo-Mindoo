@@ -566,6 +566,67 @@ pub fn send_ctrl_c() -> u32 {
     sent
 }
 
+/// What a key is called, as Umodo's formats call it (umodo_formats::keys): "F5", "LCtrl", "PageDown", "A".
+pub fn key_name(vk: u16) -> String {
+    let named = match vk {
+        0x08 => "Backspace",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x13 => "Pause",
+        0x14 => "CapsLock",
+        0x1B => "Esc",
+        0x20 => "Space",
+        0x21 => "PageUp",
+        0x22 => "PageDown",
+        0x23 => "End",
+        0x24 => "Home",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0x2C => "PrintScreen",
+        0x2D => "Insert",
+        0x2E => "Delete",
+        0x5B => "LWin",
+        0x5C => "RWin",
+        0x5D => "Menu",
+        0x6A => "NumMultiply",
+        0x6B => "NumAdd",
+        0x6D => "NumSubtract",
+        0x6E => "NumDot",
+        0x6F => "NumDivide",
+        0x90 => "NumLock",
+        0x91 => "ScrollLock",
+        0xA0 => "LShift",
+        0xA1 => "RShift",
+        0xA2 => "LCtrl",
+        0xA3 => "RCtrl",
+        0xA4 => "LAlt",
+        0xA5 => "RAlt",
+        0xA6 => "BrowserBack",
+        0xA7 => "BrowserForward",
+        0xAD => "Mute",
+        0xAE => "VolumeDown",
+        0xAF => "VolumeUp",
+        0xB0 => "NextTrack",
+        0xB1 => "PreviousTrack",
+        0xB2 => "StopTrack",
+        0xB3 => "PlayPause",
+        _ => "",
+    };
+    match vk {
+        _ if !named.is_empty() => named.into(),
+        0x60..=0x69 => format!("Num{}", vk - 0x60),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        // The letter or sign that it types. (The highest bit: an accent that waits for its letter.)
+        _ => match char::from_u32(unsafe { K::MapVirtualKeyW(vk as u32, K::MAPVK_VK_TO_CHAR) } & 0x7FFF_FFFF) {
+            Some('+') => "Plus".into(),
+            Some(c) if c > ' ' => c.to_uppercase().collect(),
+            _ => format!("vk{vk:02X}"),
+        },
+    }
+}
+
 /// Whether a key is down as Windows sees it (keys a hook swallowed are not).
 pub fn key_down(vk: u16) -> bool {
     (unsafe { K::GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0

@@ -1,10 +1,9 @@
 //! GitHub, for recodoos (the menu's Issues switch and Branch list) and for `mindoo gh`, which the user's own gh-i
 //! skill uses too (2026-12-02).
 //!
-//! The repositories are the user's: `[repo <owner>/<name>]` sections of their user.ini (config::user_ini, outside
-//! Mindoo's folder): `project` (one of [recodoo] projects), `path` (the local checkout), `issues` (on: filed straight
-//! away when the repository is private, shown to the user first when it is public; ask: always shown first; off:
-//! never). GitHub is reached through the GitHub CLI (`gh`) logged in as the user: Mindoo keeps no token.
+//! The repositories are the user's, `repositories` in their settings: `project` (one of their `projects`), `folder` (the
+//! local checkout), `issues` (true: filed straight away when the repository is private, shown to the user first when it
+//! is public; "ask": always shown first; false: never). GitHub is reached through the GitHub CLI (`gh`) logged in as the user: Mindoo keeps no token.
 //!
 //! A recodoo with Issues on: AI1 sorts its requests into the ones done in the session (commits only) and the ones
 //! worth tracking, and lists those in _.recodoo `"github": {"issues": [...]}` by their number in recodoo.md's
@@ -56,23 +55,22 @@ impl Repo {
     }
 }
 
-fn repo_from(slug: &str, kv: &[(String, String)]) -> Repo {
-    let get = |k: &str| kv.iter().rev().find(|(x, _)| x == k).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
-    let issues = match get("issues").to_ascii_lowercase().as_str() {
-        "off" | "no" | "false" | "0" => "off",
-        "ask" | "review" => "ask",
+fn repo_from(r: &Value) -> Repo {
+    let get = |k: &str| r[k].as_str().unwrap_or("").trim().to_string();
+    let issues = match (&r["issues"], get("issues").to_ascii_lowercase().as_str()) {
+        (Value::Bool(false), _) | (_, "off" | "no" | "false") => "off",
+        (_, "ask" | "review") => "ask",
         _ => "on",
     };
     Repo {
-        slug: slug.trim().to_string(),
+        slug: get("repository"),
         project: crate::process::canonical_project(&get("project")),
-        path: Some(PathBuf::from(get("path"))).filter(|p| !p.as_os_str().is_empty()),
+        path: Some(PathBuf::from(config::folder(&get("folder")))).filter(|p| !p.as_os_str().is_empty()),
         issues: issues.into(),
     }
 }
 
-/// The user's repositories (user.ini `[repo <owner>/<name>]`), in their order (read again after 2 s: the menu asks
-/// at each frame).
+/// The user's repositories, in their order (looked up again after 2 s: the menu asks at each frame).
 pub fn repos() -> Vec<Repo> {
     static LAST: Mutex<Option<(Instant, Vec<Repo>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
@@ -81,7 +79,7 @@ pub fn repos() -> Vec<Repo> {
             return v.clone();
         }
     }
-    let v: Vec<Repo> = config::sections("repo ").into_iter().filter(|(slug, _)| slug.contains('/')).map(|(slug, kv)| repo_from(&slug, &kv)).collect();
+    let v: Vec<Repo> = config::setting_things("repositories", "repository").iter().map(repo_from).filter(|r| r.slug.contains('/')).collect();
     *last = Some((Instant::now(), v.clone()));
     v
 }
@@ -284,7 +282,7 @@ pub fn menu_items(project: &str) -> Vec<BranchItem> {
 
 /// `git fetch` (so branches made on GitHub show), at most every [github] fetch_minutes per repository.
 fn maybe_fetch(r: &Repo, path: &Path) {
-    let every = config::setting_num("github", "fetch_minutes");
+    let every = config::setting_num("github/fetch-minutes");
     if every <= 0.0 {
         return;
     }
@@ -494,7 +492,7 @@ fn ensure_label(slug: &str, label: &str) {
 }
 
 fn pause() {
-    let s = config::setting_num("github", "pause_s");
+    let s = config::setting_num("github/pause-seconds");
     std::thread::sleep(Duration::from_secs_f64(if s > 0.0 { s.min(30.0) } else { 1.0 }));
 }
 
@@ -592,20 +590,10 @@ pub fn environment(path: Option<&Path>, app: Option<&str>) -> String {
 
 // --- recodoo.md's parts -------------------------------------------------------------------------------------
 
-fn strip_front(md: &str) -> &str {
-    if let Some(rest) = md.strip_prefix("---\n").or_else(|| md.strip_prefix("---\r\n")) {
-        if let Some(i) = rest.find("\n---") {
-            return rest[i + 4..].trim_start_matches(['\r', '\n']);
-        }
-    }
-    md
-}
-
-/// The text AI1 wrote: recodoo.md without its front matter, Mindoo's GitHub section (at the end, or at the end of the
+/// The text AI1 wrote: recodoo.md without Mindoo's GitHub section (at the end, or at the end of the
 /// Personal Setup part) and the raw stream's line at the end; line ends "\n".
 fn ai_text(md: &str) -> String {
-    let md = md.replace("\r\n", "\n");
-    let mut t = strip_front(&md).to_string();
+    let mut t = md.replace("\r\n", "\n");
     if let (Some(a), Some(b)) = (t.find(MARK_START), t.find(MARK_END)) {
         if a < b {
             t.replace_range(a..b + MARK_END.len(), "");
@@ -1432,7 +1420,7 @@ fn recodoo_drafts(folder: &Path, meta: &Value, g: &Value, with_context: bool, sh
     let repo = g["repo"].as_str().and_then(find);
     let path = g["path"].as_str().map(PathBuf::from);
     let env = environment(path.as_deref(), None);
-    let label = config::setting("github", "label");
+    let label = config::setting("github/label");
     let labels: Vec<String> = if label.is_empty() { vec![] } else { vec![label] };
     let shots = screenshots_on(g);
     let total = reqs.len();
@@ -1469,7 +1457,7 @@ fn recodoo_drafts(folder: &Path, meta: &Value, g: &Value, with_context: bool, sh
 /// The parent issue's draft (the Summary and the parent section; classic: the intro and the Context), when the
 /// recodoo files at least [github] parent_min new ones in the repository of `g`.
 fn parent_draft(folder: &Path, meta: &Value, g: &Value, new_ones: usize, shortened: &mut Vec<String>) -> Option<Draft> {
-    let min = config::setting_num("github", "parent_min");
+    let min = config::setting_num("github/parent-min");
     if min <= 0.0 || (new_ones as f64) < min {
         return None;
     }
@@ -1478,7 +1466,7 @@ fn parent_draft(folder: &Path, meta: &Value, g: &Value, new_ones: usize, shorten
     let num = meta["recodoo"].as_u64().unwrap_or(0);
     let repo = g["repo"].as_str().and_then(find);
     let path = g["path"].as_str().map(PathBuf::from);
-    let label = config::setting("github", "label");
+    let label = config::setting("github/label");
     let body = format!(
         "{}\n\n---\n<sub>Filed by Mindoo from recodoo {num:05} (a recorded session written up by AI1); its tracked requests are this issue's sub-issues.</sub>\n\n{}\n",
         shared_context(&md),
@@ -1522,7 +1510,7 @@ fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
     let slug = g["repo"].as_str().ok_or("this recodoo has no repository (_.recodoo github)")?.to_string();
     let mut shortened = Vec::new();
     let new_ones = new_count(&recodoo_drafts(folder, &meta, &g, false, &mut Vec::new()));
-    let label = config::setting("github", "label");
+    let label = config::setting("github/label");
     ensure_label(&slug, &label);
     let mut lines = Vec::new();
     let mut parent = g["parent"]["number"].as_u64();
@@ -1864,7 +1852,7 @@ fn repo_entries(all: &str, info: &Value, raw: &Path, meta: &Value, ai1_meta: &Va
     for (t, ai1) in ts.iter().zip(&matched) {
         let pick = t.pick();
         let Some(repo) = which_repo(&t.project, &pick, ai1, meta["cwd"].as_str().unwrap_or("")) else {
-            notes.push(format!("no repository for project {} (user.ini [repo ...])", t.project));
+            notes.push(format!("no repository for project {} (\"repositories\" in the settings)", t.project));
             continue;
         };
         if ai1.is_null() && pick == Pick::Auto && gs.iter().any(|g| g["repo"] == repo.slug.as_str()) {
@@ -1975,7 +1963,7 @@ fn done_comment(path: Option<&Path>, slug: &str, since: Option<&str>, n: u64, no
 
 /// mindoo gh <command>: see `usage`.
 pub fn main(args: &[String]) -> i32 {
-    let usage = "mindoo gh repos [--json]                      the user's repositories (user.ini [repo ...]) and their checkouts\n\
+    let usage = "mindoo gh repos [--json]                      the user's repositories (of their settings) and their checkouts\n\
                  mindoo gh branches <PROJECT>                   the menu's Branch list for a project\n\
                  mindoo gh issues --repo <owner/name>           its open issues\n\
                  mindoo gh env [--path <checkout>] [--app <x>]  the environment line put in issues\n\
@@ -2003,7 +1991,10 @@ pub fn main(args: &[String]) -> i32 {
                 return 0;
             }
             if rs.is_empty() {
-                say(&format!("no repositories: add [repo <owner>/<name>] sections (project, path, issues) to {}", config::user_ini().display()));
+                say(&format!(
+                    "no repositories: add them to {}, under \"set\": \"repositories\": [{{\"repository\": \"<owner>/<name>\", \"project\": \"<PROJECT>\", \"folder\": \"<checkout>\", \"issues\": true, \"ask\" or false}}]",
+                    config::settings_file().display()
+                ));
                 return 1;
             }
             for r in rs {
@@ -2088,7 +2079,7 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 /// mindoo gh post <drafts.json> [--yes]: the gh-i skill's issues. The file:
-/// `{"repo": "owner/name", "path": "<checkout>" (optional: user.ini's), "by": "Claude Opus 5.5 (xhigh)", "app": "<name
+/// `{"repo": "owner/name", "path": "<checkout>" (optional: the settings'), "by": "Claude Opus 5.5 (xhigh)", "app": "<name
 /// version>" (optional), "labels": [...] (optional, every issue), "issues": [{"title", "type", "body", "images":
 /// [paths], "labels": [...], "existing": n (a comment on #n instead), "later": bool}]}`.
 /// Each issue gets "number" and "url" (or "comment"), the file "head" and "branch" (for `done`). A public repository,
@@ -2112,7 +2103,7 @@ fn post_drafts(args: &[String]) -> i32 {
     }
     let known = find(&slug);
     if known.as_ref().is_some_and(|r| !r.files_issues()) {
-        say(&format!("refused: issues are off for {slug} (user.ini)"));
+        say(&format!("refused: issues are off for {slug} (in the settings)"));
         return 4;
     }
     let path = j["path"].as_str().map(PathBuf::from).or_else(|| known.as_ref().and_then(|r| r.path.clone()));
@@ -2334,13 +2325,13 @@ mod tests {
 
     #[test]
     fn repo_settings() {
-        let r = repo_from(" Me/App ", &[("project".into(), "umod".into()), ("path".into(), r"C:\X".into()), ("issues".into(), "Ask".into())]);
+        let r = repo_from(&json!({"repository": " Me/App ", "project": "umod", "folder": "C:/X", "issues": "Ask"}));
         assert_eq!((r.slug.as_str(), r.project.as_str(), r.issues.as_str(), r.short()), ("Me/App", "UMOD", "ask", "App"));
-        assert_eq!(repo_from("a/b", &[]).issues, "on");
-        assert!(!repo_from("a/b", &[("issues".into(), "off".into())]).files_issues());
+        assert_eq!(repo_from(&json!({"repository": "a/b"})).issues, "on");
+        assert!(!repo_from(&json!({"repository": "a/b", "issues": false})).files_issues() && repo_from(&json!({"repository": "a/b", "issues": true})).files_issues());
     }
 
-    const MD: &str = "---\nrecodoo: 00012\n---\n\n# Fix the popup\n\nThe user wants the popup to behave.\n\n## Context\n- Umodo in `C:\\WORKSPACE\\UMOD`\n  ![the popup](screenshots/f0001.jpg)\n\n## Requests\n1. Close the popup on Esc.\n   Now Esc does nothing.\n   ![the popup open](screenshots/f0002-crop.jpg)\n2. Remember its size.\n10. A tenth one.\n\n## Notes\n- sure.\n\n<!-- mindoo:github -->\n## GitHub\n- x\n<!-- /mindoo:github -->\n\n---\n\nRaw stream (...): `O:\\x`\n";
+    const MD: &str = "# Fix the popup\n\nThe user wants the popup to behave.\n\n## Context\n- Umodo in `C:\\WORKSPACE\\UMOD`\n  ![the popup](screenshots/f0001.jpg)\n\n## Requests\n1. Close the popup on Esc.\n   Now Esc does nothing.\n   ![the popup open](screenshots/f0002-crop.jpg)\n2. Remember its size.\n10. A tenth one.\n\n## Notes\n- sure.\n\n<!-- mindoo:github -->\n## GitHub\n- x\n<!-- /mindoo:github -->\n\n---\n\nRaw stream (...): `O:\\x`\n";
 
     #[test]
     fn recodoo_parts() {
@@ -2358,7 +2349,7 @@ mod tests {
     }
 
     /// A recodoo.md in the GitHub layout, as AI1 writes it with Issues on (Mindoo's section already in it).
-    const GH_MD: &str = "---\nrecodoo: 00013\n---\n\n# Summary\n\nPictures crash Drawdoo.\n\n# Personal Setup\n\n## Local\n- Checkout `C:\\Fake\\Checkout`; the user backs up the AHK files first.\n\n<!-- mindoo:github -->\n## GitHub\n- x\n<!-- /mindoo:github -->\n\n# GitHub Content\n\n## Parent issue: Fix pictures and add a snip mode\n\nThe crash:\n\n```\n# not a heading\npanic at vertices.rs:70\n```\n\n### Request 1: Any picture crashes Drawdoo\n\nNow: it panics.\n![the dialog](screenshots/f0142.jpg)\n\n#### Open questions\n- none\n\n### Request 2: Snip mode\n\nDrag a rectangle.\n\n---\n\nRaw stream (...): `O:\\x`\n";
+    const GH_MD: &str = "# Summary\n\nPictures crash Drawdoo.\n\n# Personal Setup\n\n## Local\n- Checkout `C:\\Fake\\Checkout`; the user backs up the AHK files first.\n\n<!-- mindoo:github -->\n## GitHub\n- x\n<!-- /mindoo:github -->\n\n# GitHub Content\n\n## Parent issue: Fix pictures and add a snip mode\n\nThe crash:\n\n```\n# not a heading\npanic at vertices.rs:70\n```\n\n### Request 1: Any picture crashes Drawdoo\n\nNow: it panics.\n![the dialog](screenshots/f0142.jpg)\n\n#### Open questions\n- none\n\n### Request 2: Snip mode\n\nDrag a rectangle.\n\n---\n\nRaw stream (...): `O:\\x`\n";
 
     #[test]
     fn github_layout() {
@@ -2500,7 +2491,7 @@ mod tests {
     }
 
     /// Two projects with a repository each, from the menu's pairs to the recodoo's GitHub section and drafts, with no
-    /// GitHub: both repositories ask first (issues=ask). A user.ini of the test's own, in a process of its own.
+    /// GitHub: both repositories ask first. With settings of the test's own, in a process of its own.
     #[test]
     fn several_repositories() {
         const KEY: &str = "MINDOO_TEST_SEVERAL";
@@ -2508,13 +2499,17 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("mindoo-several-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("raw")).unwrap();
-            let ini = dir.join("user.ini");
-            std::fs::write(&ini, "[recodoo]\nprojects=CORE, DRAW, META, UNKW\n[github]\nparent_min=2\n[repo me/Core]\nproject=CORE\npath=C:\\Fake\\Core\nissues=ask\n[repo me/Draw]\nproject=DRAW\npath=C:\\Fake\\Draw\nissues=ask\n").unwrap();
+            let settings = dir.join("settings.json");
+            let set = json!({
+                "projects": [{"project": "CORE"}, {"project": "DRAW"}, {"project": "META"}], "github/parent-min": 2,
+                "repositories": [{"repository": "me/Core", "project": "CORE", "folder": "C:/Fake/Core", "issues": "ask"}, {"repository": "me/Draw", "project": "draw", "folder": "C:/Fake/Draw", "issues": "ask"}],
+            });
+            files::set_settings(&settings, "mindoo", &set).unwrap();
             let me = std::env::current_exe().unwrap();
             let out = std::process::Command::new(me)
                 .args(["several_repositories", "--nocapture"])
                 .env(KEY, &dir)
-                .env("MINDOO_USER_INI", &ini)
+                .env("MINDOO_SETTINGS", &settings)
                 .output()
                 .unwrap();
             let _ = std::fs::remove_dir_all(&dir);

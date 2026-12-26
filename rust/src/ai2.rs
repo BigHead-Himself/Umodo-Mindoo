@@ -142,7 +142,7 @@ pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path
 }
 
 /// A visible chat in a new tab of the Windows Terminal window with the most tabs (as AI2's): the tab runs
-/// `pwsh -File <ps1> <arg>` in cwd. Also recodoo's single-stage AI1 (scripts\ai1.ps1, Dual Stage off). trust: make
+/// `pwsh -File <ps1> <arg> <cwd>` in cwd (a profile may go elsewhere). Also recodoo's single-stage AI1 (scripts\ai1.ps1, Dual Stage off). trust: make
 /// cwd trusted first (not for test scripts).
 pub fn open_tab(who: &str, ps1: &Path, arg: &Path, cwd: &str, log: &dyn Fn(&str), trust: bool, focus: bool) -> String {
     unsafe {
@@ -161,7 +161,7 @@ pub fn open_tab(who: &str, ps1: &Path, arg: &Path, cwd: &str, log: &dyn Fn(&str)
     ]
     .iter()
     .map(|s| s.to_string())
-    .chain([ps1.display().to_string(), arg.display().to_string()])
+    .chain([ps1.display().to_string(), arg.display().to_string(), cwd.clone()])
     .collect();
     let fg = win::foreground();
     let wins = terminal_windows();

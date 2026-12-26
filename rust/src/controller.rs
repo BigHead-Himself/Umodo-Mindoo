@@ -395,7 +395,7 @@ impl Controller {
         self.pool.take(&c);
         let fields = self.role_fields(d, false);
         chats::set_role(&c.id, &fields);
-        let max_s = config::setting_num("speech2text-claude", "max_minutes") * 60.0;
+        let max_s = config::setting_num("chats/max-minutes") * 60.0;
         let helper = chats::start_holder(&c, max_s);
         let d = self.dict.as_mut().unwrap();
         if helper.is_none() {
@@ -667,7 +667,7 @@ impl Controller {
         if now >= self.next_upkeep {
             self.next_upkeep = now + Duration::from_secs(1);
             let paused = matches!(&self.dict, Some(d) if d.phase == DPhase::Paused) || self.reco.paused();
-            self.pool.want = config::setting_num("speech2text-claude", "ready_chats") as usize + self.reco.extra_chats() + usize::from(paused);
+            self.pool.want = config::setting_num("chats/ready") as usize + self.reco.extra_chats() + usize::from(paused);
             self.pool.upkeep();
         }
         if now >= self.next_clean {

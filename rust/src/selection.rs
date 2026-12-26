@@ -36,7 +36,7 @@ impl Context {
 
     /// The context as text for a prompt (`image`: where the picture was saved, if it was).
     pub fn describe(&self, image: Option<&str>) -> String {
-        let max = config::setting_num("selection", "max_chars").max(500.0) as usize;
+        let max = config::setting_num("selection/max-chars").max(500.0) as usize;
         let mut out = String::new();
         if !self.text.trim().is_empty() {
             let t: String = self.text.chars().take(max).collect();
@@ -67,8 +67,8 @@ impl Context {
     }
 }
 
-fn listed(key: &str, exe: &str) -> bool {
-    config::setting_list("selection", key).iter().any(|x| x.eq_ignore_ascii_case(exe))
+fn listed(setting: &str, exe: &str) -> bool {
+    config::setting_list(setting).iter().any(|x| x.eq_ignore_ascii_case(exe))
 }
 
 /// The text selected in the focused element, through UI Automation's TextPattern ("" when none).
@@ -104,13 +104,13 @@ pub fn uia_selection() -> String {
 /// Copies the selection of the window `fg` (the one in front when the mode started). None: nothing selected,
 /// or copying is off / skipped for that program. Blocks up to about half a second: run it on a thread of its own.
 pub fn copy(fg: isize) -> Option<Context> {
-    if !config::setting_on("selection", "copy") || fg == 0 {
+    if !config::setting_on("selection/copy") || fg == 0 {
         return None;
     }
     let exe = win::window_exe(fg);
     let class = win::class_name(fg);
     let title = win::title(fg);
-    if listed("skip", &exe) {
+    if listed("selection/skip", &exe) {
         util::log(&format!("selection: not copied in {exe}"));
         return None;
     }
@@ -119,7 +119,7 @@ pub fn copy(fg: isize) -> Option<Context> {
         return None;
     }
     let t0 = Instant::now();
-    let terminal = listed("terminals", &exe) || class == "CASCADIA_HOSTING_WINDOW_CLASS" || class == "ConsoleWindowClass";
+    let terminal = listed("selection/terminals", &exe) || class == "CASCADIA_HOSTING_WINDOW_CLASS" || class == "ConsoleWindowClass";
     if terminal {
         let text = uia_selection();
         if text.trim().is_empty() {
@@ -130,11 +130,11 @@ pub fn copy(fg: isize) -> Option<Context> {
         util::log(&format!("selection: {} characters from {exe} (UI Automation, {} ms)", text.chars().count(), t0.elapsed().as_millis()));
         return Some(Context { text, exe, title, how: "uia".into(), ..Default::default() });
     }
-    let line_copy = listed("line_copy", &exe);
+    let line_copy = listed("selection/line-copy", &exe);
     let snap = if line_copy { win::clipboard_snapshot() } else { None };
     let seq0 = win::clipboard_sequence();
     win::send_ctrl_c();
-    let wait = Duration::from_millis(config::setting_num("selection", "wait_ms").clamp(100.0, 3000.0) as u64);
+    let wait = Duration::from_millis(config::setting_num("selection/wait-ms").clamp(100.0, 3000.0) as u64);
     while win::clipboard_sequence() == seq0 && t0.elapsed() < wait {
         std::thread::sleep(Duration::from_millis(10));
     }

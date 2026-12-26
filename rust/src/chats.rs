@@ -82,8 +82,8 @@ pub fn launch(reason: &str) -> String {
     let mut cmd = Command::new(conhost);
     cmd.arg("--headless")
         .arg(config::claude_exe())
-        .args(["--model", &config::setting("tidydoo", "chat_model")])
-        .args(["--effort", &config::setting("tidydoo", "chat_effort")])
+        .args(["--model", &config::setting("tidydoo/chat-model")])
+        .args(["--effort", &config::setting("tidydoo/chat-effort")])
         .arg("--settings")
         .arg(config::root().join("settings.json"))
         .args(["--permission-mode", "acceptEdits", "--strict-mcp-config"])
@@ -219,7 +219,7 @@ impl Pool {
     pub fn upkeep(&mut self) {
         let cs = chats();
         let now = util::now_ms();
-        let max_age = (config::setting_num("speech2text-claude", "chat_max_age_minutes") * 60_000.0) as i64;
+        let max_age = (config::setting_num("chats/max-age-minutes") * 60_000.0) as i64;
         for c in cs.values() {
             let age = now - c.time;
             if c.status == "nothing" && state_file(&c.id, "target").exists() {

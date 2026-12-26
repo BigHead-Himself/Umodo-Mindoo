@@ -175,12 +175,12 @@ impl Looker {
     }
 
     /// Each window with the elements of it that would show where the pictures are, in reading order of its tree:
-    /// type, name, value / text, id, rect, d (depth). `quiet`: programs of which only the title is said.
+    /// type, name, value / text, id, rect, depth. `quiet`: programs of which only the title is said.
     pub fn look(&self, wins: &[Win], quiet: &[String]) -> Vec<Value> {
         let t0 = Instant::now();
         wins.iter()
             .map(|w| {
-                let mut v = json!({"hwnd": w.hwnd, "title": w.title, "exe": w.exe, "class": w.class, "rect": w.rect, "seen": w.seen});
+                let mut v = json!({"window": w.hwnd, "title": w.title, "app": w.exe, "class": w.class, "rect": w.rect, "seen": w.seen});
                 if quiet.iter().any(|q| q.eq_ignore_ascii_case(&w.exe)) {
                     v["quiet"] = true.into();
                 } else {
@@ -218,7 +218,7 @@ impl Looker {
             let (mut depth, mut name_above) = (depth, above);
             if visited > 1 && there {
                 if let Some(mut e) = said(&el, &name_above, children.is_empty()) {
-                    e["d"] = depth.into();
+                    e["depth"] = depth.into();
                     e["rect"] = json!(r);
                     if let Some(n) = e["name"].as_str() {
                         name_above = n.to_string();
@@ -312,7 +312,7 @@ pub fn cover_at(covers: &[Value], x: i32, y: i32) -> Option<&Value> {
     covers.iter().rev().find(|c| serde_json::from_value::<Rect>(c["rect"].clone()).is_ok_and(|r| holds(&r, x, y)))
 }
 
-/// The window behind a point and the smallest element there, from the last look: {title, exe, el}.
+/// The window behind a point and the smallest element there, from the last look: {title, app, element}.
 pub fn at(looked: &[Value], x: i32, y: i32) -> Option<Value> {
     let rect = |v: &Value| -> Rect {
         let mut r = [0; 4];
@@ -322,7 +322,7 @@ pub fn at(looked: &[Value], x: i32, y: i32) -> Option<Value> {
         r
     };
     let w = looked.iter().find(|w| w["seen"].as_array().is_some_and(|s| s.iter().any(|r| holds(&rect(r), x, y))))?;
-    let mut out = json!({"title": w["title"], "exe": w["exe"]});
+    let mut out = json!({"title": w["title"], "app": w["app"]});
     let mut best: Option<(i64, &Value)> = None;
     for e in w["elements"].as_array().into_iter().flatten() {
         let r = rect(&e["rect"]);
@@ -331,7 +331,7 @@ pub fn at(looked: &[Value], x: i32, y: i32) -> Option<Value> {
         }
     }
     if let Some((_, e)) = best {
-        out["el"] = e.clone();
+        out["element"] = e.clone();
     }
     Some(out)
 }
@@ -356,7 +356,7 @@ fn place(r: &Value) -> String {
 
 fn window_words(w: &Value) -> String {
     let title = if text_of(&w["title"]).is_empty() { "(no title)" } else { text_of(&w["title"]) };
-    format!("\"{}\" ({})", util::cut(title, 100), text_of(&w["exe"]))
+    format!("\"{}\" ({})", util::cut(title, 100), text_of(&w["app"]))
 }
 
 fn is_shell(w: &Value) -> bool {
@@ -369,8 +369,8 @@ pub fn click_words(r: &Value) -> String {
         return "taken by Drawdoo (a corner of a snip, or a drawing pinned on the screen), not a click in a program".into();
     }
     let mut out = format!("on {} (Drawdoo's, not a click in a program)", cover_words(&r["cover"]));
-    if r["exe"].is_string() {
-        let el = &r["el"];
+    if r["app"].is_string() {
+        let el = &r["element"];
         let what = if el.is_object() { format!("{} \"{}\" in ", text_of(&el["type"]), util::cut(text_of(&el["name"]), 100)).replace(" \"\"", "") } else { String::new() };
         out.push_str(&format!("; behind it there: {what}{}", window_words(r)));
     }
@@ -379,7 +379,7 @@ pub fn click_words(r: &Value) -> String {
 
 /// An element as a line of behind.md (and its text, indented under it).
 fn line(e: &Value) -> String {
-    let ind = "  ".repeat(e["d"].as_u64().unwrap_or(0).min(8) as usize);
+    let ind = "  ".repeat(e["depth"].as_u64().unwrap_or(0).min(8) as usize);
     let mut s = format!("{ind}- {}", text_of(&e["type"]));
     if !text_of(&e["name"]).is_empty() {
         s.push_str(&format!(" \"{}\"", text_of(&e["name"]).replace(['\r', '\n'], " ")));
@@ -434,7 +434,7 @@ pub fn report(stream: &[Value], fmt: &dyn Fn(f64) -> String) -> Option<(String, 
         let empty = Vec::new();
         let wins = r["windows"].as_array().unwrap_or(&empty);
         let named: Vec<String> = wins.iter().filter(|w| !is_shell(w)).map(window_words).collect();
-        let here = (r["covers"].clone(), wins.iter().map(|w| w["hwnd"].to_string()).collect::<Vec<_>>());
+        let here = (r["covers"].clone(), wins.iter().map(|w| w["window"].to_string()).collect::<Vec<_>>());
         if last.as_ref() != Some(&here) {
             let what = if named.is_empty() { "no window".to_string() } else { named.join(", ") };
             events.push((t, format!("🔎 behind {}: {what} (behind.md)", over.join(" and "))));
@@ -446,7 +446,7 @@ pub fn report(stream: &[Value], fmt: &dyn Fn(f64) -> String) -> Option<(String, 
         let places: Vec<String> = covers.iter().zip(&over).map(|(c, o)| format!("{o} {}", place(&c["rect"]))).collect();
         md.extend([String::new(), format!("## [{}] Behind {}", fmt(t), places.join(" and "))]);
         for w in wins {
-            let key = w["hwnd"].to_string();
+            let key = w["window"].to_string();
             md.extend([String::new(), format!("### {} {}", window_words(w), place(&w["rect"]))]);
             if util::truthy(&w["quiet"]) {
                 md.push("Not looked into (a program whose keys aren't recorded either).".into());
@@ -502,7 +502,7 @@ pub fn probe(args: &[String]) -> i32 {
     let t = Instant::now();
     let wins = windows(&[rect]);
     let listed = t.elapsed().as_millis() as u64;
-    let looked = l.look(&wins, &crate::config::setting_list("recodoo", "no_keys_in"));
+    let looked = l.look(&wins, &crate::config::setting_list("recodoo/no-keys-in"));
     let v = json!({"list_ms": listed, "ms": t.elapsed().as_millis() as u64, "windows": looked});
     let text = serde_json::to_string_pretty(&v).unwrap_or_default();
     match args.get(4) {
@@ -531,13 +531,13 @@ mod tests {
     #[test]
     fn a_point_finds_the_smallest_element_of_the_window_that_shows_there() {
         let looked = vec![
-            json!({"title": "A", "exe": "a.exe", "seen": [[0, 0, 100, 100]], "elements": [
+            json!({"title": "A", "app": "a.exe", "seen": [[0, 0, 100, 100]], "elements": [
                 {"type": "Group", "name": "all", "rect": [0, 0, 100, 100]}, {"type": "Button", "name": "Save", "rect": [10, 10, 40, 30]}]}),
-            json!({"title": "B", "exe": "b.exe", "seen": [[100, 0, 300, 100]], "elements": []}),
+            json!({"title": "B", "app": "b.exe", "seen": [[100, 0, 300, 100]], "elements": []}),
         ];
-        assert_eq!(at(&looked, 20, 20).unwrap()["el"]["name"], "Save");
-        assert_eq!(at(&looked, 80, 80).unwrap()["el"]["name"], "all");
-        assert_eq!(at(&looked, 150, 20).unwrap(), json!({"title": "B", "exe": "b.exe"}));
+        assert_eq!(at(&looked, 20, 20).unwrap()["element"]["name"], "Save");
+        assert_eq!(at(&looked, 80, 80).unwrap()["element"]["name"], "all");
+        assert_eq!(at(&looked, 150, 20).unwrap(), json!({"title": "B", "app": "b.exe"}));
         assert!(at(&looked, 500, 20).is_none());
         let covers = [json!({"what": "screen", "name": "picture-1", "rect": [0, 0, 100, 100]}), json!({"what": "snip", "name": "picture-2", "rect": [0, 0, 50, 50]})];
         assert_eq!(cover_at(&covers, 20, 20).unwrap()["name"], "picture-2");
@@ -551,13 +551,13 @@ mod tests {
     #[test]
     fn the_report_says_each_window_once_in_full_and_then_what_changed() {
         let covers = json!([{"what": "snip", "name": "picture-3", "rect": [0, 0, 400, 300]}]);
-        let el = |n: &str| json!({"type": "Button", "name": n, "d": 0, "rect": [1, 2, 3, 4]});
-        let win = |els: Vec<Value>| json!({"hwnd": 5, "title": "Mail", "exe": "mail.exe", "rect": [0, 0, 800, 600], "elements": els});
+        let el = |n: &str| json!({"type": "Button", "name": n, "depth": 0, "rect": [1, 2, 3, 4]});
+        let win = |els: Vec<Value>| json!({"window": 5, "title": "Mail", "app": "mail.exe", "rect": [0, 0, 800, 600], "elements": els});
         let stream = vec![
-            json!({"t": 1000.0, "covers": covers, "windows": [win(vec![el("Send"), el("Reply"), json!({"type": "Edit", "text": "Dear all\nHello", "d": 1, "rect": [1, 2, 3, 4]})]),
-                {"hwnd": 6, "title": "", "exe": "explorer.exe", "class": "Shell_TrayWnd", "rect": [0, 0, 1, 1], "elements": []}]}),
+            json!({"t": 1000.0, "covers": covers, "windows": [win(vec![el("Send"), el("Reply"), json!({"type": "Edit", "text": "Dear all\nHello", "depth": 1, "rect": [1, 2, 3, 4]})]),
+                {"window": 6, "title": "", "app": "explorer.exe", "class": "Shell_TrayWnd", "rect": [0, 0, 1, 1], "elements": []}]}),
             json!({"t": 21000.0, "covers": covers, "windows": [win(vec![el("Send"), el("Reply"), el("Forward")]),
-                {"hwnd": 6, "title": "", "exe": "explorer.exe", "class": "Shell_TrayWnd", "rect": [0, 0, 1, 1], "same": true}]}),
+                {"window": 6, "title": "", "app": "explorer.exe", "class": "Shell_TrayWnd", "rect": [0, 0, 1, 1], "same": true}]}),
             json!({"t": 30000.0, "covers": []}),
         ];
         let (md, ev) = report(&stream, &|t| format!("{}s", t / 1000.0)).unwrap();

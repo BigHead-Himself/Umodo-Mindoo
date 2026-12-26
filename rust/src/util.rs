@@ -218,18 +218,6 @@ pub fn wait(child: &mut std::process::Child, timeout: std::time::Duration) -> Op
     }
 }
 
-/// A JSON-lines file as values (bad lines skipped; no file: none).
-pub fn jsonl(path: &Path) -> Vec<serde_json::Value> {
-    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            if l.is_empty() { None } else { serde_json::from_str(l).ok() }
-        })
-        .collect()
-}
-
 /// The first `n` characters.
 pub fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -252,28 +240,6 @@ pub fn truthy(v: &serde_json::Value) -> bool {
         V::Array(a) => !a.is_empty(),
         V::Object(o) => !o.is_empty(),
     }
-}
-
-struct PyFormat;
-
-impl serde_json::ser::Formatter for PyFormat {
-    fn begin_array_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W, first: bool) -> std::io::Result<()> {
-        if first { Ok(()) } else { w.write_all(b", ") }
-    }
-    fn begin_object_key<W: ?Sized + std::io::Write>(&mut self, w: &mut W, first: bool) -> std::io::Result<()> {
-        if first { Ok(()) } else { w.write_all(b", ") }
-    }
-    fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
-        w.write_all(b": ")
-    }
-}
-
-/// One line of JSON as Python's json.dumps(v, ensure_ascii=False) writes it (", " and ": " between items).
-pub fn py_json(v: &serde_json::Value) -> String {
-    use serde::Serialize;
-    let mut out = Vec::new();
-    let _ = v.serialize(&mut serde_json::Serializer::with_formatter(&mut out, PyFormat));
-    String::from_utf8(out).unwrap_or_default()
 }
 
 /// A JSON value as text the way Python's str() shows it in an f-string (strings bare).

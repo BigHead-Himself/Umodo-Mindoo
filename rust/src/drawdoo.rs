@@ -153,8 +153,8 @@ pub fn exe() -> Option<PathBuf> {
 /// What happened in Drawdoo during a session. All times in milliseconds since 1970.
 #[derive(Default)]
 pub struct Found {
-    /// When it was turned on and off.
-    pub on: Vec<(f64, bool)>,
+    /// What it showed (`draw.view`), whenever that changed; the first can be from before the session.
+    pub views: Vec<(f64, Value)>,
     /// Its selection, whenever it changed: {t, file, active, selected}, the first with `before` if it was so already.
     pub selections: Vec<Value>,
     /// What was done, in order: the steps of the histories, each with the drawdoo's `file` (its name) and `path`, and
@@ -175,7 +175,7 @@ pub fn for_session(start_ms: f64, end_ms: f64) -> Found {
     let mut out = Found::default();
     let ms = |r: &umodo_formats::types::track::Record| r.t.micros().unwrap_or(0) as f64 / 1000.0;
     for r in noted().between("draw.view", from, to) {
-        out.on.push((ms(&r), r.v.is_some_and(|v| v["on"] == true)));
+        out.views.push((ms(&r), r.v.unwrap_or_default()));
     }
     for r in noted().between("draw.selection", from - 2_000_000, to + 2_000_000) {
         let t = ms(&r);
@@ -265,6 +265,53 @@ pub fn describe(draw: &Path, until_ms: f64, out: &Path) -> bool {
     std::fs::copy(draw, out).is_ok()
 }
 
+/// What changed in how the user sees the drawings, from what Drawdoo showed one after the other.
+pub fn seen_lines(views: &[(f64, Value)]) -> Vec<(f64, &'static str)> {
+    let mut out = vec![];
+    for w in views.windows(2) {
+        let ((_, was), (t, is)) = (&w[0], &w[1]);
+        if !was.is_object() || !is.is_object() {
+            continue; // it began or ended
+        }
+        let changed = |k: &str| util::truthy(&was[k]) != util::truthy(&is[k]);
+        if changed("shown") && (util::truthy(&was["objects"]) || util::truthy(&is["objects"])) {
+            out.push((*t, if util::truthy(&is["shown"]) { "✏️ drawings shown" } else { "✏️ drawings hidden" }));
+        }
+        if changed("names") {
+            out.push((*t, if util::truthy(&is["names"]) { "✏️ names shown above the selected drawings (Space+N)" } else { "✏️ names hidden" }));
+        }
+        if was["look"] != is["look"] {
+            out.push((*t, match is["look"].as_str() {
+                Some("glitch") => "✏️ the user sees the drawings as glitchy pixels (F5; the video shows plain strokes)",
+                Some("scribbles") => "✏️ the user sees the drawings as pencil scribbles (F6; the video shows plain strokes)",
+                _ => "✏️ the drawings are smooth strokes again",
+            }));
+        }
+    }
+    out
+}
+
+/// The points of an object: [x, y], or {"at": [x, y], ...} for one that has more to say.
+fn points(o: &Value) -> Vec<(f64, f64)> {
+    let one = |p: &Value| {
+        let p = if p.is_object() { &p["at"] } else { p };
+        Some((p[0].as_f64()?, p[1].as_f64()?))
+    };
+    o["points"].as_array().into_iter().flatten().filter_map(one).collect()
+}
+
+/// Left, top, right, bottom.
+fn extent(pts: &[(f64, f64)]) -> (f64, f64, f64, f64) {
+    pts.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |a, p| (a.0.min(p.0), a.1.min(p.1), a.2.max(p.0), a.3.max(p.1)))
+}
+
+/// The middle of an object.
+pub fn middle(o: &Value) -> Option<(f64, f64)> {
+    let pts = points(o);
+    let (l, t, r, b) = extent(&pts);
+    (!pts.is_empty()).then_some(((l + r) / 2.0, (t + b) / 2.0))
+}
+
 fn xy(p: (f64, f64)) -> String {
     format!("({}, {})", p.0.round_ties_even() as i64, p.1.round_ties_even() as i64)
 }
@@ -292,18 +339,11 @@ pub fn target_words(points_at: &Value) -> String {
 /// Where an object is, from its points: a closed shape around its centre, an arrow to its head, a line between its
 /// ends, a point at itself.
 pub fn shape_words(o: &Value) -> String {
-    let Some(pts) = o["points"].as_array().filter(|a| !a.is_empty()) else { return String::new() };
-    // [x, y], or {"at": [x, y], ...} for one that has more to say.
-    let one = |p: &Value| {
-        let p = if p.is_object() { &p["at"] } else { p };
-        (p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0))
-    };
-    let pts: Vec<(f64, f64)> = pts.iter().map(one).collect();
-    if pts.len() == 1 {
-        return format!("at {}", xy(pts[0]));
+    let pts = points(o);
+    if pts.len() < 2 {
+        return pts.first().map(|p| format!("at {}", xy(*p))).unwrap_or_default();
     }
-    let (x0, x1) = pts.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
-    let (y0, y1) = pts.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+    let (x0, y0, x1, y1) = extent(&pts);
     if util::truthy(&o["closed"]) && pts.len() >= 3 {
         return format!("around {}, {} x {}", xy(((x0 + x1) / 2.0, (y0 + y1) / 2.0)), (x1 - x0).round_ties_even() as i64, (y1 - y0).round_ties_even() as i64);
     }
@@ -341,8 +381,28 @@ mod tests {
             (2000.0, "moved", "drawdoo-00007", "from (10, 10) pointing at (90, 20)".to_string()),
         ]);
         assert_eq!(later(&draw, 3000.0), 1);
+        assert_eq!((middle(&steps[1]["object"]), middle(&Value::Null)), (Some((50.0, 15.0)), None));
         let at = json!([{"by": "start", "at": [1, 1], "window": "Notes"}, {"by": "end", "at": [9, 9], "window": "Blender", "program": "blender.exe", "element": "Fat", "type": "slider"}]);
         assert_eq!(target_words(&at), "\"Fat\" (slider) in \"Blender\" (blender.exe)");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_the_user_sees_of_it() {
+        let views = [
+            (0.0, Value::Null),
+            (1.0, json!({"on": true, "shown": true, "objects": 0})),
+            (2.0, json!({"on": true, "shown": true, "objects": 1, "names": true})),
+            (3.0, json!({"on": true, "shown": false, "objects": 1, "names": true, "look": "glitch"})),
+            (4.0, json!({"on": false, "shown": true, "objects": 1, "names": true})),
+        ];
+        let said: Vec<_> = seen_lines(&views).into_iter().map(|(t, l)| (t, l.trim_start_matches("✏️ ").split(" (").next().unwrap())).collect();
+        assert_eq!(said, [
+            (2.0, "names shown above the selected drawings"),
+            (3.0, "drawings hidden"),
+            (3.0, "the user sees the drawings as glitchy pixels"),
+            (4.0, "drawings shown"),
+            (4.0, "the drawings are smooth strokes again"),
+        ]);
     }
 }

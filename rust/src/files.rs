@@ -9,7 +9,7 @@
 //! In the folder of a finished recodoo: `_.recodoo`, with its task file, its projects, the AIs and the issues.
 //!
 //! Inside Mindoo they keep the shape that its code works with: the times of a session in milliseconds since it began, names
-//! with underscores, areas as left, top, right, bottom. What Umodo's formats have a key for is written with that key, and
+//! with underscores, rectangles as left, top, right, bottom. What Umodo's formats have a key for is written with that key, and
 //! everything else as a key of Mindoo's own ("mindoo:auto-ai2"). What others wrote into a file stays there.
 
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ const OTHERS: &str = "=";
 const NAMES: &[&str] = &[
     "ai1_branch", "ai1_effort", "ai1_model", "ai2_effort", "ai2_model", "auto_ai2", "branch_text", "cached_same", "chat_words",
     "checked_out", "drawdoo_info", "duration_s", "foreground_at_start", "image_error", "issues_switch", "list_ms", "lookup_ms",
-    "new_branch", "paused_s", "screen_restarts", "start_local", "text_file", "video_start", "voice_start", "whisper_s", "window_at",
+    "new_branch", "out_dir", "paused_s", "prompt_file", "screen_restarts", "start_local", "text_file", "video_start", "voice_start", "whisper_s", "window_at",
     "work_branch",
 ];
 
@@ -50,14 +50,31 @@ fn number(x: f64) -> Value {
     if x.fract() == 0.0 && x.abs() < 1e15 { (x as i64).into() } else { x.into() }
 }
 
-/// As the files have it: names with hyphens, and an `area` (left, top, width, height) instead of a `rect`.
+/// An area as files have it: left, top, width, height.
+fn area(v: &Value) -> Option<Value> {
+    numbers::<4>(v).map(|[l, t, r, b]| json!([number(l), number(t), number(r - l), number(b - t)]))
+}
+
+/// As Mindoo's code has it: left, top, right, bottom.
+fn rect(v: &Value) -> Option<Value> {
+    numbers::<4>(v).map(|[l, t, w, h]| json!([number(l), number(t), number(l + w), number(t + h)]))
+}
+
+/// The names of what is an area, or a list of them: in Mindoo, and in files.
+const AREAS: &[(&str, &str)] = &[("rect", "area"), ("work", "work-area"), ("seen", "seen")];
+
+fn areas(v: &Value, one: fn(&Value) -> Option<Value>) -> Option<Value> {
+    one(v).or_else(|| v.as_array()?.iter().map(one).collect::<Option<Vec<_>>>().map(Value::from))
+}
+
+/// As the files have it.
 fn outward(v: Value) -> Value {
     match v {
         Value::Object(m) => m
             .into_iter()
-            .map(|(k, v)| match (k.as_str(), numbers::<4>(&v)) {
-                ("rect", Some([l, t, r, b])) => ("area".into(), json!([number(l), number(t), number(r - l), number(b - t)])),
-                _ => (if NAMES.contains(&k.as_str()) { k.replace('_', "-") } else { k }, outward(v)),
+            .map(|(k, v)| match AREAS.iter().find(|a| a.0 == k).and_then(|a| Some((a.1, areas(&v, area)?))) {
+                Some((k, v)) => (k.to_string(), v),
+                None => (if NAMES.contains(&k.as_str()) { k.replace('_', "-") } else { k }, outward(v)),
             })
             .collect::<Keys>()
             .into(),
@@ -71,9 +88,9 @@ pub fn inward(v: Value) -> Value {
     match v {
         Value::Object(m) => m
             .into_iter()
-            .map(|(k, v)| match (k.as_str(), numbers::<4>(&v)) {
-                ("area", Some([l, t, w, h])) => ("rect".into(), json!([number(l), number(t), number(l + w), number(t + h)])),
-                _ => (own_name(k), inward(v)),
+            .map(|(k, v)| match AREAS.iter().find(|a| a.1 == k).and_then(|a| Some((a.0, areas(&v, rect)?))) {
+                Some((k, v)) => (k.to_string(), v),
+                None => (own_name(k), inward(v)),
             })
             .collect::<Keys>()
             .into(),
@@ -600,13 +617,13 @@ pub fn source(path: &Path) -> Option<Value> {
 
 // --- settings --------------------------------------------------------------------------------------------------------
 
-/// What a file of settings holds, by name. (What isn't one: nothing.)
-pub fn settings(path: &Path) -> Keys {
-    let Ok(text) = umodo_formats::disk::read(path) else { return Keys::new() };
-    let Ok((mut v, _)) = umodo_formats::json::read(&text) else { return Keys::new() };
+/// What a file of settings holds, by name.
+pub fn settings(path: &Path) -> Result<Keys, String> {
+    let (mut v, _) = umodo_formats::json::read(&umodo_formats::disk::read(path)?).map_err(|e| e.to_string())?;
     match v["set"].take() {
-        Value::Object(m) => m,
-        _ => Keys::new(),
+        Value::Object(m) => Ok(m),
+        Value::Null if v.is_object() => Ok(Keys::new()),
+        _ => Err("it has no settings under \"set\"".into()),
     }
 }
 
@@ -646,7 +663,7 @@ mod tests {
             "pauses": [{"start": 1798276400.5, "end": 1798276422.0}],
             "targets": [{"project": "UMOD-Core", "branch": "me/Core:round"}, {"project": "", "branch": "+new"}, {"project": "META", "branch": ""}],
             "status": "recording", "start_local": "2026-12-26 10:12:03", "raw": "O:\\Mindoos\\raw\\x", "monitors": [[0, 0, 2560, 1440]],
-            "foreground_at_start": {"title": "a_b.rs", "exe": "Code.exe"}, "auto_ai2": false, "issues": true,
+            "foreground_at_start": {"title": "a_b.rs", "app": "Code.exe"}, "auto_ai2": false, "issues": true,
             "selection": {"from": "Code.exe", "chars": 12, "text_file": "selection.txt"},
             "dual_stage": true, "ai1_model": "opus", "ai1_effort": "xhigh", "ai2_model": "opus", "ai2_effort": "max",
         });
@@ -671,12 +688,13 @@ mod tests {
     fn a_recording() {
         let v = json!({
             "epoch0": 1798276323.123456, "ended": 1798276783.5, "pauses": [{"start": 1798276324.623456, "t": 1500.0, "t_end": 2500.5}],
-            "running": false, "monitors": [[0, 0, 10, 10]], "screen": {"ok": true, "mode": "ddagrab", "mic": "Mic", "video_start": 1798276323.5},
+            "running": false, "monitors": [{"rect": [-10, 0, 10, 10], "work": [-10, 0, 10, 9], "dpi": 96}], "screen": {"ok": true, "mode": "ddagrab", "mic": "Mic", "video_start": 1798276323.5},
             "voice": {"mic": "Mic", "start": 1798276323.6, "file": "voice.flac"}, "counts": {"input": 3}, "errors": ["x: y"],
         });
         let f = there_and_back(&v, capture_out, capture_in);
         assert_eq!(f["media"], json!([{"file": "screen.mkv", "shows": "screen", "from": "2026-12-26T09:12:03.5Z"}, {"file": "voice.flac", "shows": "voice", "from": "2026-12-26T09:12:03.6Z", "words": "words.tcore"}]));
         assert_eq!(f["pauses"], json!([["2026-12-26T09:12:04.623456Z", "2026-12-26T09:12:05.623956Z"]]));
+        assert_eq!(f["mindoo:monitors"], json!([{"area": [-10, 0, 20, 10], "work-area": [-10, 0, 20, 9], "dpi": 96}]));
     }
 
     #[test]
@@ -711,17 +729,17 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let start = 1_798_276_323_123_456;
         let all = [
-            json!({"t": 1234.5, "ev": "click", "x": 3, "rect": [10, 20, 110, 70], "el": {"rect": [1.5, 2.0, 3.0, 4.0], "window_at": "x"}}),
+            json!({"t": 1234.5, "event": "click", "x": 3, "rect": [10, 20, 110, 70], "seen": [[0, 1, 2, 3], [4, 5, 6, 7]], "element": {"rect": [1.5, 2.0, 3.0, 4.0], "window_at": "x"}}),
             json!({"t": 1300.1, "end": 1450.0, "w": "this", "p": 0.93}),
         ];
         write_track(&d, "input", &all, start).unwrap();
         let text = std::fs::read_to_string(track(&d, "input")).unwrap();
         let l: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!((&l[0]["umodo"], &l[0]["kind"]), (&json!("track/1"), &json!("mindoo.input/1")));
-        assert_eq!(l[1], json!({"t": 1_798_276_324_357_956i64, "v": {"ev": "click", "x": 3, "area": [10, 20, 100, 50], "el": {"area": [1.5, 2, 1.5, 2], "window-at": "x"}}}));
+        assert_eq!(l[1], json!({"t": 1_798_276_324_357_956i64, "v": {"event": "click", "x": 3, "area": [10, 20, 100, 50], "seen": [[0, 1, 2, 2], [4, 5, 2, 2]], "element": {"area": [1.5, 2, 1.5, 2], "window-at": "x"}}}));
         assert_eq!(l[2]["d"], 149_900);
         let mut back = records(&track(&d, "input"), start);
-        back[0]["el"]["rect"] = json!([1.5, 2.0, 3.0, 4.0]);
+        back[0]["element"]["rect"] = json!([1.5, 2.0, 3.0, 4.0]);
         assert_eq!(back, all);
         write_track(&d, "mouse", &[json!([33.3, 5, -6])], start).unwrap();
         assert_eq!(records(&track(&d, "mouse"), start), [json!([33.3, 5, -6])]);

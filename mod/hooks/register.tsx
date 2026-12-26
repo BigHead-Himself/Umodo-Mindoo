@@ -14,12 +14,11 @@ import type { Register } from 'claude-code'
 // 3. Recording ends: the daemon writes state\<id>.release. Claude Code sends the transcript by itself
 //    (voice.autoSubmit, 3 words or more); a shorter one is taken from the box once it has been quiet 3 s.
 // 4. The transcript, by role:
-//    - tidydoo / markodoo: one completion (compose: $.model.complete with the menu's model / effort, else [tidydoo]
-//      / [markodoo] in config.ini; prompts\tidydoo.md / markodoo.md as its system prompt; the selection as context),
-//      written into out\clip-<id>.txt. (Until 2026-12-01 tidydoo was sent as "/speech2text-claude <transcript>" for
-//      the skill.)
+//    - tidydoo / markodoo: one completion (compose: $.model.complete with the model and effort that the daemon names;
+//      prompts\tidydoo.md / markodoo.md as its system prompt; the selection as context), written into
+//      out\clip-<id>.txt. (Until 2026-12-01 tidydoo was sent as "/speech2text-claude <transcript>" for the skill.)
 //    - recodoo: nothing is sent; the transcript as it grew in the box (interim) and the final one go into
-//      <session>\voice\<id>.jsonl, which the recodoo processing reads.
+//      <session>\voice\<id>.tcore (a track, in Umodo's format), which the recodoo processing reads.
 //    The daemon picks up out\ files (clipboard, or the Obsidian marker).
 // 5. Done (turn.complete, a result file, or the log written): /exit. Nothing dictated, or Esc: /exit too.
 // The chat is hidden, where nobody could answer a permission question, so only what the skill needs is
@@ -62,8 +61,8 @@ let exitRun = false
 let lastChange = 0
 let ticking = false
 let testDone = false
-// recodoo voice log: one JSON line per change of the box ({ms, k: characters kept, add: what follows}), then
-// {ms, final}; rewritten whole at most once a second ($.fs has no append).
+// recodoo voice log: one line per change of the box (when, in microseconds; how many characters are kept, and what
+// follows them), then the final text; rewritten whole at most once a second ($.fs has no append).
 let vLines: string[] = []
 let vLast = ''
 let vDirty = false
@@ -138,7 +137,7 @@ function vRecord(text: string): void {
   if (text === vLast) return
   let k = 0
   while (k < text.length && k < vLast.length && text[k] === vLast[k]) k++
-  vLines.push(JSON.stringify({ ms: Date.now(), k, add: text.slice(k) }))
+  vLines.push(JSON.stringify({ t: Date.now() * 1000, v: { keep: k, add: text.slice(k) } }))
   vLast = text
   vDirty = true
 }
@@ -147,9 +146,10 @@ async function vFlush($: any, force = false): Promise<void> {
   if (!session || (!vDirty && !force) || (!force && Date.now() - vWritten < 1000)) return
   vDirty = false
   vWritten = Date.now()
-  const head = JSON.stringify({ chat: id, account, chunk: +chunk || 0, written: vWritten })
+  const source = { program: 'mindoo', chat: id, account, chunk: +chunk || 0 }
+  const head = JSON.stringify({ umodo: 'track/1', kind: 'mindoo.heard/1', shape: 'event', source })
   try {
-    await $.fs.write(`${session}/voice/${id}.jsonl`, [head, ...vLines].join('\n') + '\n')
+    await $.fs.write(`${session}/voice/${id}.tcore`, [head, ...vLines].join('\n') + '\n')
   } catch (err) {
     void log($, `voice log: ${String(err)}`)
   }
@@ -190,26 +190,9 @@ async function rawFallback($: any, why: string): Promise<void> {
   await finish($, 'done')
 }
 
-// A key of config.ini ([section] key=value; read each time), or dflt.
-async function setting($: any, section: string, key: string, dflt: string): Promise<string> {
-  try {
-    let sec = ''
-    for (const line of String(await $.fs.read(`${ROOT}/config.ini`)).split(/\r?\n/)) {
-      const m = /^\s*\[(.+?)\]\s*$/.exec(line)
-      if (m) {
-        sec = m[1] ?? ''
-        continue
-      }
-      const kv = /^\s*([^=;#\s][^=]*?)\s*=\s*([^;]*?)\s*(;.*)?$/.exec(line)
-      if (kv && sec === section && kv[1] === key) return kv[2] || dflt
-    }
-  } catch {}
-  return dflt
-}
-
 // tidydoo (with engine=complete, from the Rust daemon) and markodoo: one completion, no tools, with
-// prompts\<kind>.md as the system prompt ({{MISSPELLINGS}} from the memory file). Model and effort: the menu's
-// (role file), else config.ini's [<kind>] model / effort.
+// prompts\<kind>.md as the system prompt ({{MISSPELLINGS}} from the memory file). The model and effort stand in the
+// role file (the menu's, or those of the settings).
 async function compose($: any, kind: string, text: string): Promise<void> {
   try {
     let rules = String(await $.fs.read(`${ROOT}/prompts/${kind}.md`))
@@ -219,8 +202,8 @@ async function compose($: any, kind: string, text: string): Promise<void> {
     } catch {}
     rules = rules.replace('{{MISSPELLINGS}}', memory || '(none)')
     const t0 = Date.now()
-    const model = info.model || (await setting($, kind, 'model', kind === 'markodoo' ? 'sonnet' : 'haiku'))
-    const effort = info.effort || (await setting($, kind, 'effort', kind === 'markodoo' ? 'medium' : 'low'))
+    const model = info.model || (kind === 'markodoo' ? 'sonnet' : 'haiku')
+    const effort = info.effort || (kind === 'markodoo' ? 'medium' : 'low')
     let context = ''
     if (info.context) {
       try {
@@ -272,7 +255,7 @@ async function joinParts($: any, upto: number): Promise<string> {
 async function handOn($: any, text: string): Promise<void> {
   await readRole($)
   if (role === 'recodoo') {
-    vLines.push(JSON.stringify({ ms: Date.now(), final: text }))
+    vLines.push(JSON.stringify({ t: Date.now() * 1000, v: { final: text } }))
     vDirty = true
     wrote = true
     void log($, `recodoo chunk ${chunk}: ${text.length} chars`)

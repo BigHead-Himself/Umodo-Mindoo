@@ -348,7 +348,7 @@ impl MenuWin {
         register(TIP_CLASS, Some(tip_proc));
         let hwnd = layered(MENU_CLASS, false);
         let tip_hwnd = layered(TIP_CLASS, true);
-        let saved = serde_json::Value::from(files::settings(&state_file()));
+        let saved = serde_json::Value::from(files::settings(&state_file()).unwrap_or_default());
         let widget_pos = saved["widget"].as_array().and_then(|a| Some((a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32)));
         let mode = match saved["mode"].as_str() {
             Some("markodoo") => Mode::Marko,
@@ -419,13 +419,13 @@ impl MenuWin {
     }
 
     fn steps_model(&self, md: Mode) -> Steps {
-        let (labels, default) = modes::steps("models", &md.default_model());
+        let (labels, default) = modes::steps("menu/models", &md.default_model());
         let pos = self.model[md.index()].min(labels.len() - 1);
         Steps { labels, pos, default }
     }
 
     fn steps_effort(&self, md: Mode) -> Steps {
-        let (labels, default) = modes::steps("efforts", &md.default_effort());
+        let (labels, default) = modes::steps("menu/efforts", &md.default_effort());
         let pos = self.effort[md.index()].min(labels.len() - 1);
         Steps { labels, pos, default }
     }
@@ -445,11 +445,11 @@ impl MenuWin {
             (Slot::Main, true) => self.steps_model(md),
             (Slot::Main, false) => self.steps_effort(md),
             (Slot::Ai1, true) => {
-                let (labels, default) = modes::steps("models", &modes::ai1_default_model());
+                let (labels, default) = modes::steps("menu/models", &modes::ai1_default_model());
                 Steps { pos: self.ai1_model.min(labels.len() - 1), labels, default }
             }
             (Slot::Ai1, false) => {
-                let (labels, default) = modes::steps("efforts", &modes::ai1_default_effort());
+                let (labels, default) = modes::steps("menu/efforts", &modes::ai1_default_effort());
                 Steps { pos: self.ai1_effort.min(labels.len() - 1), labels, default }
             }
         }
@@ -599,7 +599,7 @@ impl MenuWin {
                 self.branch_open = None;
                 self.name.clear();
                 self.publish();
-                if self.form == Form::Reduced && self.by_key && !config::setting_on("menu", "keep_after_hotkey") {
+                if self.form == Form::Reduced && self.by_key && !config::setting_on("menu/keep-after-hotkey") {
                     self.close();
                 }
                 self.by_key = false;
@@ -896,7 +896,7 @@ impl MenuWin {
             Hit::RemovePair(_) => "Take this project and branch out".into(),
             Hit::Issues => {
                 if !self.issues_available() {
-                    format!("Issues: {} has no GitHub repository that files issues\n(your user.ini: [repo <owner>/<name>] sections)", self.projects_said())
+                    format!("Issues: {} has no GitHub repository that files issues\n(\"repositories\" in your settings names them)", self.projects_said())
                 } else if self.issues {
                     "Issues: on\nAI1 picks the requests worth tracking, Mindoo files them as GitHub issues\n(private repository: at once; public: shown to you first)\nclick: off".into()
                 } else {
@@ -1223,7 +1223,7 @@ impl MenuWin {
                     self.publish();
                 } else {
                     let p = self.projects_said();
-                    self.shared.lock().unwrap().flash(format!("{p} has no GitHub repository for issues (user.ini [repo ...])"), 2.5);
+                    self.shared.lock().unwrap().flash(format!("{p} has no GitHub repository for issues (\"repositories\" in your settings)"), 2.5);
                 }
                 self.tip_for = Some((Hit::Issues, Instant::now()));
             }

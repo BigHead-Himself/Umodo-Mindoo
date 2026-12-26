@@ -39,42 +39,41 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use crate::util::{cut, jsonl, show, truthy};
+use crate::util::{cut, show, truthy};
 use crate::words::{fmt_t, match_words, norm};
 use crate::{accounts, ai2, behind, config, drawdoo, files, github, screen, targets, util, win};
 
 /// Drawdoo operations that change what is drawn (a frame is taken once each is done)
-const DRAWN: [&str; 21] = [
+const DRAWN: [&str; 20] = [
     "drew", "extended", "inserted", "moved", "rotated", "scaled", "deleted-points", "deleted-segments", "pasted", "joined",
-    "closed", "arrow", "aligned", "colour", "thickness", "curvature", "took back", "did again", "dissolved", "simplified", "names",
+    "closed", "arrow", "aligned", "colour", "thickness", "curvature", "took back", "did again", "dissolved", "simplified",
 ];
 /// said while pointing: a frame (and a crop around the pointer) then
 const POINTING: [&str; 4] = ["this", "these", "those", "here"];
 
-/// [recodoo] projects (the user's, in their user.ini; UNKW always among them), spelt as there (until 2026-12-03 they
-/// were made upper case: UMOD, BIGH; since then names such as UMOD-Core keep their capitals). Compared ignoring case.
+/// The user's projects, in their order and spelt as in their settings, and UNKW. Compared ignoring case.
 pub fn projects() -> Vec<String> {
-    let mut ps: Vec<String> = config::setting_list("recodoo", "projects").iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    let mut ps: Vec<String> = config::setting_things("projects", "project").iter().filter_map(|p| Some(p["project"].as_str()?.trim().to_string())).collect();
     if !ps.iter().any(|p| p.eq_ignore_ascii_case("UNKW")) {
         ps.push("UNKW".into());
     }
     ps
 }
 
-/// A project as the user spells it in [recodoo] projects (`p` in any case), else `p` in upper case.
+/// A project as the user spells it (`p` in any case), else `p` in upper case.
 pub fn canonical_project(p: &str) -> String {
     let p = p.trim();
     projects().into_iter().find(|x| x.eq_ignore_ascii_case(p)).unwrap_or_else(|| p.to_uppercase())
 }
 
-/// What AI1 is told about each project: `- NAME - about` from the user's `[project <NAME>]` sections (`about=`), one
-/// line each, in the order of [recodoo] projects (UNKW left out: the prompt has it).
+/// What AI1 is told about each project: `- NAME - about`, one line each (UNKW left out: the prompt has it).
 fn projects_text() -> String {
-    let about = config::sections("project ");
     let mut t = String::new();
-    for p in projects().iter().filter(|p| !p.eq_ignore_ascii_case("UNKW")) {
-        let a = about.iter().find(|(n, _)| n.eq_ignore_ascii_case(p)).and_then(|(_, kv)| kv.iter().rev().find(|(k, _)| k == "about").map(|(_, v)| v.trim().to_string())).unwrap_or_default();
-        t.push_str(&if a.is_empty() { format!("     - {p}\n") } else { format!("     - {p} - {a}\n") });
+    for p in config::setting_things("projects", "project") {
+        let (name, about) = (show(&p["project"]), p["about"].as_str().unwrap_or("").trim().to_string());
+        if !name.eq_ignore_ascii_case("UNKW") {
+            t.push_str(&if about.is_empty() { format!("     - {name}\n") } else { format!("     - {name} - {about}\n") });
+        }
     }
     t
 }
@@ -97,39 +96,6 @@ fn nfc(s: &str) -> String {
     let mut dst = vec![0u16; src.len() * 3 + 8];
     let n = unsafe { NormalizeString(NormalizationC, src.as_ptr(), src.len() as i32, dst.as_mut_ptr(), dst.len() as i32) };
     if n <= 0 { s.to_string() } else { String::from_utf16_lossy(&dst[..n as usize]) }
-}
-
-fn vk_name(vk: i64) -> String {
-    let named = match vk {
-        0x08 => "Backspace",
-        0x09 => "Tab",
-        0x0D => "Enter",
-        0x1B => "Esc",
-        0x20 => "Space",
-        0x21 => "PgUp",
-        0x22 => "PgDn",
-        0x23 => "End",
-        0x24 => "Home",
-        0x25 => "Left",
-        0x26 => "Up",
-        0x27 => "Right",
-        0x28 => "Down",
-        0x2D => "Insert",
-        0x2E => "Delete",
-        0x5B | 0x5C => "Win",
-        0x14 => "CapsLock",
-        _ => "",
-    };
-    if !named.is_empty() {
-        return named.into();
-    }
-    if (0x30..=0x39).contains(&vk) || (0x41..=0x5A).contains(&vk) {
-        return char::from(vk as u8).to_string();
-    }
-    if (0x70..=0x87).contains(&vk) {
-        return format!("F{}", vk - 0x6F);
-    }
-    format!("vk{vk:02X}")
 }
 
 fn f(v: &Value) -> f64 {
@@ -213,7 +179,9 @@ fn thin(mut v: Vec<Frame>, limit: usize) -> Vec<Frame> {
 struct Drawn {
     intervals: Vec<(f64, f64)>,
     ops: Vec<Value>,
-    events: Vec<Value>,
+    selections: Vec<Value>,
+    /// How the user saw the drawings, whenever that changed.
+    seen: Vec<(f64, String)>,
     targets: HashMap<String, Value>,
 }
 
@@ -307,16 +275,19 @@ impl Session {
             self.log("words: no voice.flac (no microphone in this session)");
             return;
         }
-        let dev = config::setting("recodoo", "whisper_device");
+        let dev = config::setting("recodoo/whisper-device");
         let dev = if dev.is_empty() { "auto".to_string() } else { dev.to_lowercase() };
-        let mut why = if dev != "auto" { format!("whisper_device={dev}") } else { String::new() };
+        let mut why = if dev != "auto" { format!("the setting whisper-device: {dev}") } else { String::new() };
         let mut dev = dev;
-        let limit = config::setting_num("recodoo", "whisper_timeout_minutes").max(1.0) * 60.0;
+        let limit = config::setting_num("recodoo/whisper-timeout-minutes").max(1.0) * 60.0;
         for attempt in 0..2 {
             let mut c = Command::new(config::PYTHON);
             // faulthandler: a crash in Whisper's native code still leaves the Python stack in words.err.
             c.args(["-X", "utf8", "-X", "faulthandler"]).arg(config::python_dir().join("recodoo_words.pyw")).arg(&self.dir).current_dir(config::python_dir());
-            c.args(["--device", &dev]);
+            c.args(["--device", &dev, "--model", &config::setting("recodoo/whisper-model"), "--language", &config::setting("recodoo/whisper-language")]);
+            if config::setting_on("recodoo/whisper-align") {
+                c.arg("--align");
+            }
             if !why.is_empty() {
                 c.args(["--why", &why]);
             }
@@ -362,7 +333,7 @@ impl Session {
         }
     }
 
-    /// words.tcore: [{t, end, w, p, src, seg}], ms on the session clock; [] when Whisper didn't run.
+    /// words.tcore: [{t, end, word, sure, phrase}], ms on the session clock; [] when Whisper did not run.
     fn load_words(&mut self) -> &Vec<Value> {
         if self.words.is_none() {
             self.words = Some(self.records("words"));
@@ -419,7 +390,7 @@ impl Session {
         for mut r in files::records(&files::track(&voice, "chunks"), 0) {
             // When it began to listen, and when it ended, in seconds.
             let at = f(&r["t"]) / 1000.0;
-            let when = if r["ev"] == "ended" { "end" } else { "start" };
+            let when = if r["event"] == "ended" { "end" } else { "start" };
             r[when] = at.into();
             let Some(chat) = r["chat"].as_str() else { continue };
             let c = chunks.entry(chat.to_string()).or_insert_with(|| {
@@ -445,7 +416,7 @@ impl Session {
             let mut text: Vec<char> = Vec::new();
             let mut fin: Option<String> = None;
             for r in files::records(&files::track(&voice, chat), 0) {
-                if let Some(k) = r.get("k").and_then(|k| k.as_u64()) {
+                if let Some(k) = r.get("keep").and_then(|k| k.as_u64()) {
                     text.truncate(k as usize);
                     text.extend(r["add"].as_str().unwrap_or("").chars());
                     snaps.push((f(&r["t"]), text.iter().collect()));
@@ -546,7 +517,7 @@ impl Session {
 
     // --- typing ---------------------------------------------------------------------------------------------------
 
-    /// Typing bursts ({t, end, text, window}) and shortcuts ({t, keys, window}) from the key events.
+    /// Typing bursts ({t, end, text, title, app}) and shortcuts ({t, keys, title, app}) from the key events.
     fn typing(inputs: &[Value], windows: &[Value]) -> Vec<Value> {
         let window_at = |t: f64| -> Value {
             let mut w = Value::Null;
@@ -554,7 +525,7 @@ impl Session {
                 if f(&r["t"]) > t {
                     break;
                 }
-                if r.get("hwnd").is_some() && r["ev"] != "moved" {
+                if r.get("window").is_some() && r["event"] != "moved" {
                     w = r.clone();
                 }
             }
@@ -564,7 +535,7 @@ impl Session {
         let mut burst: Option<Map<String, Value>> = None;
         let mut dead = String::new();
         for r in inputs {
-            if r["ev"] != "key" {
+            if r["event"] != "key-down" {
                 continue;
             }
             if truthy(&r["hidden"]) {
@@ -576,26 +547,18 @@ impl Session {
             }
             let t = f(&r["t"]);
             let w = window_at(t);
-            let wkey = json!([w["hwnd"], w["title"]]);
-            let mods = r["mods"].as_str().unwrap_or("");
-            let mut ch = r["ch"].as_str().unwrap_or("").to_string();
-            let vk = r["vk"].as_i64().unwrap_or(0);
+            let wkey = json!([w["window"], w["title"]]);
+            let with: Vec<&str> = r["with"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
+            let mut ch = r["typed"].as_str().unwrap_or("").to_string();
+            let vk = r["code"].as_i64().unwrap_or(0);
             let title = w["title"].as_str().unwrap_or("").to_string();
-            let exe = w["exe"].as_str().unwrap_or("").to_string();
-            if (mods.contains('c') || mods.contains('a') || mods.contains('w')) && ch.is_empty() {
+            let app = w["app"].as_str().unwrap_or("").to_string();
+            if ["Ctrl", "Alt", "Win"].iter().any(|k| with.contains(k)) && ch.is_empty() {
                 if ![0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C].contains(&vk) {
-                    let mut keys: Vec<String> = mods
-                        .chars()
-                        .map(|m| match m {
-                            'c' => "Ctrl",
-                            'a' => "Alt",
-                            's' => "Shift",
-                            _ => "Win",
-                        })
-                        .map(String::from)
-                        .collect();
-                    keys.push(vk_name(vk));
-                    out.push(json!({"t": t, "kind": "shortcut", "keys": keys.join("+"), "window": title, "exe": exe}));
+                    let mut keys = with;
+                    let key = win::key_name(vk as u16);
+                    keys.push(&key);
+                    out.push(json!({"t": t, "kind": "shortcut", "keys": keys.join("+"), "title": title, "app": app}));
                 }
                 continue;
             }
@@ -615,8 +578,8 @@ impl Session {
                     ("text", json!("")),
                     ("kind", json!("typed")),
                     ("wkey", wkey.clone()),
-                    ("window", json!(title)),
-                    ("exe", json!(exe)),
+                    ("title", json!(title)),
+                    ("app", json!(app)),
                 ] {
                     m.insert(k.into(), v);
                 }
@@ -682,9 +645,9 @@ impl Session {
         };
         if stream.is_empty() {
             // no stream from the capture: what Drawdoo noted itself
-            found.on.iter().for_each(|(t, on)| turn((t - start).max(0.0), *on));
+            found.views.iter().for_each(|(t, v)| turn((t - start).max(0.0), truthy(&v["on"])));
         } else {
-            stream.iter().for_each(|r| turn(f(&r["t"]), truthy(&r["active"])));
+            stream.iter().for_each(|r| turn(f(&r["t"]), truthy(&r["on"])));
         }
         if let Some(o) = on {
             out.intervals.push((o, end - start));
@@ -694,12 +657,13 @@ impl Session {
             v
         };
         out.ops = found.steps.into_iter().map(with_ts).collect();
-        out.events = found.selections.into_iter().map(with_ts).collect();
+        out.selections = found.selections.into_iter().map(with_ts).collect();
+        out.seen = drawdoo::seen_lines(&found.views).into_iter().map(|(t, l)| (r1(t - start), l.to_string())).collect();
         // Drawdoos shown during the session (old drawings on screen) count too, even without steps.
         let mut shown = found.files;
         for r in &stream {
             if let Some(path) = r["drawdoo"].as_str() {
-                if truthy(&r["visible"]) && truthy(&r["objects"]) {
+                if truthy(&r["shown"]) && truthy(&r["objects"]) {
                     shown.entry(drawdoo::name_of(path)).or_insert_with(|| path.into());
                 }
             }
@@ -782,7 +746,7 @@ impl Session {
                 md.push(format!("- [{}] {}", fmt_t(f(&op["ts"])), op_words(op, &out.targets)));
             }
         }
-        let active = active_lines(&out.events);
+        let active = active_lines(&out.selections);
         if !active.is_empty() {
             md.extend([
                 String::new(),
@@ -813,12 +777,12 @@ impl Session {
         };
         let mut wanted: Vec<Want> = Vec::new();
         for r in inputs {
-            let btn = r["btn"].as_str().unwrap_or("");
-            if r["ev"] == "down" && ["L", "R", "M"].contains(&btn) && !truthy(&r["dd"]) && !dd.on(f(&r["t"])) {
+            let button = r["button"].as_str().unwrap_or("");
+            if r["event"] == "button-down" && ["left", "right", "middle"].contains(&button) && !truthy(&r["drawing"]) && !dd.on(f(&r["t"])) {
                 wanted.push(Want {
                     t: f(&r["t"]),
                     pri: 0,
-                    why: format!("{btn} click"),
+                    why: format!("{button} click"),
                     xy: Some((r["x"].as_i64().unwrap_or(0), r["y"].as_i64().unwrap_or(0))),
                 });
             }
@@ -827,15 +791,7 @@ impl Session {
             // Once a shape is drawn (or changed), a frame that shows it; the crop around it.
             if DRAWN.contains(&op["did"].as_str().unwrap_or("")) {
                 let mut w = Want { t: f(&op["ts"]) + 250.0, pri: 0, why: format!("✏️ {}", op["note"].as_str().unwrap_or("")), xy: None };
-                let pts = op["changes"].as_array().and_then(|cs| {
-                    cs.iter().find_map(|c| c["after"]["points"].as_array().filter(|p| !p.is_empty()).cloned())
-                });
-                if let Some(pts) = pts {
-                    let xs: Vec<f64> = pts.iter().map(|p| f(&p["x"])).collect();
-                    let ys: Vec<f64> = pts.iter().map(|p| f(&p["y"])).collect();
-                    let mid = |v: &[f64]| (v.iter().cloned().fold(f64::MAX, f64::min) + v.iter().cloned().fold(f64::MIN, f64::max)) / 2.0;
-                    w.xy = Some((mid(&xs).round_ties_even() as i64, mid(&ys).round_ties_even() as i64));
-                }
+                w.xy = drawdoo::middle(&op["object"]).map(|(x, y)| (x.round_ties_even() as i64, y.round_ties_even() as i64));
                 wanted.push(w);
             }
         }
@@ -853,7 +809,7 @@ impl Session {
             }
         }
         for r in windows {
-            if r.get("hwnd").is_some() && truthy(&r["class"]) {
+            if r.get("window").is_some() && truthy(&r["class"]) {
                 wanted.push(Want { t: f(&r["t"]) + 700.0, pri: 2, why: format!("window: {}", cut(r["title"].as_str().unwrap_or(""), 60)), xy: None });
             }
         }
@@ -1055,9 +1011,9 @@ impl Session {
         };
         let frames = self.frames(&inputs, &windows, &speech, &dd);
         let elements: HashMap<String, Value> =
-            inputs.iter().filter(|r| r["ev"] == "element").map(|r| (r["t"].to_string(), r["el"].clone())).collect();
+            inputs.iter().filter(|r| r["event"] == "element").map(|r| (r["t"].to_string(), r["element"].clone())).collect();
         // What was under a click on one of Drawdoo's pictures (behind.rs).
-        let under: HashMap<String, &Value> = inputs.iter().filter(|r| r["ev"] == "behind").map(|r| (r["t"].to_string(), r)).collect();
+        let under: HashMap<String, &Value> = inputs.iter().filter(|r| r["event"] == "behind").map(|r| (r["t"].to_string(), r)).collect();
         let mut ev: Vec<(f64, String)> = Vec::new();
         let _ = std::fs::remove_file(self.dir.join("behind.md"));
         if let Some((md, lines)) = behind::report(&self.records("behind"), &fmt_t) {
@@ -1073,38 +1029,13 @@ impl Session {
             ));
             ev.push((*b, "✏️ Drawdoo off".into()));
         }
-        for e in &dd.events {
-            let ts = f(&e["ts"]);
-            match e["ev"].as_str().unwrap_or("") {
-                "names" => ev.push((
-                    ts,
-                    if truthy(&e["on"]) { "✏️ names shown above the selected drawings (Space+N)" } else { "✏️ names hidden" }.into(),
-                )),
-                "artistic" => {
-                    let look = e["look"].as_str().map(String::from).unwrap_or_else(|| if truthy(&e["on"]) { "glitch".into() } else { "none".into() });
-                    ev.push((
-                        ts,
-                        match look.as_str() {
-                            "glitch" => "✏️ the user sees the drawings as glitchy pixels (F5; the video shows plain strokes)",
-                            "scribbles" => "✏️ the user sees the drawings as pencil scribbles (F6; the video shows plain strokes)",
-                            _ => "✏️ the drawings are smooth strokes again",
-                        }
-                        .into(),
-                    ));
-                }
-                "hidden" => ev.push((ts, "✏️ drawings hidden".into())),
-                "shown" => ev.push((ts, "✏️ drawings shown".into())),
-                "peek" => ev.push((ts, "✏️ drawings hidden while CapsLock & f is held".into())),
-                "unpeek" => ev.push((ts, "✏️ drawings back".into())),
-                _ => {}
-            }
-        }
+        ev.extend(dd.seen.iter().cloned());
         for op in &dd.ops {
             if op["did"] != "targets" {
                 ev.push((f(&op["ts"]), format!("✏️ {}  [{}]", op_words(op, &dd.targets), show(&op["file"]))));
             }
         }
-        ev.extend(active_lines(&dd.events));
+        ev.extend(active_lines(&dd.selections));
         for (a, b) in self.pauses() {
             ev.push((a, format!("⏸ paused: nothing recorded (no voice, screen or input) until {}", fmt_t(b))));
             ev.push((b, "▶ recording again".into()));
@@ -1120,14 +1051,14 @@ impl Session {
             ));
         }
         for r in &windows {
-            if r.get("hwnd").is_some() && r["ev"] != "moved" {
+            if r.get("window").is_some() && r["event"] != "moved" {
                 ev.push((
                     f(&r["t"]),
                     format!(
                         "🪟 {}: \"{}\" ({})",
                         if truthy(&r["class"]) { "window" } else { "title" },
                         r["title"].as_str().unwrap_or(""),
-                        r["exe"].as_str().unwrap_or("")
+                        r["app"].as_str().unwrap_or("")
                     ),
                 ));
             }
@@ -1151,16 +1082,16 @@ impl Session {
             ));
         }
         for r in &inputs {
-            if r["ev"] != "down" {
+            if r["event"] != "button-down" {
                 continue;
             }
             let t = f(&r["t"]);
-            if truthy(&r["dd"]) || dd.on(t) {
+            if truthy(&r["drawing"]) || dd.on(t) {
                 continue; // a Drawdoo gesture: the ✏️ lines say what it drew
             }
-            if truthy(&r["pin"]) {
+            if truthy(&r["sticky"]) {
                 let what = behind::click_words(under.get(&r["t"].to_string()).copied().unwrap_or(&Value::Null));
-                ev.push((t, format!("🖱 {} click at ({}, {}) {what}", show(&r["btn"]), show(&r["x"]), show(&r["y"]))));
+                ev.push((t, format!("🖱 {} click at ({}, {}) {what}", show(&r["button"]), show(&r["x"]), show(&r["y"]))));
                 continue;
             }
             let el = elements.get(&r["t"].to_string()).cloned().unwrap_or(Value::Null);
@@ -1178,24 +1109,24 @@ impl Session {
                 t,
                 format!(
                     "🖱 {} click at ({}, {}){what} in \"{}\" ({})",
-                    show(&r["btn"]),
+                    show(&r["button"]),
                     show(&r["x"]),
                     show(&r["y"]),
                     cut(r["title"].as_str().unwrap_or(""), 80),
-                    r["exe"].as_str().unwrap_or("")
+                    r["app"].as_str().unwrap_or("")
                 ),
             ));
         }
         for r in &typing {
-            let (win_, exe) = (cut(r["window"].as_str().unwrap_or(""), 80), r["exe"].as_str().unwrap_or(""));
+            let (title, app) = (cut(r["title"].as_str().unwrap_or(""), 80), r["app"].as_str().unwrap_or(""));
             if r["kind"] == "typed" {
-                ev.push((f(&r["t"]), format!("⌨ typed \"{}\" in \"{win_}\" ({exe})", show(&r["text"]))));
+                ev.push((f(&r["t"]), format!("⌨ typed \"{}\" in \"{title}\" ({app})", show(&r["text"]))));
             } else {
-                ev.push((f(&r["t"]), format!("⌨ {} in \"{win_}\" ({exe})", show(&r["keys"]))));
+                ev.push((f(&r["t"]), format!("⌨ {} in \"{title}\" ({app})", show(&r["keys"]))));
             }
         }
         for r in &clip {
-            let from = r["exe"].as_str().filter(|s| !s.is_empty()).unwrap_or("?");
+            let from = r["app"].as_str().filter(|s| !s.is_empty()).unwrap_or("?");
             if let Some(text) = r["text"].as_str() {
                 let txt = text.replace('\n', "⏎");
                 ev.push((
@@ -1273,7 +1204,7 @@ fn save_jpeg(rgba: &[u8], w: usize, h: usize, rect: (usize, usize, usize, usize)
 }
 
 /// (session ms, '✏️ active: circle-4 (point 2 of 4)...') whenever the drawing with the active point, or what is
-/// selected, changes (Drawdoo's 'selection' events; the first may be from before the session).
+/// selected, changes (Drawdoo's `draw.selection`; the first may be from before the session).
 fn active_lines(events: &[Value]) -> Vec<(f64, String)> {
     let mut out = Vec::new();
     let mut last: Option<String> = None;
@@ -1364,7 +1295,7 @@ fn move_to_raw(src: &Path) -> PathBuf {
     let dst = info["raw"]
         .as_str()
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(config::setting("recodoo", "raw_dir")).join(win::file_name(src)));
+        .unwrap_or_else(|| PathBuf::from(config::setting_folder("recodoo/raw-folder")).join(win::file_name(src)));
     let same = |a: &Path, b: &Path| a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'));
     if same(src, &dst) {
         return dst;
@@ -1386,10 +1317,9 @@ fn move_to_raw(src: &Path) -> PathBuf {
     }
 }
 
-/// the session's _.recodoo's choice (the menu's) for a [recodoo] setting (ai1_model, ai1_effort, ai2_model, ai2_effort), else
-/// config.ini's.
+/// What the menu chose for a session (ai1_model, ai1_effort, ai2_model, ai2_effort), else what the settings say.
 fn ai1_choice(info: &Value, key: &str) -> String {
-    info[key].as_str().filter(|x| !x.trim().is_empty()).map(String::from).unwrap_or_else(|| config::setting("recodoo", key))
+    info[key].as_str().filter(|x| !x.trim().is_empty()).map(String::from).unwrap_or_else(|| config::setting(&format!("recodoo/{}", key.replace('_', "-"))))
 }
 
 /// Dual Stage (the session's _.recodoo dual_stage; a session from before the switch: on).
@@ -1407,10 +1337,9 @@ fn stage_text(all: &str, key: &str) -> Option<String> {
     })
 }
 
-/// One of the user's trigger words: a `[trigger <key>]` section of their user.ini (config::user_ini; config.ini may
-/// hold some too, but the user's own belong in user.ini, outside Mindoo's folder). `said`: the ways it is said (as
-/// speech recognition may write it); `means`: what it asks for (told to AI1); `command`: put in front of the prompt
-/// of the chat that carries the recodoo out (e.g. a skill's slash command).
+/// One of the user's trigger words (`triggers` in the settings). `said`: the ways it is said (as speech recognition may
+/// write it); `means`: what it asks for (told to AI1); `command`: put in front of the prompt of the chat that carries the
+/// recodoo out (e.g. a skill's slash command).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trigger {
     pub key: String,
@@ -1420,15 +1349,15 @@ pub struct Trigger {
 }
 
 pub fn triggers() -> Vec<Trigger> {
-    config::sections("trigger ")
+    config::setting_things("triggers", "trigger")
         .into_iter()
-        .map(|(key, kv)| {
-            let get = |k: &str| kv.iter().rev().find(|(x, _)| x == k).map(|(_, v)| v.clone()).unwrap_or_default();
-            let mut said: Vec<String> = get("said").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        .map(|t| {
+            let get = |k: &str| t[k].as_str().unwrap_or("").trim().to_string();
+            let mut said = config::texts(&t["said"]);
             if said.is_empty() {
-                said.push(key.clone());
+                said.push(get("trigger"));
             }
-            Trigger { key: key.clone(), said, means: get("means"), command: get("command") }
+            Trigger { key: get("trigger"), said, means: get("means"), command: get("command") }
         })
         .collect()
 }
@@ -1443,7 +1372,7 @@ fn triggers_text(ts: &[Trigger]) -> String {
          The user has set up these spoken trigger words (in their own settings). Speech recognition may write them a\n\
          little differently (a space for a hyphen, a plural, a near-miss, other capitals): go by what the user means.\n\
          When the user says one as an instruction about this task (not just mentioning the word), put its key in\n\
-         _.recodoo as `\"triggers\": [\"<key>\"]` (leave it out otherwise), write the requests so that they suit it,\n\
+         _.recodoo as `\"mindoo:triggers\": [\"<key>\"]` (leave it out otherwise), write the requests so that they suit it,\n\
          and say in recodoo.md's Notes that the trigger was said. Mindoo then starts the chat that carries the recodoo\n\
          out with the trigger's command.\n\n",
     );
@@ -1529,14 +1458,12 @@ fn start_single(s: &Session) -> Result<String, String> {
     let chosen = s.info["name"].as_str().unwrap_or("").trim().to_string();
     let t = util::local();
     let name = if chosen.is_empty() { format!("recodoo {:04}-{:02}-{:02} {:02}-{:02}", t.y, t.mo, t.d, t.h, t.mi) } else { slug(&chosen) };
-    let cwd = config::setting("recodoo", "ai2_default_cwd");
+    let cwd = config::setting_folder("recodoo/default-folder");
+    // What scripts\ai1.ps1 starts it with. chat_words: the user's words for the end of the prompt (e.g. a hook's word).
     let chat = json!({
         "account": acct, "model": model, "effort": effort, "name": name, "prompt_file": prompt_file.display().to_string(),
-        "cwd": cwd, "out_dir": config::setting("recodoo", "out_dir"), "raw": s.dir.display().to_string(), "started": util::now_s(),
-        // the user's words for the end of the prompt (user.ini [recodoo] chat_words, e.g. a hook's word)
-        "chat_words": config::setting("recodoo", "chat_words"),
+        "cwd": cwd, "out_dir": config::setting_folder("recodoo/folder"), "chat_words": config::setting("recodoo/chat-words"),
     });
-    // (scripts\ai1.ps1 reads it there.)
     let mut info = files::session(&s.dir).unwrap_or_else(|| s.info.clone());
     info["chat"] = chat;
     files::set_session(&s.dir, &info).map_err(|e| e.to_string())?;
@@ -1566,7 +1493,7 @@ fn file_single(raw: &Path) -> i32 {
     // without the processing's environment).
     if let Some(out) = chat["out_dir"].as_str().filter(|o| !o.is_empty()) {
         // SAFETY: one thread so far (nothing else reads the environment meanwhile).
-        unsafe { std::env::set_var("MINDOO_SET_RECODOO_OUT_DIR", out) };
+        unsafe { std::env::set_var("MINDOO_SET_RECODOO_FOLDER", out) };
     }
     match build_folder(&s, &acct) {
         Ok(folder) => {
@@ -1629,7 +1556,7 @@ fn run_ai1(s: &Session) -> Result<String, String> {
     c.env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1").env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
     s.log(&format!("AI1: {model} {effort} on account {acct} ({:.0} % left)", accounts::usage_left(&acct)));
     let t0 = Instant::now();
-    let limit = config::setting_num("recodoo", "ai1_timeout_minutes").max(1.0) * 60.0;
+    let limit = config::setting_num("recodoo/ai1-timeout-minutes").max(1.0) * 60.0;
     let (code, stdout, stderr) = util::run_input(c, Some(prompt.into_bytes()), Duration::from_secs_f64(limit)).ok_or("AI1 did not start")?;
     if t0.elapsed().as_secs_f64() >= limit - 1.0 {
         return Err("AI1 took too long".into());
@@ -1756,7 +1683,7 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     let meta = files::recodoo(&src).unwrap_or_else(|| json!({}));
     let ps = projects();
     // The projects and the name chosen in Mindoo's menu win over AI1's, whose projects fill the AUTO pairs; spelt as
-    // the user does in [recodoo] projects (e.g. UMOD-Core), whatever the case AI1 wrote them in.
+    // the user does in their settings (e.g. UMOD-Core), whatever the case AI1 wrote them in.
     let chosen = targets::of(&s.info);
     let pairs = targets::resolve(&chosen, &targets::ai1_projects(&meta), &ps);
     let projects = targets::projects(&pairs);
@@ -1768,7 +1695,7 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
         meta["name"].as_str().filter(|x| !x.is_empty()).or(meta["title"].as_str()).unwrap_or("untitled-task").to_string()
     };
     let name = slug(&name_src);
-    let base = PathBuf::from(config::setting("recodoo", "out_dir"));
+    let base = PathBuf::from(config::setting_folder("recodoo/folder"));
     let mut folder = base.join(format!("{project}__{name}"));
     let mut k = 2;
     while folder.exists() {
@@ -1802,19 +1729,11 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
         }
         None
     });
-    let t = util::local();
-    let head = format!(
-        "---\nrecodoo: {n:05}\nproject: {}\nname: {name}\ncreated: {}\nsession: {}\nraw: '{}'\n---\n\n",
-        if projects.len() > 1 { format!("[{}]", projects.join(", ")) } else { project.clone() },
-        t.stamp(),
-        s.id(),
-        s.dir.display().to_string().replace('\'', "''") // single quotes: YAML reads \ literally
-    );
     let tail = format!(
         "\n\n---\n\nRaw stream (screen recording, voice, input, windows, URLs, Explorer, clipboard; timeline.md first): `{}`\n",
         s.dir.display()
     );
-    std::fs::write(folder.join(&md_name), format!("{head}{}{tail}", text.trim_end())).map_err(|e| e.to_string())?;
+    std::fs::write(folder.join(&md_name), format!("{}{tail}", text.trim_end())).map_err(|e| e.to_string())?;
     let mut extra = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&src) {
         for p in rd.flatten().map(|e| e.path()) {
@@ -1827,7 +1746,7 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
             extra.push(fname);
         }
     }
-    let default_cwd = config::setting("recodoo", "ai2_default_cwd");
+    let default_cwd = config::setting_folder("recodoo/default-folder");
     let mut cwd = meta["cwd"].as_str().filter(|c| !c.is_empty()).map(String::from).unwrap_or_else(|| default_cwd.clone());
     if !Path::new(&cwd).is_dir() {
         cwd = default_cwd;
@@ -1841,17 +1760,17 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
         "ai1": {"account": acct, "model": pick("ai1_model"), "effort": pick("ai1_effort")},
         // Dual Stage off: AI1 carried the recodoo out itself (in a visible chat)
         "dual_stage": dual_stage(&s.info),
-        // AI2's model and effort chosen in the menu (the session's _.recodoo), else config.ini's
+        // AI2's model and effort: the menu's, else those of the settings
         "ai2_model": pick("ai2_model"), "ai2_effort": pick("ai2_effort"),
         "chosen": {"targets": targets::to_json(&chosen), "name": s.info["name"]},
     });
     let mut info = info;
-    // The user's trigger words AI1 heard (user.ini [trigger <key>]), their commands (AI2's prompt starts with the
-    // first), and the user's words for the end of the chat's prompt ([recodoo] chat_words).
+    // The user's trigger words AI1 heard, their commands (AI2's prompt starts with the first), and the user's words for
+    // the end of the chat's prompt.
     let fired = fired(&meta, &triggers());
     info["triggers"] = fired.iter().map(|t| t.key.clone()).collect::<Vec<_>>().into();
     info["commands"] = fired.iter().filter(|t| !t.command.is_empty()).map(|t| t.command.clone()).collect::<Vec<_>>().into();
-    info["chat_words"] = config::setting("recodoo", "chat_words").into();
+    info["chat_words"] = config::setting("recodoo/chat-words").into();
     let _ = files::set_recodoo(&folder, &info);
     let _ = std::fs::write(folder.join("start-ai2.cmd"), start_ai2_cmd(n, &project, &name, &cwd));
     if !shortcut(&folder.join("raw stream.lnk"), &s.dir) {
@@ -1919,7 +1838,7 @@ fn write_start_ai2(folders: &[String]) -> i32 {
             j["recodoo"].as_u64().unwrap_or(0) as u32,
             j["project"].as_str().unwrap_or("UNKW"),
             j["name"].as_str().unwrap_or(""),
-            j["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(&config::setting("recodoo", "ai2_default_cwd")),
+            j["cwd"].as_str().filter(|c| !c.is_empty()).unwrap_or(&config::setting_folder("recodoo/default-folder")),
         );
         if std::fs::write(folder.join("start-ai2.cmd"), cmd).is_err() {
             bad += 1;
@@ -2017,7 +1936,7 @@ pub fn main(args: &[String]) -> i32 {
         let fname = win::file_name(&folder);
         if truthy(&info["auto_ai2"]) {
             // AI2 by itself, in a tab of the busiest Windows Terminal window
-            let cwd = meta["cwd"].as_str().map(String::from).unwrap_or_else(|| config::setting("recodoo", "ai2_default_cwd"));
+            let cwd = meta["cwd"].as_str().map(String::from).unwrap_or_else(|| config::setting_folder("recodoo/default-folder"));
             let log = |w: &str| s.log(w);
             let where_ = ai2::launch(&folder, &config::chat_start_dir(&cwd), &log, None, false);
             if where_.is_empty() {
@@ -2076,7 +1995,7 @@ mod tests {
         ];
         let t = triggers_text(&ts);
         assert!(t.contains(r#"- `research-task` - said as "research task", "research-task". It means: deep research. Command: `/research-task`."#), "{t}");
-        assert!(t.contains(r#""triggers": ["<key>"]"#));
+        assert!(t.contains(r#""mindoo:triggers": ["<key>"]"#));
         assert_eq!(triggers_text(&[]), "");
         let f = fired(&json!({"triggers": ["Research-Task", "unknown", "research-task"]}), &ts);
         assert_eq!(f.len(), 1);

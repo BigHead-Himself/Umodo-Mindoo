@@ -97,7 +97,7 @@ pub fn dshow_audio_devices() -> Vec<(String, String)> {
 
 /// (name, the DirectShow input to use) per config [recodoo] audio: default / off / a device name.
 pub fn microphone(devices: &mut Option<Vec<(String, String)>>) -> (String, String) {
-    let want = config::setting("recodoo", "audio");
+    let want = config::setting("recodoo/audio");
     if want.eq_ignore_ascii_case("off") {
         return (String::new(), String::new());
     }
@@ -209,7 +209,7 @@ impl Recorder {
     }
 
     fn video_args(&self, gpu: bool, file: &str) -> Vec<String> {
-        let fps = config::setting("recodoo", "fps");
+        let fps = config::setting("recodoo/fps");
         let fps = if fps.is_empty() { "10".to_string() } else { fps };
         let mut a: Vec<String> = ["-nostats", "-loglevel", "info", "-y", "-use_wallclock_as_timestamps", "1"].map(String::from).to_vec();
         if gpu {

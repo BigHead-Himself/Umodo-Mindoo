@@ -1,8 +1,9 @@
-"""Recodoo word times (see recodoo/words.py): python recodoo_words.pyw <session folder> [--device auto|cpu|cuda:<n>].
+"""Recodoo word times (see recodoo/words.py): python recodoo_words.pyw <session folder> [--device auto|cpu|cuda:<n>]
+[--model small] [--language en|auto] [--align].
 
-Whisper on the session's voice.flac -> words.jsonl / words.md / words.json, for when each word was said. The
-processing (mindoo.exe process) runs it on the least burdened GPU; run it by hand to time a session again. The
-only Python left in Mindoo (Whisper); the rest is Rust since 2026-12-02."""
+Whisper on the session's voice.flac -> words.tcore and words.md, for when each word was said. The processing
+(mindoo.exe process) runs it on the least burdened GPU; run it by hand to time a session again. The only Python in
+Mindoo (Whisper); the rest is Rust."""
 import os
 import sys
 

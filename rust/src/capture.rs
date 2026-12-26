@@ -58,16 +58,16 @@ const SKIP_CLASSES: [&str; 8] =
 const BROWSERS: [&str; 7] = ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe", "arc.exe"];
 const STREAMS: [&str; 8] = ["input", "mouse", "windows", "browser", "explorer", "clipboard", "drawdoo", "behind"];
 const BUTTONS: [(u16, &str, &str); 10] = [
-    (0x0001, "L", "down"),
-    (0x0002, "L", "up"),
-    (0x0004, "R", "down"),
-    (0x0008, "R", "up"),
-    (0x0010, "M", "down"),
-    (0x0020, "M", "up"),
-    (0x0040, "X1", "down"),
-    (0x0080, "X1", "up"),
-    (0x0100, "X2", "down"),
-    (0x0200, "X2", "up"),
+    (0x0001, "left", "button-down"),
+    (0x0002, "left", "button-up"),
+    (0x0004, "right", "button-down"),
+    (0x0008, "right", "button-up"),
+    (0x0010, "middle", "button-down"),
+    (0x0020, "middle", "button-up"),
+    (0x0040, "x1", "button-down"),
+    (0x0080, "x1", "button-up"),
+    (0x0100, "x2", "button-down"),
+    (0x0200, "x2", "button-up"),
 ];
 const CLIP_TIMER: usize = 7;
 
@@ -314,41 +314,41 @@ fn raw_input(cap: &Cap, lp: isize) {
         }
         let (x, y) = win::cursor();
         let fg = cap.fg();
-        for (bit, btn, ev) in BUTTONS {
+        for (bit, button, event) in BUTTONS {
             if flags & bit == 0 {
                 continue;
             }
-            let mut rec = json!({"t": t, "ev": ev, "btn": btn, "x": x, "y": y});
-            if ev == "down" {
+            let mut rec = json!({"t": t, "event": event, "button": button, "x": x, "y": y});
+            if event == "button-down" {
                 let (on, w) = (cap.dd_on.load(Ordering::SeqCst), win::window_at(x, y));
                 let pin = !on && win::class_name(w) == SKIP_CLASSES[0];
                 if (on || pin) && cap.covered.load(Ordering::SeqCst) {
                     let _ = cap.clicks.lock().unwrap().send(Click { t, x, y });
                 }
                 if on {
-                    rec["dd"] = 1.into(); // a Drawdoo gesture: under the pointer is Drawdoo's own window
+                    rec["drawing"] = true.into(); // a Drawdoo gesture: under the pointer is Drawdoo's own window
                 } else if pin {
-                    rec["pin"] = 1.into(); // on a sticky object (a snip): nothing the program there got
+                    rec["sticky"] = true.into(); // on a sticky object (a snip): nothing the program there got
                 } else {
-                    rec["win"] = w.into();
+                    rec["window"] = w.into();
                     rec["title"] = cut(&win::title(w), 200).into();
-                    rec["exe"] = win::window_exe(w).into();
+                    rec["app"] = win::window_exe(w).into();
                     if !cap.paused.load(Ordering::SeqCst) {
                         cap.ask(Ctx::Element { t, x, y });
                     }
                 }
             }
             cap.put("input", &rec, false);
-            if ev == "up" && fg.exe.eq_ignore_ascii_case("explorer.exe") {
+            if event == "button-up" && fg.exe.eq_ignore_ascii_case("explorer.exe") {
                 cap.ask(Ctx::Explorer { hwnd: fg.hwnd, delay: 0.3 });
             }
         }
         let d = data as i16 as f64 / 120.0;
         if flags & 0x0400 != 0 {
-            cap.put("input", &json!({"t": t, "ev": "wheel", "d": d, "x": x, "y": y}), false);
+            cap.put("input", &json!({"t": t, "event": "wheel", "turns": d, "x": x, "y": y}), false);
         }
         if flags & 0x0800 != 0 {
-            cap.put("input", &json!({"t": t, "ev": "hwheel", "d": d, "x": x, "y": y}), false);
+            cap.put("input", &json!({"t": t, "event": "wheel-sideways", "turns": d, "x": x, "y": y}), false);
         }
     }
 }
@@ -385,26 +385,26 @@ fn key(cap: &Cap, t: f64, k: &RI::RAWKEYBOARD) {
     let fg = cap.fg();
     if cap.no_keys.iter().any(|x| x.eq_ignore_ascii_case(&fg.exe)) {
         if !up {
-            cap.put("input", &json!({"t": t, "ev": "key", "hidden": 1}), false);
+            cap.put("input", &json!({"t": t, "event": "key-down", "hidden": true}), false);
         }
         return;
     }
-    let mut rec = json!({"t": t, "ev": if up { "kup" } else { "key" }, "vk": vk});
+    let mut rec = json!({"t": t, "event": if up { "key-up" } else { "key-down" }, "key": win::key_name(vk), "code": vk});
     if repeat {
-        rec["rep"] = 1.into();
+        rec["again"] = true.into();
     }
-    let mods: String = [('c', [0xA2u16, 0xA3]), ('a', [0xA4, 0xA5]), ('s', [0xA0, 0xA1]), ('w', [0x5B, 0x5C])]
+    let with: Vec<&str> = [("Ctrl", [0xA2u16, 0xA3]), ("Shift", [0xA0, 0xA1]), ("Alt", [0xA4, 0xA5]), ("Win", [0x5B, 0x5C])]
         .iter()
         .filter(|(_, vks)| vks.iter().any(|v| down_now.contains(v)) && !vks.contains(&vk))
         .map(|(c, _)| *c)
         .collect();
-    if !mods.is_empty() {
-        rec["mods"] = mods.into();
+    if !with.is_empty() {
+        rec["with"] = with.into();
     }
     if !up {
-        let ch = char_of(vk, k.MakeCode as u32 | if e0 { 0xE000 } else { 0 }, &down_now, fg.hwnd);
-        if !ch.is_empty() {
-            rec["ch"] = ch.into();
+        let typed = char_of(vk, k.MakeCode as u32 | if e0 { 0xE000 } else { 0 }, &down_now, fg.hwnd);
+        if !typed.is_empty() {
+            rec["typed"] = typed.into();
         }
     }
     cap.put("input", &rec, false);
@@ -468,7 +468,7 @@ fn dib_size(dib: &[u8]) -> Option<(i32, i32)> {
 fn clipboard(cap: &Cap) {
     let t = cap.t();
     let owner = unsafe { DE::GetClipboardOwner() } as isize;
-    let mut rec = json!({"t": t, "exe": if owner != 0 { win::window_exe(owner) } else { String::new() }});
+    let mut rec = json!({"t": t, "app": if owner != 0 { win::window_exe(owner) } else { String::new() }});
     let has_image;
     {
         let Some(_c) = win::Clip::open(0) else {
@@ -574,7 +574,7 @@ fn poll_thread(cap: Arc<Cap>) {
                 next_list = now + 30.0;
                 let lst = windows_list();
                 if p.last_list.as_ref() != Some(&lst) {
-                    cap.put("windows", &json!({"t": cap.t(), "ev": "list", "windows": lst}), false);
+                    cap.put("windows", &json!({"t": cap.t(), "event": "list", "windows": lst}), false);
                     p.last_list = Some(lst);
                 }
             }
@@ -612,20 +612,20 @@ fn foreground(cap: &Cap) {
     if h == old.hwnd && old.title.as_deref() == Some(title.as_str()) {
         if h != 0 && rect != old.rect {
             cap.fg.lock().unwrap().rect = rect;
-            cap.put("windows", &json!({"t": cap.t(), "ev": "moved", "hwnd": h, "rect": rect, "max": win::is_maximized(h)}), false);
+            cap.put("windows", &json!({"t": cap.t(), "event": "moved", "window": h, "rect": rect, "maximized": win::is_maximized(h)}), false);
         }
         return;
     }
     let changed_window = h != old.hwnd;
     let exe = win::window_exe(h);
     *cap.fg.lock().unwrap() = Fg { hwnd: h, title: Some(title.clone()), exe: exe.clone(), rect };
-    let mut rec = json!({"t": cap.t(), "hwnd": h, "title": cut(&title, 300), "exe": exe});
+    let mut rec = json!({"t": cap.t(), "window": h, "title": cut(&title, 300), "app": exe});
     if h != 0 {
         rec["rect"] = json!(rect);
     }
     if changed_window && h != 0 {
         rec["class"] = win::class_name(h).into();
-        rec["max"] = win::is_maximized(h).into();
+        rec["maximized"] = win::is_maximized(h).into();
         let e = exe.to_lowercase();
         if !cap.paused.load(Ordering::SeqCst) {
             if BROWSERS.contains(&e.as_str()) {
@@ -655,8 +655,8 @@ fn drawdoo_state(cap: &Cap, p: &mut Poll) {
     cap.dd_on.store(bits.is_some_and(|b| b & drawdoo::ACTIVE != 0), Ordering::SeqCst);
     let mut rec = json!({"t": cap.t(), "running": bits.is_some()});
     if let Some(b) = bits {
-        rec["active"] = (b & drawdoo::ACTIVE != 0).into();
-        rec["visible"] = (b & drawdoo::VISIBLE != 0).into();
+        rec["on"] = (b & drawdoo::ACTIVE != 0).into();
+        rec["shown"] = (b & drawdoo::VISIBLE != 0).into();
         rec["peek"] = (b & drawdoo::PEEK != 0).into();
         rec["objects"] = (b & drawdoo::OBJECTS != 0).into();
         rec["plain"] = (b & drawdoo::PLAIN != 0).into();
@@ -676,7 +676,7 @@ fn windows_list() -> Value {
         if unsafe { W::IsWindowVisible(h) } != 0 && unsafe { W::GetWindow(h, W::GW_OWNER) }.is_null() {
             let t = win::title(hi);
             if !t.is_empty() && !SKIP_CLASSES.contains(&win::class_name(hi).as_str()) {
-                out.push(json!({"title": cut(&t, 200), "exe": win::window_exe(hi), "rect": win::window_rect(hi), "min": win::is_minimized(hi)}));
+                out.push(json!({"title": cut(&t, 200), "app": win::window_exe(hi), "rect": win::window_rect(hi), "minimized": win::is_minimized(hi)}));
             }
         }
         1
@@ -728,7 +728,7 @@ fn context_thread(cap: Arc<Cap>, rx: Receiver<Ctx>) {
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match it {
                 Ctx::Element { t, x, y } => {
                     if let Some(u) = uia.as_ref() {
-                        cap.put("input", &json!({"t": t, "ev": "element", "x": x, "y": y, "el": u.element_at(x, y)}), false);
+                        cap.put("input", &json!({"t": t, "event": "element", "x": x, "y": y, "element": u.element_at(x, y)}), false);
                     }
                 }
                 Ctx::Browser { hwnd, exe } => {
@@ -737,7 +737,7 @@ fn context_thread(cap: Arc<Cap>, rx: Receiver<Ctx>) {
                             last_url.insert(hwnd, url.clone());
                             cap.put(
                                 "browser",
-                                &json!({"t": cap.t(), "hwnd": hwnd, "exe": exe, "title": cut(&win::title(hwnd), 300), "url": url}),
+                                &json!({"t": cap.t(), "window": hwnd, "app": exe, "title": cut(&win::title(hwnd), 300), "url": url}),
                                 false,
                             );
                         }
@@ -752,7 +752,7 @@ fn context_thread(cap: Arc<Cap>, rx: Receiver<Ctx>) {
                         let key = (hwnd, sel["folder"].clone(), sel["selected"].clone());
                         if last_sel.as_ref() != Some(&key) {
                             last_sel = Some(key);
-                            let mut rec = json!({"t": cap.t(), "hwnd": hwnd});
+                            let mut rec = json!({"t": cap.t(), "window": hwnd});
                             if let (Some(r), Some(s)) = (rec.as_object_mut(), sel.as_object()) {
                                 for (k, v) in s {
                                     r.insert(k.clone(), v.clone());
@@ -826,7 +826,7 @@ fn behind_thread(cap: Arc<Cap>, rx: Receiver<Click>) {
                 if let Some(mut rec) = behind::at(looked, c.x, c.y) {
                     rec["cover"] = cover.clone();
                     rec["t"] = c.t.into();
-                    rec["ev"] = "behind".into();
+                    rec["event"] = "behind".into();
                     cap.put("input", &rec, false);
                 }
             }
@@ -870,7 +870,7 @@ fn behind_thread(cap: Arc<Cap>, rx: Receiver<Click>) {
                 .iter()
                 .map(|w| {
                     let mut w = w.clone();
-                    let o = old.iter().find(|o| o["hwnd"] == w["hwnd"]);
+                    let o = old.iter().find(|o| o["window"] == w["window"]);
                     if o.is_some_and(|o| o["elements"] == w["elements"] && o["title"] == w["title"]) {
                         news |= o.is_some_and(|o| o["rect"] != w["rect"]);
                         if let Some(m) = w.as_object_mut() {
@@ -1033,12 +1033,12 @@ fn probe(out: Option<PathBuf>) -> i32 {
     for h in all {
         let exe = win::window_exe(h).to_lowercase();
         if let Some(sel) = explorer::selection(h) {
-            explorers.push(json!({"hwnd": h, "title": win::title(h), "sel": sel}));
+            explorers.push(json!({"window": h, "title": win::title(h), "selection": sel}));
         } else if BROWSERS.contains(&exe.as_str()) && !win::title(h).is_empty() && win::class_name(h).starts_with("Chrome_WidgetWin") {
             let t = Instant::now();
             let url = uia.as_mut().and_then(|u| u.address_bar(h, &exe));
             let again = uia.as_mut().and_then(|u| u.address_bar(h, &exe));
-            browsers.push(json!({"hwnd": h, "exe": exe, "title": win::title(h), "url": url, "cached_same": url == again, "ms": t.elapsed().as_millis() as u64}));
+            browsers.push(json!({"window": h, "app": exe, "title": win::title(h), "url": url, "cached_same": url == again, "ms": t.elapsed().as_millis() as u64}));
         }
     }
     let res = json!({
@@ -1084,7 +1084,7 @@ fn run(dir: &Path) -> i32 {
         ctx: Mutex::new(tx),
         keys_down: Mutex::new(HashSet::new()),
         fg: Mutex::new(Fg::default()),
-        no_keys: config::setting_list("recodoo", "no_keys_in"),
+        no_keys: config::setting_list("recodoo/no-keys-in"),
         clip_n: AtomicU32::new(0),
         dd_on: AtomicBool::new(false),
         covered: AtomicBool::new(false),
@@ -1119,7 +1119,7 @@ fn run(dir: &Path) -> i32 {
     let stop_file = dir.join("stop");
     let pause_file = dir.join("pause");
     let owner = std::env::var("MINDOO_OWNER").ok().and_then(|p| p.parse().ok()).map(win::Watch::new);
-    let max_s = config::setting_num("recodoo", "max_minutes").max(1.0) * 60.0;
+    let max_s = config::setting_num("recodoo/max-minutes").max(1.0) * 60.0;
     let mut paused_total = 0.0f64;
     let mut paused_at: Option<Instant> = None;
     let mut last_flush = Instant::now();
@@ -1141,7 +1141,7 @@ fn run(dir: &Path) -> i32 {
         let want_pause = pause_file.exists();
         if want_pause != cap.paused.load(Ordering::SeqCst) {
             if want_pause {
-                cap.put("input", &json!({"t": cap.t(), "ev": "pause"}), true);
+                cap.put("input", &json!({"t": cap.t(), "event": "pause"}), true);
                 cap.paused.store(true, Ordering::SeqCst);
                 paused_at = Some(Instant::now());
                 run.pauses.push(json!({"start": util::now_s(), "t": cap.t()}));
@@ -1157,7 +1157,7 @@ fn run(dir: &Path) -> i32 {
                     last["end"] = util::now_s().into();
                     last["t_end"] = cap.t().into();
                 }
-                cap.put("input", &json!({"t": cap.t(), "ev": "continue"}), true);
+                cap.put("input", &json!({"t": cap.t(), "event": "continue"}), true);
                 cap.log("continue (pause file gone)");
                 if !stop_file.exists() {
                     run.start_segment();
@@ -1227,7 +1227,7 @@ fn run(dir: &Path) -> i32 {
     while t0.elapsed() < Duration::from_secs(5) && handles.iter().any(|h| !h.is_finished()) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    cap.put("windows", &json!({"t": cap.t(), "ev": "list", "windows": windows_list()}), true);
+    cap.put("windows", &json!({"t": cap.t(), "event": "list", "windows": windows_list()}), true);
     cap.close();
     if dir.exists() {
         run.merge();
