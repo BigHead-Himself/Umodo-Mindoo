@@ -145,8 +145,8 @@ pub fn settings_file() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join(r"AppData\Roaming")).join(r"Mindoo\settings.json")
 }
 
-/// What they say about one setting. The file is read again once it has changed; while it can't be read, such as in the
-/// middle of an edit, what it said before still holds.
+/// What they say about one setting. The file is read again once it has changed; while it can't be read, what it said
+/// before still holds.
 fn own(name: &str) -> Option<Value> {
     static LAST: Mutex<Option<(PathBuf, Option<SystemTime>, Keys)>> = Mutex::new(None);
     let path = settings_file();
@@ -303,17 +303,28 @@ mod tests {
         assert_eq!((setting("recodoo/ai1-model"), setting_num("chats/ready"), setting_list("selection/skip")), ("opus".into(), 1.0, vec!["blender.exe".to_string()]));
         let names: Vec<Value> = setting_things("projects", "project").into_iter().map(|p| p["project"].clone()).collect();
         assert_eq!(names, ["CORE", "META"]);
-        // Half of it is written: what it said before still holds. Then it is there again, and then gone.
+        // Something is wrong in it: a sign that is missing is guessed, and what can't be read at all leaves everything as it
+        // was before. Then half of it is written, then the rest, and then it is gone.
         let (file, later) = (dir.join("settings.json"), |s| SystemTime::now() + std::time::Duration::from_secs(s));
         let write = |text: &str, at| {
             std::fs::write(&file, text).unwrap();
             std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
         };
-        write("{\"umodo\": \"settings/1\", \"set\": {\"recodoo/fps\" 20 ]", later(5));
+        let log = || std::fs::read_to_string(dir.join("daemon.log")).unwrap();
+        write("recodoo/fps is 30", later(5));
         assert_eq!(look(), first);
-        assert!(std::fs::read_to_string(dir.join("daemon.log")).unwrap().contains("can't be read"));
-        write("{\"umodo\": \"settings/1\", \"of\": \"mindoo\", \"set\": {\"recodoo/fps\": 20}}", later(10));
-        assert_eq!((setting("recodoo/fps"), setting("github/label")), ("20".into(), "from-recodoo".into()));
+        assert!(log().contains("can't be read"));
+        write("{\"umodo\": \"settings/1\", \"of\": \"mindoo\", \"set\": {\"recodoo/fps\" 25}}", later(10));
+        assert_eq!((setting("recodoo/fps"), setting("github/label")), ("25".into(), "from-recodoo".into()));
+        assert!(log().contains("settings.json, line 1: "), "{}", log());
+        write("{\"umodo\": \"settings/1\", \"of\": \"mindoo\", \"set\": {\"recodoo/fps\": 2", later(15));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(90));
+                write("{\"umodo\": \"settings/1\", \"of\": \"mindoo\", \"set\": {\"recodoo/fps\": 20}}", later(20));
+            });
+            assert_eq!(setting("recodoo/fps"), "20");
+        });
         std::fs::remove_file(&file).unwrap();
         assert_eq!(setting("recodoo/fps"), "10");
     }

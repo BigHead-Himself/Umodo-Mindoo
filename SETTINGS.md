@@ -24,7 +24,7 @@ Yours are in `%APPDATA%\Mindoo\settings.json`, outside Mindoo's own folder, so t
 }
 ```
 
-A change holds from the next use on; nothing has to be started again. While the file can't be read, such as in the middle of an edit, the settings stay as they were (`state\daemon.log` says why). How everything comes is in [`rust/src/settings.json`](rust/src/settings.json).
+A change holds from the next use on; nothing has to be started again. If a sign is missing in the file, such as a comma or a bracket, Mindoo guesses it; what can't be read at all leaves the settings as they were (`state\daemon.log` says both). How everything comes is in [`rust/src/settings.json`](rust/src/settings.json).
 
 Models are `"haiku"`, `"sonnet"`, `"opus"`, `"fable"` or the whole name of one; efforts are `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`. Folders are written with `/`; `home:/` is your own folder.
 

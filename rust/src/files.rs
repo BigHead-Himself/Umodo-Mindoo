@@ -660,9 +660,14 @@ pub fn source(path: &Path) -> Option<Value> {
 
 // --- settings --------------------------------------------------------------------------------------------------------
 
-/// What a file of settings holds, by name.
+/// What a file of settings holds, by name. A sign that is missing in it is guessed, and what was guessed is in the log.
 pub fn settings(path: &Path) -> Result<Keys, String> {
-    let (mut v, _) = umodo_formats::json::read(&umodo_formats::disk::read(path)?).map_err(|e| e.to_string())?;
+    // Not half of what an editor is writing just now.
+    let text = umodo_formats::disk::read_whole(path, |t, _| if umodo_formats::json::read_strict(t).is_ok() { 0 } else { 4 })?;
+    let (mut v, repairs) = umodo_formats::json::read(&text).map_err(|e| e.to_string())?;
+    for r in repairs.iter().filter(|r| r.unsure) {
+        util::log(&format!("{}, line {}: {}", path.display(), r.line, r.what));
+    }
     match v["set"].take() {
         Value::Object(m) => Ok(m),
         Value::Null if v.is_object() => Ok(Keys::new()),
