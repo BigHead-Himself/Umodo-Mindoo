@@ -17,7 +17,7 @@ path = "src/main.rs"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 skia-safe = "0.157"
 # All of Umodo's file formats (Umodo-Core, crates/umodo-formats). For now a commit of its branch umodex-and-file-formats.
-umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "d06adf53e5d03ab43ade4bde9ee92511672586c5" }
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "7ae61ca969af2d1a78f35bc99a933ed2b86ebf17" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
