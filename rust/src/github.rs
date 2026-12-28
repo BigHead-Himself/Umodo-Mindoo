@@ -2349,7 +2349,7 @@ mod tests {
     }
 
     /// A recodoo.md in the GitHub layout, as AI1 writes it with Issues on (Mindoo's section already in it).
-    const GH_MD: &str = "# Summary\n\nPictures crash Drawdoo.\n\n# Personal Setup\n\n## Local\n- Checkout `C:\\Fake\\Checkout`; the user backs up the AHK files first.\n\n<!-- mindoo:github -->\n## GitHub\n- x\n<!-- /mindoo:github -->\n\n# GitHub Content\n\n## Parent issue: Fix pictures and add a snip mode\n\nThe crash:\n\n```\n# not a heading\npanic at vertices.rs:70\n```\n\n### Request 1: Any picture crashes Drawdoo\n\nNow: it panics.\n![the dialog](screenshots/f0142.jpg)\n\n#### Open questions\n- none\n\n### Request 2: Snip mode\n\nDrag a rectangle.\n\n---\n\nRaw stream (...): `O:\\x`\n";
+    const GH_MD: &str = "# Summary\n\nPictures crash Drawdoo.\n\n# Personal Setup\n\n## Local\n- Checkout `C:\\Fake\\Checkout`; the user backs up the AHK files first.\n\n## Other requests\n\n- A. Put the snip mode in Planning.md.\n\n### Request 3: Remember it\n\nIn the memory.\n\n<!-- mindoo:github -->\n## GitHub\n- x\n<!-- /mindoo:github -->\n\n# GitHub Content\n\n## Parent issue: Fix pictures and add a snip mode\n\nThe crash:\n\n```\n# not a heading\npanic at vertices.rs:70\n```\n\n### Request 1: Any picture crashes Drawdoo\n\nNow: it panics.\n![the dialog](screenshots/f0142.jpg)\n\n#### Open questions\n- none\n\n### Request 2: Snip mode\n\nDrag a rectangle.\n\n---\n\nRaw stream (...): `O:\\x`\n";
 
     #[test]
     fn github_layout() {
@@ -2361,9 +2361,11 @@ mod tests {
         assert_eq!(l.requests[&1].0, "Any picture crashes Drawdoo");
         assert!(l.requests[&1].1.contains("#### Open questions\n- none") && l.requests[&1].1.contains("![the dialog]"), "{}", l.requests[&1].1);
         assert_eq!(l.requests[&2].1, "Drag a rectangle.");
-        // Personal Setup and Mindoo's section are in no part that is filed
+        // Personal Setup (its "Other requests" too, even with a heading as in GitHub Content) and Mindoo's section are in
+        // no part that is filed
         let all = format!("{} {} {:?}", l.summary, l.parent, l.requests);
         assert!(!all.contains("AHK") && !all.contains("C:\\Fake") && !all.contains("mindoo:github"));
+        assert!(!all.contains("Planning") && !all.contains("memory") && !l.requests.contains_key(&3), "{all}");
         assert_eq!(requests(GH_MD)[&2], "Drag a rectangle.");
         assert_eq!(shared_context(GH_MD), format!("Pictures crash Drawdoo.\n\n{}", l.parent));
         // request headings in other spellings

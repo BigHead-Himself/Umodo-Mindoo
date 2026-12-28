@@ -185,11 +185,14 @@ clipboard is put back. The settings `selection/…` say which programs do that.
   - **Depersonalized** (2026-12-04): with Issues on, recodoo.md has three parts (`prompts\recodoo-structure.md`,
     `{{STRUCTURE}}` in recodoo-ai1.md; without Issues, the classic title / Context / Requests / Notes):
     - `# Summary`: what the task is and why. Filed (it opens the parent issue).
-    - `# Personal Setup` (`## Local`, `## Notes`): what is only yours: absolute paths, your own tools and files, your
-      routines, speech-recognition fixes, questions for you. Kept thin, never filed; Mindoo's GitHub section goes at
-      its end.
+    - `# Personal Setup` (`## Local`, `## Other requests`, `## Notes`): what is only yours: absolute paths, your own
+      tools and files, your routines, speech-recognition fixes, questions for you. Kept thin, never filed; Mindoo's
+      GitHub section goes at its end.
+      - `## Other requests` (2026-12-28): whatever you asked for that is not work on the repositories (your notes, the
+        AI's memory, this PC and your setup, questions). AI2 carries them out too, but no issue, comment or commit
+        message mentions them. A request that is both is split.
     - `# GitHub Content`: `## Parent issue: <title>` (the context the requests share) and a `### Request <n>: <title>`
-      for every request. Filed as written, so AI1 writes it for any reader: no "the user", no paths from this PC
+      for every request that is work on the repositories. Filed as written, so AI1 writes it for any reader: no "the user", no paths from this PC
       (relative to the repository, or `%LOCALAPPDATA%`-style), nothing from your notes or memory.
     Whatever is filed (recodoo or gh-i) also goes through `github::depersonalize`: paths inside the checkout become
     relative, another of your checkouts `<repo name>\...`, your profile `%USERPROFILE%` / `%LOCALAPPDATA%` /

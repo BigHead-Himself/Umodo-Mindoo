@@ -192,6 +192,11 @@ Started 2026-12-01 (persist-m task). The user's request, in short:
   once), and only the Rust code reads settings: Python and the scripts get what they need handed over. Drawdoo's new files
   (its branch file-formats) are needed for drawings in a session. Entries above and below that name the old files are
   history. Tests: cargo test, tests-manual\{chats_test.ps1, mod_test.mjs, capture_test.py, recodoo_test.py, menu_test.py}.
+- 2026-12-28 (branch recodoo-only-repo-work-on-github): only work on the repositories goes to GitHub. In the GitHub
+  layout, AI1 sorts the requests first; the ones about notes, the AI's memory, the PC or the setup, and questions go under
+  `## Other requests` in `# Personal Setup` (letters, not numbers), which `github::layout` never reads. Only the wording
+  changed (prompts\recodoo-structure.md, recodoo-github.md), also for what AI2 writes on GitHub. The gh-i skill has the
+  same rule.
 - Known gaps: the menu's name field has no mouse selection (caret at the end; arrows/Home/End/Backspace/Delete,
   Ctrl+V); no keyboard navigation of the menu; mouse clicks through Raw Input not injection-tested (code review
   only; keys were); AI1 tested only with haiku/low on a 9 s session (the real opus/xhigh path is the same code).

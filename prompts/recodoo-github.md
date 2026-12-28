@@ -60,6 +60,8 @@ section holds them as sub-issues. Not every request: only work that is bigger or
 wants done later or tracked ("for later", "make an issue", "someday", "track this"), or that needs discussion. Small
 things done in this session only go into commits, not into issues. So:
 
+- Only requests in GitHub Content become issues, never the "Other requests" of Personal Setup (the user's notes, the
+  AI's memory, this PC, questions, ...): no issue for them, and no mention in one, in a title or in a new branch's name.
 - Write each request section so it reads well on its own as an issue: what and why; for a bug, what happens now and
   what should happen; when it is done. Exact names, no "AI2 should". Depersonalized as said above, in a private
   repository as much as in a public one: no paths from this PC, no "the user", nothing from the user's notes or
@@ -142,5 +144,8 @@ issue), then `git fetch` and switch to it.
   the default branch), push as usual, then close it with
   `"{{MINDOO}}" gh done --repo {{REPO}} --path "{{PATH}}" <n> ...` (in PowerShell: `& "{{MINDOO}}" gh done ... | Out-String`).
   It comments with the branch and the commits that name the issue, and closes it; `--note "<one line>"` adds a line,
-  `--open` only comments (work left to do). Leave the ones filed for later open. Whatever you write on GitHub (notes,
-  comments, issue edits) is depersonalized as the issues are: no paths from this PC, no "the user".
+  `--open` only comments (work left to do). Leave the ones filed for later open.
+- Whatever you write on GitHub (notes, comments, issue edits, commit messages) is only about the work on this repository:
+  nothing about the "Other requests" above, about whatever else the user asks for in the chat that isn't work on it, or
+  about what was done outside it (notes, memory, this PC). It is depersonalized as the issues are: no paths from this PC,
+  no "the user". Say in the chat what was done outside the repository.
