@@ -7,6 +7,7 @@
 //! mindoo.exe capture <session folder>                                 a recodoo session's capture (until <folder>\stop)
 //! mindoo.exe process <session folder> [--no-ai1] [--again]            a captured session -> AI1 -> the recodoo folder
 //! mindoo.exe ai2 <recodoo folder> [--script <x.ps1>]                  AI2 on a recodoo (start-ai2.cmd)
+//! mindoo.exe recodoo [<which>]                                       the recodoos that wait for AI2; a chat takes one over
 //! mindoo.exe gh <command> ...                                         GitHub: the user's repos, issues (`mindoo gh` lists)
 
 #![windows_subsystem = "windows"]
@@ -24,6 +25,7 @@ mod escspace;
 mod explorer;
 mod files;
 mod github;
+mod handover;
 mod hold;
 mod menu;
 mod menuwin;
@@ -59,6 +61,7 @@ fn main() {
         Some("capture") => capture::main(&args[1..]),
         Some("process") => process::main(&args[1..]),
         Some("ai2") => ai2::main(&args[1..]),
+        Some("recodoo") => handover::main(&args[1..]),
         Some("gh") => github::main(&args[1..]),
         _ => daemon(&args),
     };
@@ -169,7 +172,7 @@ fn shot(args: &[String]) -> i32 {
         ai1_model: Steps { pos: 2, default: 2, ..models.clone() },
         ai1_effort: Steps { pos: 4, default: 3, ..efforts.clone() },
         dual: true,
-        auto_ai2: true,
+        ai2: true,
         can_add: true,
         ..base.clone()
     };
@@ -177,7 +180,7 @@ fn shot(args: &[String]) -> i32 {
     shots.push(("full-recodoo-grip-hover", menu::full(&View { hover: Some(Hit::Grip), ..reco.clone() })));
     shots.push((
         "full-recodoo-single-stage",
-        menu::full(&View { dual: false, auto_ai2: false, phase: Phase::Idle, running: false, hover: Some(Hit::DualStage), timer: "0:00".into(), ..reco.clone() }),
+        menu::full(&View { dual: false, phase: Phase::Idle, running: false, hover: Some(Hit::DualStage), timer: "0:00".into(), ..reco.clone() }),
     ));
     let branches: Vec<menu::ListItem> = [
         ("AUTO", "AI chooses", false),
@@ -218,11 +221,19 @@ fn shot(args: &[String]) -> i32 {
     shots.push(("full-recodoo-recording-options", menu::full(&View { rec_open: true, rec_items: rows, rec_hover: Some(4), hover: Some(Hit::RecItem(4)), ..gh.clone() })));
     let (rows, _) = menuwin::rec_rows_for(true, None);
     shots.push(("full-recodoo-recording-no-drawdoo", menu::full(&View { rec_open: true, rec_items: rows, dual: false, ..gh.clone() })));
+    // Recodoos that wait for AI2 (2026-12-28): the button under the microphone's row, and its list; more than fit
+    let wait = |n: usize| -> Vec<menu::WaitItem> {
+        let all = [("tiling-demo-plus-bullets", "UMOD-Core · 5 min"), ("fix-drawdoo-pictures-add-snip-mode-and-more", "UMOD-General_UMOD-Drawdoo · 3 h"), ("umodo-vision", "META · 2 days")];
+        (0..n).map(|i| all[i % 3]).map(|(l, n)| menu::WaitItem { label: l.into(), note: n.into() }).collect()
+    };
+    shots.push(("full-recodoo-waiting", menu::full(&View { waiting: wait(1), ai2: false, hover: Some(Hit::Ai2), ..gh.clone() })));
+    shots.push(("full-recodoo-waiting-list", menu::full(&View { waiting: wait(3), wait_open: true, ai2: false, hover: Some(Hit::WaitRun(1)), ..gh.clone() })));
+    shots.push(("full-recodoo-waiting-many", menu::full(&View { waiting: wait(20), wait_open: true, wait_scroll: 4, dual: false, hover: Some(Hit::WaitRow(6)), ..reco.clone() })));
     shots.push(("full-recodoo-cancel-armed", menu::full(&View { cancel_armed: true, hover: Some(Hit::Cancel), ..reco.clone() })));
     shots.push(("widget-idle", menu::widget(Phase::Idle, false, false, 0.0, scale)));
     shots.push(("widget-recording", menu::widget(Phase::Recording, true, false, 1.0, scale)));
     shots.push(("widget-paused", menu::widget(Phase::Paused, false, false, 0.0, scale)));
-    shots.push(("tip", menu::tip("Send to AI1 (Esc+Space)\nright-click: send, then AI2 starts by itself", scale)));
+    shots.push(("tip", menu::tip("Send to AI1 (Esc+Space)\nAI2 starts by itself once AI1 is done", scale)));
     for (name, p) in shots {
         if let Some(png) = p.png() {
             let _ = std::fs::write(dir.join(format!("{name}.png")), png);

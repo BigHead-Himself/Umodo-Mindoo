@@ -13,7 +13,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::menu::{self, Hit, Kind, ListItem, PairView, Phase, Picture, RecItem, Slot, Steps, View};
+use crate::handover::{self, Waiting};
+use crate::menu::{self, Hit, Kind, ListItem, PairView, Phase, Picture, RecItem, Slot, Steps, View, WaitItem};
 use crate::meter::Meter;
 use crate::modes::{self, Choice, Mode};
 use crate::shared::{Action, MenuCmd, SharedRef};
@@ -300,6 +301,8 @@ pub struct MenuWin {
     ai1_model: usize,
     ai1_effort: usize,
     dual: bool,
+    /// recodoo's AI2 at once button (state\menu.json).
+    ai2: bool,
     /// recodoo's Issues and Screenshots buttons (state\menu.json).
     issues: bool,
     screenshots: bool,
@@ -323,7 +326,11 @@ pub struct MenuWin {
     cancel_armed: Option<Instant>,
     project_open: Option<usize>,
     project_hover: Option<usize>,
-    /// recodoo's recording pop-up (the fourth button of the second row), the row under the pointer, and its rows
+    /// The recodoos that wait for AI2, as they are drawn; their list is open, and how far it is scrolled.
+    waiting: Vec<Waiting>,
+    wait_open: bool,
+    wait_scroll: usize,
+    /// recodoo's recording pop-up (the fifth button of the second row), the row under the pointer, and its rows
     /// as last asked (Drawdoo is asked again every 400 ms while it is open).
     rec_open: bool,
     rec_hover: Option<usize>,
@@ -356,6 +363,7 @@ impl MenuWin {
             _ => Mode::Tidy,
         };
         let dual = saved["dual"].as_bool().unwrap_or_else(modes::dual_default);
+        let ai2 = saved["ai2"].as_bool().unwrap_or_else(modes::ai2_default);
         let issues = saved["issues"].as_bool().unwrap_or_else(modes::issues_default);
         let screenshots = saved["screenshots"].as_bool().unwrap_or_else(modes::screenshots_default);
         let mut m = MenuWin {
@@ -373,6 +381,7 @@ impl MenuWin {
             ai1_model: 0,
             ai1_effort: 0,
             dual,
+            ai2,
             issues,
             screenshots,
             pairs: vec![Pair::default()],
@@ -392,6 +401,9 @@ impl MenuWin {
             cancel_armed: None,
             project_open: None,
             project_hover: None,
+            waiting: Vec::new(),
+            wait_open: false,
+            wait_scroll: 0,
             rec_open: false,
             rec_hover: None,
             rec_rows: std::cell::RefCell::new((None, Vec::new(), Vec::new())),
@@ -411,6 +423,7 @@ impl MenuWin {
         m.ai1_model = m.steps(Slot::Ai1, true).default;
         m.ai1_effort = m.steps(Slot::Ai1, false).default;
         m.publish();
+        handover::refresh(Duration::ZERO);
         m
     }
 
@@ -492,13 +505,13 @@ impl MenuWin {
     /// box, which a project with a repository brings).
     fn can_add(&self, scale: f32) -> bool {
         let [_, t, _, b] = win::work_area(self.pos.0 + 20, self.pos.1 + 20, false);
-        self.pairs.len() < targets::MAX && menu::panel_h(true, self.dual, &vec![true; self.pairs.len() + 1]) * scale + 8.0 <= (b - t) as f32
+        self.pairs.len() < targets::MAX && menu::panel_h(true, self.dual, &vec![true; self.pairs.len() + 1], !self.waiting.is_empty()) * scale + 8.0 <= (b - t) as f32
     }
 
     /// The panel's top, kept inside a screen's `t`..`b` with room below for the Branch boxes not shown yet, so that the
     /// menu stays where it is when one comes.
     fn top_inside(&self, v: &View, py: i32, ph: i32, t: i32, b: i32) -> i32 {
-        let most = (menu::panel_h(v.reco_rows(), v.dual, &vec![true; v.pairs.len()]) * v.scale).ceil() as i32;
+        let most = (menu::panel_h(v.reco_rows(), v.dual, &vec![true; v.pairs.len()], !v.waiting.is_empty()) * v.scale).ceil() as i32;
         py.min(b - ph.max(most) - 4).max(t + 4)
     }
 
@@ -543,6 +556,7 @@ impl MenuWin {
                 ai1_model: if reco { a1m.clone() } else { String::new() },
                 ai1_effort: if reco { a1e.clone() } else { String::new() },
                 dual: reco && self.dual,
+                ai2: reco && self.dual && self.ai2,
                 issues: reco && issues,
                 screenshots: reco && issues && self.screenshots,
             };
@@ -553,7 +567,7 @@ impl MenuWin {
     }
 
     fn save(&self) {
-        let mut j = serde_json::json!({"mode": self.mode.name(), "dual": self.dual, "issues": self.issues, "screenshots": self.screenshots});
+        let mut j = serde_json::json!({"mode": self.mode.name(), "dual": self.dual, "ai2": self.ai2, "issues": self.issues, "screenshots": self.screenshots});
         if let Some((x, y)) = self.widget_pos {
             j["widget"] = serde_json::json!([x, y]);
         }
@@ -591,6 +605,7 @@ impl MenuWin {
                 }
                 self.dirty = true;
             }
+            MenuCmd::Ai2(on) => self.set_ai2(on),
             MenuCmd::Ended => {
                 self.cancel_armed = None;
                 // The project/branch pairs and the name belong to one recodoo.
@@ -608,7 +623,24 @@ impl MenuWin {
         }
     }
 
+    fn set_ai2(&mut self, on: bool) {
+        self.ai2 = on;
+        self.save();
+        self.publish();
+    }
+
+    /// The recodoos that wait for AI2 as they were read last, read again in the background when older than this.
+    fn update_waiting(&mut self, older: Duration) {
+        handover::refresh(older);
+        self.waiting = handover::waiting();
+        if self.waiting.is_empty() {
+            self.wait_open = false;
+        }
+        self.wait_scroll = self.wait_scroll.min(self.waiting.len().saturating_sub(1));
+    }
+
     fn open_full_at(&mut self, x: i32, y: i32) {
+        self.update_waiting(Duration::from_secs(1));
         self.form = Form::Full;
         self.by_key = false;
         let s = win::scale_at(x, y);
@@ -636,6 +668,7 @@ impl MenuWin {
         self.end_edit(true);
         self.project_open = None;
         self.branch_open = None;
+        self.wait_open = false;
         self.wheel_on = None;
         self.form = Form::Reduced;
         self.hide_tip();
@@ -644,6 +677,7 @@ impl MenuWin {
 
     fn expand(&mut self) {
         let (wx, wy) = self.pos;
+        self.update_waiting(Duration::from_secs(1));
         self.form = Form::Full;
         let s = win::scale_at(wx, wy);
         let v = self.view(s);
@@ -667,6 +701,7 @@ impl MenuWin {
         self.project_open = None;
         self.branch_open = None;
         self.rec_open = false;
+        self.wait_open = false;
         self.wheel_on = None;
         self.form = Form::Hidden;
         self.hide_tip();
@@ -711,6 +746,7 @@ impl MenuWin {
             ai1_model: self.steps(Slot::Ai1, true),
             ai1_effort: self.steps(Slot::Ai1, false),
             dual: self.dual,
+            ai2: self.ai2,
             issues: self.issues,
             issues_enabled: self.issues_available(),
             screenshots: self.screenshots,
@@ -731,7 +767,9 @@ impl MenuWin {
             hover: self.hover,
             pressed: self.pressed,
             cancel_armed: self.cancel_armed.is_some(),
-            auto_ai2: run.auto_ai2,
+            waiting: if mode == Mode::Reco { self.waiting.iter().map(wait_item).collect() } else { Vec::new() },
+            wait_open: self.wait_open,
+            wait_scroll: self.wait_scroll,
             rec_open: self.rec_open,
             rec_items: if self.rec_open { self.rec_items().0 } else { Vec::new() },
             rec_hover: self.rec_hover,
@@ -769,7 +807,7 @@ impl MenuWin {
                 let sig = format!(
                     "{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}|{:?}|{}",
                     v.mode, v.phase, v.model.pos, v.effort.pos, v.can_add, v.hover, v.pressed, v.name, v.caret, v.project_hover, v.cancel_armed, v.timer, v.project_open, v.dot_on
-                ) + &format!("{}{}|{}|{}|{}", v.caret_on && v.name_editing, v.auto_ai2, v.dual, v.ai1_model.pos, v.ai1_effort.pos)
+                ) + &format!("{}{}|{}|{}|{}", v.caret_on && v.name_editing, v.ai2, v.dual, v.ai1_model.pos, v.ai1_effort.pos)
                     + &format!(
                         "|{}{}{}|{:?}|{:?}|{}|{}",
                         v.issues,
@@ -780,6 +818,7 @@ impl MenuWin {
                         v.pairs.iter().map(|p| format!("{},{:?},{},{};", p.project, p.kind, p.branch, p.branches.len())).collect::<String>(),
                         github::generation()
                     )
+                    + &format!("|{}{}{}", v.wait_open, v.wait_scroll, v.waiting.iter().map(|w| format!("{},{};", w.label, w.note)).collect::<String>())
                     + &format!("|{}|{:?}|{}", v.rec_open, v.rec_hover, v.rec_items.iter().map(|i| format!("{}{}", i.on as u8, i.enabled as u8)).collect::<String>());
                 let live = matches!(v.phase, Phase::Recording | Phase::Starting);
                 if !force && !live && sig == self.last_sig && !self.dirty {
@@ -827,6 +866,9 @@ impl MenuWin {
     pub fn tick(&mut self) {
         if self.form == Form::Hidden {
             return;
+        }
+        if self.form == Form::Full && self.current_mode() == Mode::Reco {
+            self.update_waiting(Duration::from_secs(5));
         }
         let phase = self.phase();
         let level = if matches!(phase, Phase::Recording | Phase::Starting) { self.meter.peak() } else { 0.0 };
@@ -883,6 +925,19 @@ impl MenuWin {
                 "Dual Stage: on\nAI1 filters the session into a recodoo, AI2 (another chat) carries it out\nclick: off (SOLO AI does both, in a visible chat)".into()
             }
             Hit::DualStage => "Dual Stage: off\nSOLO AI files the recodoo, then carries it out itself in a visible chat\nclick: on (AI1 filters, AI2 carries out)".into(),
+            Hit::Ai2 => {
+                let state = if self.ai2 {
+                    "on\nAI2 starts by itself, in a new chat, once AI1 is done\nclick: off (the recodoo waits, its name goes to the clipboard)"
+                } else {
+                    "off\nonce AI1 is done, recodoo-<name> is on the clipboard: any chat you\npaste it into carries it out (or start AI2 from this menu)\nclick: on (AI2 starts by itself, in a new chat)"
+                };
+                let note = if self.dual { "\n(CapsLock+Insert during a recodoo)" } else { "\n(counts only with Dual Stage on: SOLO AI always goes on by itself)" };
+                format!("AI2 at once: {state}{note}")
+            }
+            Hit::Waiting => "Recodoos that AI1 has finished and that AI2 hasn't got yet\nclick: their list".into(),
+            Hit::WaitRow(i) => self.waiting.get(i).map_or(String::new(), |w| util::wrap(&format!("recodoo-{:05}: {}\n{}", w.number, w.title, w.summary), 60)),
+            Hit::WaitCopy(i) => self.waiting.get(i).map_or(String::new(), |w| format!("Copy {}\npasted into any chat, that chat carries it out", handover::name(&w.folder))),
+            Hit::WaitRun(_) => "Start AI2 on it, in a new chat (as its start-ai2.cmd does)".into(),
             Hit::ModelSlider(_) => format!("{whose} model: {}\n(drag, click or scroll)", model.label()),
             Hit::ModelReset(_) => format!("Back to the default model ({})", model.labels.get(model.default).cloned().unwrap_or_default()),
             Hit::EffortSlider(_) => format!("{whose} effort: {}\n(drag, click or scroll)", effort.label()),
@@ -926,7 +981,8 @@ impl MenuWin {
                 Phase::Paused => "Continue".into(),
                 _ => "Pause: no voice or capture until Continue".into(),
             },
-            Hit::Send if reco && self.dual => "Send to AI1 (Esc+Space)\nright-click: send, then AI2 starts by itself".into(),
+            Hit::Send if reco && self.dual && self.ai2 => "Send to AI1 (Esc+Space)\nAI2 starts by itself once AI1 is done".into(),
+            Hit::Send if reco && self.dual => "Send to AI1 (Esc+Space)\nthe recodoo then waits for AI2, its name on the clipboard".into(),
             Hit::Send if reco => "Send to SOLO AI (Esc+Space): it files the recodoo,\nthen carries it out in a visible chat (Dual Stage off)".into(),
             Hit::Send => "Send (Esc+Space)".into(),
             Hit::Widget => {
@@ -939,7 +995,7 @@ impl MenuWin {
                 let (items, acts) = self.rec_items();
                 items.get(i).map(|it| rec_tip(acts.get(i).copied().flatten(), it)).unwrap_or_default()
             }
-            Hit::Panel | Hit::RecPanel => String::new(),
+            Hit::Panel | Hit::RecPanel | Hit::WaitPanel => String::new(),
         }
     }
 
@@ -1061,7 +1117,8 @@ impl MenuWin {
                 let off_project = self.project_open.is_some_and(|i| !matches!(hit, Some(Hit::ProjectItem(_))) && hit != Some(Hit::Project(i)));
                 let off_branch = self.branch_open.is_some_and(|i| !matches!(hit, Some(Hit::BranchItem(_))) && hit != Some(Hit::Branch(i)));
                 let off_rec = self.rec_open && !matches!(hit, Some(Hit::RecItem(_)) | Some(Hit::Recording) | Some(Hit::RecPanel));
-                if off_project || off_branch || off_rec {
+                let off_wait = self.wait_open && !matches!(hit, Some(Hit::Waiting | Hit::WaitRow(_) | Hit::WaitCopy(_) | Hit::WaitRun(_) | Hit::WaitPanel));
+                if off_project || off_branch || off_rec || off_wait {
                     if off_project {
                         self.project_open = None;
                     }
@@ -1071,6 +1128,9 @@ impl MenuWin {
                     if off_rec {
                         self.rec_open = false;
                         self.rec_hover = None;
+                    }
+                    if off_wait {
+                        self.wait_open = false;
                     }
                     self.dirty = true;
                     if hit == Some(Hit::Panel) {
@@ -1118,7 +1178,7 @@ impl MenuWin {
                     return;
                 }
                 if hit.is_some() && hit == pressed {
-                    self.click(hit.unwrap(), right);
+                    self.click(hit.unwrap());
                 }
             }
             Mouse::Wheel(x, y, delta) => {
@@ -1150,6 +1210,13 @@ impl MenuWin {
                         if let Some(b) = items.get(j) {
                             self.set_branch(pair, b.value.clone());
                         }
+                    }
+                    Some(Hit::WaitRow(_) | Hit::WaitCopy(_) | Hit::WaitRun(_) | Hit::WaitPanel) => {
+                        // Another row lies under the pointer then.
+                        self.wheel_on = None;
+                        let shown = self.pic.regions.iter().filter(|r| matches!(r.0, Hit::WaitRow(_))).count();
+                        let most = self.waiting.len().saturating_sub(shown) as i32;
+                        self.wait_scroll = (self.wait_scroll as i32 + step).clamp(0, most) as usize;
                     }
                     _ => {}
                 }
@@ -1187,7 +1254,7 @@ impl MenuWin {
         self.set_pos(slot, model, (f * (n - 1) as f32).round() as usize);
     }
 
-    fn click(&mut self, hit: Hit, right: bool) {
+    fn click(&mut self, hit: Hit) {
         let (running, phase, run_mode) = {
             let sh = self.shared.lock().unwrap();
             (sh.run.mode.is_some(), sh.run.phase, sh.run.mode)
@@ -1216,6 +1283,36 @@ impl MenuWin {
                 self.publish();
                 self.tip_for = Some((Hit::DualStage, Instant::now()));
             }
+            Hit::Ai2 => {
+                if self.dual {
+                    self.set_ai2(!self.ai2);
+                } else {
+                    self.shared.lock().unwrap().flash("AI2 at once counts only with Dual Stage on", 2.0);
+                }
+                self.tip_for = Some((Hit::Ai2, Instant::now()));
+            }
+            Hit::Waiting => {
+                self.wait_open = !self.wait_open;
+                self.wait_scroll = 0;
+                self.project_open = None;
+                self.branch_open = None;
+                self.rec_open = false;
+            }
+            Hit::WaitCopy(i) => {
+                let Some(w) = self.waiting.get(i) else { return };
+                let name = handover::name(&w.folder);
+                let msg = if win::set_clipboard(&name) { format!("On the clipboard: {name}\n(paste it into the chat that is to carry it out)") } else { "The clipboard is in use by another program: try again".into() };
+                self.shared.lock().unwrap().flash(msg, 2.5);
+            }
+            Hit::WaitRun(i) => {
+                let Some(w) = self.waiting.get(i) else { return };
+                let ok = handover::run(&w.folder);
+                util::log(&format!("the menu: AI2 on {}{}", w.folder.display(), if ok { "" } else { ": did not start" }));
+                let msg = if ok { format!("AI2 opens on {} once the keyboard and the mouse rest", w.name) } else { "AI2 did not start (state\\daemon.log)".into() };
+                self.shared.lock().unwrap().flash(msg, 3.0);
+                self.update_waiting(Duration::from_secs(5));
+            }
+            Hit::WaitRow(_) | Hit::WaitPanel => {}
             Hit::Issues => {
                 if self.issues_available() {
                     self.issues = !self.issues;
@@ -1242,6 +1339,7 @@ impl MenuWin {
                 self.rec_hover = None;
                 self.project_open = None;
                 self.branch_open = None;
+                self.wait_open = false;
                 self.rec_refresh();
             }
             Hit::RecItem(i) => {
@@ -1321,7 +1419,7 @@ impl MenuWin {
             Hit::Send => {
                 if running {
                     self.end_edit(false);
-                    let _ = self.tx.send(Action::Send { ai2: right && run_mode == Some(Mode::Reco) });
+                    let _ = self.tx.send(Action::Send);
                 }
             }
             Hit::Timer | Hit::Meter | Hit::Panel | Hit::Grip | Hit::Widget | Hit::ModelSlider(_) | Hit::EffortSlider(_) => {}
@@ -1484,6 +1582,21 @@ impl MenuWin {
     pub fn window_pos(&self) -> (i32, i32) {
         self.pos
     }
+}
+
+/// How long ago, for the list of the recodoos that wait.
+fn age(seconds: f64) -> String {
+    let m = (seconds / 60.0).max(0.0) as u64;
+    match m {
+        0 => "just now".into(),
+        1..=59 => format!("{m} min"),
+        60..=2879 => format!("{} h", m / 60),
+        _ => format!("{} days", m / 1440),
+    }
+}
+
+fn wait_item(w: &Waiting) -> WaitItem {
+    WaitItem { label: w.name.clone(), note: format!("{} · {}", w.project, age(util::now_s() - w.created)) }
 }
 
 /// A Drawdoo option in words (the flash after a switch).

@@ -31,7 +31,7 @@ const OTHERS: &str = "=";
 
 /// Mindoo's names with several words. In files they have hyphens.
 const NAMES: &[&str] = &[
-    "ai1_branch", "ai1_effort", "ai1_model", "ai2_effort", "ai2_model", "auto_ai2", "branch_text", "cached_same", "chat_words",
+    "ai1_branch", "ai1_effort", "ai1_model", "ai2_effort", "ai2_model", "ai2_since", "auto_ai2", "branch_text", "cached_same", "chat_words",
     "checked_out", "drawdoo_info", "duration_s", "foreground_at_start", "image_error", "issues_switch", "list_ms", "lookup_ms",
     "new_branch", "out_dir", "paused_s", "prompt_file", "screen_restarts", "start_local", "text_file", "video_start", "voice_start", "whisper_s", "window_at",
     "work_branch",
@@ -124,6 +124,11 @@ fn own_name(k: String) -> String {
 /// Seconds since 1970 as microseconds.
 pub fn micros(seconds: f64) -> i64 {
     (seconds * 1e6).round() as i64
+}
+
+/// This moment, as files say it.
+pub fn now() -> Value {
+    moment(&util::now_s().into())
 }
 
 /// Seconds since 1970 as files say them.
@@ -754,7 +759,7 @@ mod tests {
             "start": 1798276323.12, "end": 1798276783.5, "project": "CORE_META", "projects": ["CORE", "META"],
             "targets": [{"project": "CORE", "branch": "me/Core:round"}, {"project": "META", "branch": ""}], "cwd": "C:\\Work\\Core",
             "screenshots": ["001.png"], "files": ["log.txt"], "=issues": ["https://github.com/me/Core/issues/7"], "created": 1798276900.5, "name": "round-corners",
-            "session": "2026", "raw": "O:\\raw", "github": {"repos": [{"repo": "me/Core", "issues": [{"number": 7, "url": "https://github.com/me/Core/issues/7"}], "new_branch": "x"}]},
+            "session": "2026", "raw": "O:\\raw", "ai2": "waits", "ai2_since": "2026-12-26T09:22:00Z", "github": {"repos": [{"repo": "me/Core", "issues": [{"number": 7, "url": "https://github.com/me/Core/issues/7"}], "new_branch": "x"}]},
             "chosen": {"targets": [{"project": "CORE", "branch": "me/Core:round"}], "name": "round-corners"}, "triggers": ["summary"], "chat_words": "ok",
             "dual_stage": true, "ai2_model": "opus", "ai2_effort": "max", "ai1": {"account": "b", "model": "opus", "effort": "high"},
         });

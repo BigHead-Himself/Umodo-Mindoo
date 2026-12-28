@@ -1,8 +1,8 @@
 # Mindoo AI2: opens a recodoo (the task file) in a new, visible Claude Code chat named after it.
 #
 # mindoo.exe (rust\src\ai2.rs) runs this in a new tab of the Windows Terminal window with the most tabs: for
-# start-ai2.cmd in each recodoo folder (O:\Mindoos\<PROJECT>[_<PROJECT>...]__<name>, `mindoo.exe ai2 <folder>`), and by
-# itself after a recodoo session sent with the menu's right-click on Send:
+# start-ai2.cmd in each recodoo folder (O:\Mindoos\<PROJECT>[_<PROJECT>...]__<name>, `mindoo.exe ai2 <folder>`), for the
+# menu's list of recodoos that wait for AI2, and by itself after a recodoo session with the menu's "AI2 at once" button on:
 #   wt -w 0 nt -p "PowerShell 7" -d <start> pwsh -NoExit -File ai2.ps1 <recodoo folder> <start>
 # <start>: the folder to work in, or with the setting recodoo/chat-start "default-folder" always the one of
 # recodoo/default-folder (every recodoo chat is then in /resume from that one folder); the prompt then names the folder to
@@ -10,7 +10,8 @@
 # It loads the PowerShell profile (claude-c / claude-b, ~\.claude-accounts.ps1), so the chat is an ordinary one
 # of the user's: a C<N>/B<N> tab, in /resume, named <name> (--name). The account: the one with the most usage
 # left (as the hidden chats choose it). The prompt: the recodoo itself (screenshot links made absolute), or a pointer to
-# it when it is too long for a command line.
+# it when it is too long for a command line. A chat that is open already gets the same from `mindoo.exe recodoo <which>`
+# (rust\src\handover.rs, skills\recodoo): what is added to the prompt here belongs there too.
 param([Parameter(Mandatory)][string]$Folder, [string]$Start)
 
 $Folder = (Resolve-Path -LiteralPath $Folder).Path

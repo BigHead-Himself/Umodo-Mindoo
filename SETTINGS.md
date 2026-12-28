@@ -80,6 +80,7 @@ Claude Code chats without a window. They hear the voice in all modes.
 | `recodoo/whisper-align` | `false` | Whether WhisperX places the words instead. In a test, Whisper's own times were closer. |
 | `recodoo/whisper-timeout-minutes` | `20` | Whisper is stopped after this many minutes. |
 | `recodoo/dual-stage` | `true` | On: AI1, a hidden chat, writes the task down, and AI2, a chat in a window, does it. Off: one AI does both, in a window (`scripts/ai1.ps1`). The menu keeps what was chosen there last. |
+| `recodoo/ai2-at-once` | `false` | With Dual Stage on: whether AI2 starts by itself once AI1 is done. Off: the recodoo waits, and `recodoo-<name>` goes to the clipboard for any chat to take it over. The menu keeps what was chosen there last. |
 | `recodoo/ai1-model` | `"opus"` | The model that writes the task down. The slider in the menu starts here. |
 | `recodoo/ai1-effort` | `"xhigh"` | How hard it thinks. |
 | `recodoo/ai1-timeout-minutes` | `45` | The hidden AI1 is stopped after this many minutes. |

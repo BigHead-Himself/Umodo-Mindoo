@@ -66,6 +66,11 @@ pub fn dual_default() -> bool {
     config::setting_on("recodoo/dual-stage")
 }
 
+/// recodoo's "AI2 at once" button at first (the menu keeps the user's last choice in state\menu.json).
+pub fn ai2_default() -> bool {
+    config::setting_on("recodoo/ai2-at-once")
+}
+
 /// recodoo's Issues button at first (`github/issues`; the menu keeps the user's last choice in state\menu.json).
 pub fn issues_default() -> bool {
     config::setting_on("github/issues")
@@ -93,6 +98,8 @@ pub struct Choice {
     /// recodoo: Dual Stage (AI1 filters, AI2 carries out); false: one AI (SOLO AI in the menu, AI1 in the
     /// processing) does both, in a visible chat, with the model and effort in ai1_model / ai1_effort.
     pub dual: bool,
+    /// recodoo: with Dual Stage, whether AI2 starts by itself once AI1 is done (else the recodoo waits: handover.rs).
+    pub ai2: bool,
     /// recodoo: the Issues switch (requests worth tracking become GitHub issues; github.rs), when the project has a
     /// repository that files them.
     pub issues: bool,

@@ -5,6 +5,7 @@ captures). C:\Anaconda\envs\py312\python.exe menu_test.py <out folder> [mindoo.e
 import ctypes
 import ctypes.wintypes as W
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -87,7 +88,7 @@ def post(cmd):
 
 # Layout at 100 % (menu.rs, 2026-12-04): margin 14, gap 5, the grip bar 16 high on top, the top row 32 high (buttons
 # 48.25 wide with gaps of 5), the line under it with a gap above and below, rows 24 high + 5; recodoo: the Dual
-# Stage | Issues | Screenshots | Recording buttons (as wide as the top row's), then two sections 59 high + 5 (on) or one (off: SOLO
+# Stage | AI2 at once | Issues | Screenshots | Recording buttons (37.6 wide), then two sections 59 high + 5 (on) or one (off: SOLO
 # AI), then a frame per project/branch pair, 30 high + 5, or 59 + 5 with the Branch box, which only a project with a
 # repository has (2026-12-26; its rows 3 px in; with several pairs a remove button 16 wide at its right), the plus
 # button 16 high + 5, and the name. The functions below take the pairs above as a string: r = with a repository, n = not.
@@ -103,8 +104,11 @@ def top(i):
     return M + P + i * 53.25 + 24, TOP_Y
 
 
+DUAL, AI2, ISSUES, SCREENSHOTS, RECORDING = range(5)
+
+
 def toggle(i):
-    return top(i)[0], ROWS_Y + 12
+    return M + P + i * 42.6 + 19, ROWS_Y + 12
 
 
 def project_y(above=''):
@@ -130,20 +134,62 @@ def wheel(x, y, steps):
         time.sleep(0.15)
 
 
+def until(cond, what, secs=10):
+    t0 = time.time()
+    while not cond():
+        assert time.time() - t0 < secs, what
+        time.sleep(0.2)
+
+
 def height():
     l, t, r, b = rect(menu())
     return b - t
 
 
+# The button for the recodoos that wait for AI2, under the row with the time and the microphone, and its list above it
+WAIT_Y = PAIRS_Y + PAIR['n'] + PLUS + 2 * 29 + 12
+
+
+def wait_button(row, rows, which):
+    """The copy or the run button of a row of the list (the newest recodoo is row 0)."""
+    return M + P + {'copy': 161, 'run': 189}[which], WAIT_Y - 12 - 2 - (rows * 32 + 6) + 3 + row * 32 + 16
+
+
+def recodoo(base, n, project, name, ai2='waits'):
+    folder = base / f'{project}__{name}'
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f'recodoo-{n:05}.md').write_text('# A test', encoding='utf-8')
+    (folder / '_.recodoo').write_text(json.dumps({
+        'umodo': 'recodoo/1', 'id': f'recodoo-{n:05}', 'title': f'The test {n}', 'from': '2026-12-26T09:12:03Z', 'task': f'recodoo-{n:05}.md',
+        'places': [{'title': project}], 'mindoo:ai2': ai2, 'mindoo:created': '2026-12-27T21:00:00Z'}), encoding='utf-8')
+    return folder
+
+
+def clipboard(text=None):
+    """The clipboard's text (None: something else is on it), or puts one there."""
+    import win32clipboard as c
+    c.OpenClipboard()
+    try:
+        if text is not None:
+            c.EmptyClipboard()
+            c.SetClipboardText(text, 13)
+        return c.GetClipboardData(13) if c.IsClipboardFormatAvailable(13) else None
+    finally:
+        c.CloseClipboard()
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    base = OUT / 'recodoos'
+    shutil.rmtree(base, ignore_errors=True)
+    base.mkdir()
     # the projects and repositories: settings of the test's own (UMOD-General has no repository, UMOD-Drawdoo has)
     own = OUT / 'settings.json'
     own.write_text(json.dumps({'umodo': 'settings/1', 'of': 'mindoo', 'set': {
         'projects': [{'project': p} for p in ('UMOD-General', 'UMOD-Drawdoo', 'META')],
         'repositories': [{'repository': 'BigHead-Himself/Umodo-Drawdoo', 'project': 'UMOD-Drawdoo', 'folder': 'C:/WORKSPACE/UMOD/apps/drawdoo'}],
     }}), encoding='utf-8')
-    p = subprocess.Popen([str(EXE), '--test'], env=dict(os.environ, MINDOO_SETTINGS=str(own)))
+    p = subprocess.Popen([str(EXE), '--test'], env=dict(os.environ, MINDOO_SETTINGS=str(own), MINDOO_SET_RECODOO_FOLDER=base.as_posix()))
     PID[0] = p.pid
     state = ROOT / 'state-test' / 'menu.json'
     state.unlink(missing_ok=True)           # Dual Stage starts as it comes (on)
@@ -161,13 +207,20 @@ def main():
         click(*top(2))                       # recodoo
         shot('2-recodoo-dual')
         h_dual = height()
-        click(*toggle(0))                    # Dual Stage: off (SOLO AI)
+        click(*toggle(DUAL))                    # Dual Stage: off (SOLO AI)
         shot('2b-recodoo-single')
         h_single = height()
         assert h_tidy < h_single < h_dual, f'heights tidydoo {h_tidy} < single {h_single} < dual {h_dual}'
         assert '"dual":false' in state.read_text().replace(' ', ''), 'Dual Stage off kept in menu.json'
-        click(*toggle(0))                    # on again
+        click(*toggle(AI2))                  # dim without Dual Stage
+        assert '"ai2":true' not in state.read_text().replace(' ', ''), 'AI2 at once stays off without Dual Stage'
+        click(*toggle(DUAL))                    # on again
         assert height() == h_dual, 'Dual Stage on again'
+        click(*toggle(AI2))
+        assert '"ai2":true' in state.read_text().replace(' ', ''), 'AI2 at once kept in menu.json'
+        shot('2c-ai2-at-once')
+        click(*toggle(AI2))
+        assert '"ai2":false' in state.read_text().replace(' ', ''), 'AI2 at once off again'
         click(110, GRIP_Y)                   # a click on the grip: nothing changes
         assert height() == h_dual and u.IsWindowVisible(menu()), 'the grip does nothing on a click'
         # the project box: after the buttons' row and the two sections
@@ -178,10 +231,10 @@ def main():
         shot('4-project-chosen')
         assert height() == h_dual, 'AUTO and a project without a repository: no Branch box'
         # Issues starts off (github/issues); UMOD-General has no GitHub repository: a click changes nothing
-        click(*toggle(1))
+        click(*toggle(ISSUES))
         time.sleep(0.3)
         assert '"issues":false' in state.read_text().replace(' ', ''), 'Issues stays off without a repository'
-        click(*toggle(2))                    # Screenshots: only with Issues on
+        click(*toggle(SCREENSHOTS))                    # Screenshots: only with Issues on
         time.sleep(0.3)
         assert '"screenshots":false' in state.read_text().replace(' ', ''), 'Screenshots stays off without Issues'
         click(110, y_proj)                   # the project list again: UMOD-Drawdoo (the third item)
@@ -191,10 +244,10 @@ def main():
         tall = lambda pairs: h_dual + (sum(PAIR[p] for p in pairs) - PAIR['n']) * s     # the height with these pairs
         fits = lambda pairs: abs(height() - tall(pairs)) <= 2
         assert fits('r'), f'the Branch box comes with a repository: {h_dual} -> {height()}'
-        click(*toggle(1))                    # Issues on (UMOD-Drawdoo has a repository)
+        click(*toggle(ISSUES))                    # Issues on (UMOD-Drawdoo has a repository)
         time.sleep(0.3)
         assert '"issues":true' in state.read_text().replace(' ', ''), 'Issues on kept in menu.json'
-        click(*toggle(2))                    # Screenshots on
+        click(*toggle(SCREENSHOTS))                    # Screenshots on
         time.sleep(0.3)
         assert '"screenshots":true' in state.read_text().replace(' ', ''), 'Screenshots on kept in menu.json'
         shot('4b-issues-screenshots-on')
@@ -246,6 +299,32 @@ def main():
         click(110, y_proj + 24 + 3)
         time.sleep(0.2)
         assert height() == h_dual, 'no Branch box for AUTO'
+        # Recodoos that wait for AI2: no button without one; it comes and goes while the menu is open
+        s = u.GetDpiForWindow(menu()) / 96
+        taller = lambda: abs(height() - h_dual - 29 * s) <= 2
+        recodoo(base, 3, 'META', 'done-already', 'started')
+        a, b = recodoo(base, 11, 'UMOD-Core', 'tiling-demo-plus-bullets'), recodoo(base, 12, 'META', 'notes')
+        until(taller, 'the button comes with the first recodoos that wait')
+        shot('4j-two-wait')
+        click(110, WAIT_Y)
+        shot('4k-their-list')
+        before = clipboard()
+        if before is None:
+            print('SKIPPED: copying (the clipboard holds something else than text)')
+        else:
+            click(*wait_button(1, 2, 'copy'))
+            got = clipboard()
+            clipboard(before)
+            assert got == 'recodoo-UMOD-Core__tiling-demo-plus-bullets', f'copied: {got}'
+        shot('4l-copied')
+        assert taller(), 'copying does not take it out of the list'
+        recodoo(base, 12, 'META', 'notes', 'taken')
+        time.sleep(6)
+        shot('4m-one-waits')
+        assert taller(), 'the other one still waits'
+        shutil.rmtree(a)
+        until(lambda: height() == h_dual, 'the button goes with the last one')
+        shot('4n-none-waits')
         click(*top(3))                       # the eye: reduced
         shot('5-widget')
         l, t, r, b = rect(menu())

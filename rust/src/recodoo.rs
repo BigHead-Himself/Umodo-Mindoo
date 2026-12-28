@@ -8,7 +8,7 @@
 //! goes. Pauses are listed in _.recodoo.
 //! Off: the voice stops, then the capture; once the last chat has handed in its transcript the processing (Whisper,
 //! timeline, frames, the move to O:, AI1, the recodoo folder) runs as a process of its own.
-//! The menu's choices (project/branch pairs, name, Dual Stage, AI1's and AI2's models and efforts) and the selection at the
+//! The menu's choices (project/branch pairs, name, Dual Stage, AI2 at once, AI1's and AI2's models and efforts) and the selection at the
 //! start go into _.recodoo and selection.*.
 
 use std::io::Write;
@@ -71,7 +71,6 @@ pub struct RecoView {
     pub rec_start: Option<Instant>,
     pub paused_total: Duration,
     pub paused_since: Option<Instant>,
-    pub auto_ai2: bool,
 }
 
 pub struct Recodoo {
@@ -131,7 +130,6 @@ impl Recodoo {
             rec_start: Some(s.t0),
             paused_total: s.paused_total,
             paused_since: s.paused_since,
-            auto_ai2: s.auto_ai2,
         })
     }
 
@@ -153,32 +151,14 @@ impl Recodoo {
         }
     }
 
-    pub fn set_auto_ai2(&mut self, on: bool) {
-        if let Some(s) = &mut self.s {
-            s.auto_ai2 = on;
-            let id = s.id.clone();
-            update_json(s, |j| {
-                j.insert("auto_ai2".into(), on.into());
-            });
-            util::log(&format!("recodoo {id}: AI2 by itself {}", if on { "on" } else { "off" }));
-        }
-    }
-
-    /// CapsLock & Insert: whether AI2 starts by itself once AI1 is done.
-    pub fn toggle_ai2(&mut self) -> String {
-        let on = !self.s.as_ref().is_some_and(|s| s.auto_ai2);
-        self.set_auto_ai2(on);
-        if on {
-            "🧠⚡ recodoo: AI2 will start by itself once AI1 is done".into()
-        } else {
-            "🧠 recodoo: AI2 won't start by itself (start-ai2.cmd in the recodoo's folder)".into()
-        }
-    }
-
     /// The menu's choices: the project/branch pairs (AUTO = AI1 chooses), name ("" = AI1 chooses), Dual Stage (off: AI1 carries the
-    /// recodoo out itself, in a visible chat), AI1's and AI2's models and efforts.
+    /// recodoo out itself, in a visible chat), AI2 at once, AI1's and AI2's models and efforts.
     pub fn set_choice(&mut self, c: &Choice) {
-        let Some(s) = &self.s else { return };
+        let Some(s) = &mut self.s else { return };
+        if s.auto_ai2 != c.ai2 {
+            s.auto_ai2 = c.ai2;
+            util::log(&format!("recodoo {}: AI2 by itself {}", s.id, if c.ai2 { "on" } else { "off" }));
+        }
         let or = |v: &str, d: String| if v.is_empty() { d } else { v.to_string() };
         let model = or(&c.model, Mode::Reco.default_model());
         let effort = or(&c.effort, Mode::Reco.default_effort());
@@ -193,13 +173,14 @@ impl Recodoo {
             j.insert("ai1_model".into(), ai1_model.into());
             j.insert("ai1_effort".into(), ai1_effort.into());
             j.insert("dual_stage".into(), c.dual.into());
+            j.insert("auto_ai2".into(), c.ai2.into());
             // GitHub (github.rs): the Issues and Screenshots buttons
             j.insert("issues".into(), c.issues.into());
             j.insert("screenshots".into(), c.screenshots.into());
         });
     }
 
-    pub fn start(&mut self, pool: &mut Pool, ctx: Option<Context>, choice: &Choice, auto_ai2: bool) -> Result<String, String> {
+    pub fn start(&mut self, pool: &mut Pool, ctx: Option<Context>, choice: &Choice) -> Result<String, String> {
         if self.s.is_some() {
             return Err("the last session is still finishing, try again in a moment".into());
         }
@@ -214,7 +195,7 @@ impl Recodoo {
             "id": sid, "status": "recording", "start": start, "start_local": t.stamp(),
             "staging": staging.display().to_string(), "raw": raw.display().to_string(), "monitors": win::monitors(),
             "foreground_at_start": {"title": win::title(fg), "app": win::window_exe(fg)},
-            "auto_ai2": auto_ai2, "pauses": [], "daemon": "rust",
+            "pauses": [], "daemon": "rust",
         });
         if let Some(c) = ctx.filter(|c| !c.is_empty()) {
             let img = c.dib.as_ref().and_then(|d| {
@@ -233,7 +214,7 @@ impl Recodoo {
         std::thread::spawn(move || crate::github::write_snapshot(&snap_dir));
         let mut cmd = helper_command("capture", &staging);
         let cap = win::spawn(&mut cmd, false).map_err(|e| format!("the capture did not start ({e})"))?;
-        util::log(&format!("recodoo {sid}: on (capture {}){}", cap.id(), if auto_ai2 { ", AI2 by itself afterwards" } else { "" }));
+        util::log(&format!("recodoo {sid}: on (capture {})", cap.id()));
         self.s = Some(Session {
             id: sid,
             dir: staging,
@@ -247,7 +228,7 @@ impl Recodoo {
             chunk: 0,
             chats: Vec::new(),
             stop_t: Instant::now(),
-            auto_ai2,
+            auto_ai2: false,
             cancel: false,
             discard: false,
             paused_total: Duration::ZERO,
@@ -257,10 +238,10 @@ impl Recodoo {
         self.voice_start(pool);
         Ok(format!(
             "{} recodoo on: voice, screen, input, windows…{}\nEsc+Space: stop · CapsLock+Delete: cancel",
-            if auto_ai2 && choice.dual { "🧠⚡" } else { "🧠" },
+            if choice.ai2 { "🧠⚡" } else { "🧠" },
             if !choice.dual {
                 " (single stage: SOLO AI carries it out)"
-            } else if auto_ai2 {
+            } else if choice.ai2 {
                 " then AI2 by itself"
             } else {
                 ""
@@ -487,6 +468,9 @@ impl Recodoo {
             })
             .collect();
         names.sort();
+        if !names.is_empty() {
+            crate::handover::refresh(Duration::ZERO); // one may wait for AI2 now
+        }
         for p in names {
             let j = util::read_json(&p).unwrap_or_default();
             let _ = std::fs::remove_file(&p);

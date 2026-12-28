@@ -22,8 +22,9 @@
 //!    the highest ever given, kept in O:\Mindoos\.last-recodoo-number), screenshots\, AI1's other files,
 //!    _.recodoo, start-ai2.cmd (double-click: AI2, a visible chat named <name>), and "raw stream.lnk"; a balloon
 //!    says it's ready. The project and name chosen in Mindoo's menu (the session's _.recodoo) win over AI1's.
-//! 9. A session sent with the menu's right-click on Send (the session's _.recodoo mindoo:auto-ai2): AI2 starts on it by itself
-//!    (ai2.rs: a new tab in the Windows Terminal window with the most tabs, the focus left where it is)
+//! 9. With the menu's "AI2 at once" button on (the session's _.recodoo mindoo:auto-ai2): AI2 starts on it by itself
+//!    (ai2.rs: a new tab in the Windows Terminal window with the most tabs, the focus left where it is). Off: recodoo-<the
+//!    folder's name> goes to the clipboard, for any chat to take it over, and it waits in the menu's list (handover.rs)
 //!
 //! Dual Stage off in the menu (the session's _.recodoo has one AI that does both, 2026-12-02): no hidden AI1 and no AI2.
 //! Steps 7-9 become one visible chat (scripts\ai1.ps1 in a new tab, as AI2's; the menu's AI1 model and effort): it writes recodoo.md
@@ -41,7 +42,7 @@ use serde_json::{Map, Value, json};
 
 use crate::util::{cut, show, truthy};
 use crate::words::{fmt_t, match_words, norm};
-use crate::{accounts, ai2, behind, config, drawdoo, files, github, screen, targets, util, win};
+use crate::{accounts, ai2, behind, config, drawdoo, files, github, handover, screen, targets, util, win};
 
 /// Drawdoo operations that change what is drawn (a frame is taken once each is done)
 const DRAWN: [&str; 20] = [
@@ -1945,10 +1946,11 @@ pub fn main(args: &[String]) -> i32 {
             let cwd = meta["cwd"].as_str().map(String::from).unwrap_or_else(|| config::setting_folder("recodoo/default-folder"));
             let log = |w: &str| s.log(w);
             let where_ = ai2::launch(&folder, &config::chat_start_dir(&cwd), &log, None, false);
+            handover::mark(&folder, if where_.is_empty() { handover::WAITS } else { handover::STARTED });
             if where_.is_empty() {
                 notify(
                     &format!("Recodoo ready: {fname} (AI2 did not start)"),
-                    &format!("recodoo-{num:05}: {title} — double-click start-ai2.cmd to hand it to AI2"),
+                    &format!("recodoo-{num:05}: {title} — start AI2 from Mindoo's menu or with start-ai2.cmd"),
                     Some(&folder),
                 );
             } else {
@@ -1956,9 +1958,14 @@ pub fn main(args: &[String]) -> i32 {
             }
             return 0;
         }
+        // It waits for AI2: any chat that gets this name, or a new one from the menu's list or start-ai2.cmd.
+        handover::mark(&folder, handover::WAITS);
+        let paste = handover::name(&folder);
+        let copied = win::set_clipboard(&paste);
+        s.log(&format!("it waits for AI2; {paste} {}", if copied { "is on the clipboard" } else { "could not be copied" }));
         notify(
-            &format!("Recodoo ready: {fname}"),
-            &format!("recodoo-{num:05}: {title} — double-click start-ai2.cmd to hand it to AI2"),
+            &format!("Recodoo ready{}: {fname}", if copied { ", copied" } else { "" }),
+            &format!("recodoo-{num:05}: {title} — {} or start AI2 from Mindoo's menu", if copied { "paste it into any chat," } else { "copy its name" }),
             Some(&folder),
         );
         0

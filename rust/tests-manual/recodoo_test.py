@@ -81,6 +81,11 @@ def main():
         print('session', sess.name)
         a = wait(lambda: (voice_chats(sess.name) or [None])[0], 30, 'voice chunk 1')
         print('voice chunk 1 in', a)
+        # CapsLock & Insert: the menu's AI2 at once button, there and back
+        for on in (True, False):
+            post(15)
+            wait(lambda: recodoo(sess).get('mindoo:auto-ai2', False) is on, 5, f'AI2 at once {on} in the session')
+        print('AI2 at once: on and off again')
         (STATE / f'{a}.submit').write_text('this is a test of the recodoo pause, nothing to do', encoding='utf-8')
         time.sleep(3)
         post(19)  # pause

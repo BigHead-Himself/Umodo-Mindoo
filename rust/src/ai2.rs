@@ -1,6 +1,6 @@
 //! AI2: a recodoo opened in a new, visible Claude Code chat (as python\recodoo\ai2.py and recodoo_ai2.pyw).
 //!
-//! By itself (a recodoo session sent with the menu's right-click on Send): once AI1 has written the recodoo, it opens
+//! By itself (a recodoo session with the menu's "AI2 at once" button on): once AI1 has written the recodoo, it opens
 //! in a new tab of the Windows Terminal window with the most tabs, without taking the focus from whatever the user is
 //! doing. Windows Terminal brings a window to the front whenever a tab opens in it, and `wt -w 0 nt` opens the tab in
 //! the Terminal window used last. So: wait until the keyboard has rested 1.5 s (keys typed meanwhile would land in
@@ -13,7 +13,10 @@
 //! window, but brought to the front and left there. It used to run `wt -w 0 nt` itself, which crashed Windows
 //! Terminal (2026-11-28, every tab closed): the .cmd's own console opens in Terminal, and "the window used last" was
 //! that window, closing as the .cmd ended. So the tab opens only once the .cmd's window is gone, in a window chosen
-//! here. Log: state\ai2.log.
+//! here. The menu's list of recodoos that wait for AI2 runs `mindoo ai2 <folder> --menu`: the same, without a .cmd to wait
+//! for. Log: state\ai2.log.
+//!
+//! No recodoo needs a chat opened here: any chat can take it over (handover.rs).
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -24,7 +27,7 @@ use windows_sys::Win32::Foundation as F;
 use windows_sys::Win32::System::Threading as T;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::{config, files, trust, util, win};
+use crate::{config, files, handover, trust, util, win};
 
 const WT_CLASS: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 
@@ -244,8 +247,8 @@ fn wait_for_parent(limit: Duration) {
     }
 }
 
-/// mindoo ai2 <recodoo folder> [--script <test .ps1>] [--no-focus]: start-ai2.cmd's launcher (focus: the new tab
-/// stays in front; --no-focus, for tests: as after a session sent with a right-click, the focus goes back).
+/// mindoo ai2 <recodoo folder> [--script <test .ps1>] [--no-focus] [--menu]: start-ai2.cmd's launcher, and the menu's
+/// (--menu). Focus: the new tab stays in front; --no-focus, for tests: as when AI2 starts by itself, the focus goes back.
 /// mindoo ai2 --probe: only logs the Terminal windows and their tabs (state\ai2.log).
 pub fn main(args: &[String]) -> i32 {
     let mut args = args.to_vec();
@@ -264,27 +267,37 @@ pub fn main(args: &[String]) -> i32 {
         return 0;
     }
     let focus = !args.iter().any(|a| a == "--no-focus");
-    args.retain(|a| a != "--no-focus");
+    let who = if args.iter().any(|a| a == "--menu") { "the menu" } else { "start-ai2.cmd" };
+    args.retain(|a| a != "--no-focus" && a != "--menu");
     let Some(f) = args.first() else { return 2 };
     // "%~dp0." (the .cmd's folder): GetFullPathName drops the "\."
     let folder = std::path::absolute(f).unwrap_or_else(|_| PathBuf::from(f));
     win::dpi_aware();
-    say(&format!("start-ai2.cmd: {}", folder.display()));
+    say(&format!("{who}: {}", folder.display()));
     let res = (|| -> Result<String, String> {
         let info = files::recodoo(&folder).ok_or_else(|| format!("no _.recodoo in {}", folder.display()))?;
-        wait_for_parent(Duration::from_secs(10));
-        settle_windows(&say, Duration::from_secs(4));
-        Ok(launch(&folder, &config::chat_start_dir(info["cwd"].as_str().unwrap_or("")), &say, script.as_deref(), focus))
+        if who != "the menu" {
+            wait_for_parent(Duration::from_secs(10));
+            settle_windows(&say, Duration::from_secs(4));
+        }
+        let where_ = launch(&folder, &config::chat_start_dir(info["cwd"].as_str().unwrap_or("")), &say, script.as_deref(), focus);
+        if where_.is_empty() {
+            return Err("no tab of Windows Terminal could be opened".into());
+        }
+        if script.is_none() {
+            handover::mark(&folder, handover::STARTED);
+        }
+        Ok(where_)
     })();
     match res {
         Ok(where_) => {
-            say(&format!("start-ai2.cmd: AI2 in {}", if where_.is_empty() { "nothing" } else { &where_ }));
+            say(&format!("{who}: AI2 in {where_}"));
             0
         }
         Err(e) => {
-            say(&format!("start-ai2.cmd failed: {e}"));
+            say(&format!("{who}: failed: {e}"));
             let text = win::wide(&format!("AI2 didn't start for {}:\n{e}\n\nLog: state\\ai2.log", folder.display()));
-            let title = win::wide("Mindoo: start-ai2.cmd");
+            let title = win::wide(&format!("Mindoo: {who}"));
             unsafe { W::MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), W::MB_ICONERROR | W::MB_TOPMOST) };
             1
         }

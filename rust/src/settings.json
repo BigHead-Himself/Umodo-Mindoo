@@ -29,6 +29,7 @@
     "recodoo/whisper-align": false,
     "recodoo/whisper-timeout-minutes": 20,
     "recodoo/dual-stage": true,
+    "recodoo/ai2-at-once": false,
     "recodoo/ai1-model": "opus",
     "recodoo/ai1-effort": "xhigh",
     "recodoo/ai1-timeout-minutes": 45,

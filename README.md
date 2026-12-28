@@ -46,9 +46,10 @@ and everything that is recorded `track/1` (`*.tcore`: a line of JSON per record)
 | **CapsLock & LAlt** | Starts **recodoo** at once, with the reduced widget |
 | **Esc & Space** | While one runs (or is paused): send it. A recodoo session goes on to AI1. (Was CapsLock & vkC0, which types # again.) Since 2026-12-04 Mindoo's own keyboard hook (`escspace.rs`, set at each start, so before AutoHotkey's): Esc is held back while a mode runs, Space with it sends, Esc alone reaches the program when let go. AutoHotkey's `#If S2T_RecordingAny()` hotkey stays, for when AutoHotkey's hook is first (a reload during a dictation). |
 | **CapsLock & Delete** | While one runs: cancel. Nothing is sent and the Obsidian marker comes out. |
-| **CapsLock & Insert** | During recodoo: AI2 by itself on / off. A tooltip says which. |
+| **CapsLock & Insert** | During recodoo: the menu's AI2 at once button on / off. A tooltip says which. |
 
-CapsLock & RAlt is gone: a **right-click on the menu's Send** during a recodoo sends it and starts AI2 right after AI1.
+CapsLock & RAlt is gone, and so is the right-click on the menu's Send (2026-12-28): the menu's **AI2 at once** button says
+whether AI2 starts right after AI1.
 
 **The selection is context.** Before a mode starts, what is selected in the window in front is copied (Ctrl+C, once the
 start keys are let go; in terminals it is read through UI Automation instead, because Ctrl+C would reach the program).
@@ -65,7 +66,7 @@ clipboard is put back. The settings `selection/…` say which programs do that.
   right-click it for the menu again; its border: mint recording, amber starting or paused).
 - Model and effort sliders (drag, click or scroll; the arrow button: back to the default): for tidydoo and markodoo
   the model that writes the result. Where they start: the settings `tidydoo/model`, `markodoo/model`, ….
-- recodoo: a row of three on/off buttons, icons only, a row high (2026-12-04; switches with titles before): an
+- recodoo: a row of on/off buttons, icons only, a row high (2026-12-04; switches with titles before): an
   on button shines orange (OKLCH 0.75 / 0.16 / 60°, `#f6922e`) as the chosen mode's button does in its colour. Their
   last positions are kept in `state\menu.json`.
   - **Dual Stage** (two boxes and an arrow; first position `recodoo/dual-stage`). On: two framed sections,
@@ -73,13 +74,16 @@ clipboard is put back. The settings `selection/…` say which programs do that.
     edge), each with its model and effort sliders: AI1 filters the session into a recodoo, AI2 carries it out. Off:
     only the mint section, titled **SOLO AI**, with AI2's sliders: one AI files the recodoo and carries it out in a
     visible chat (see recodoo below), with that model and effort (the processing calls it AI1).
+  - **AI2 at once** (a bolt; 2026-12-28; first `recodoo/ai2-at-once`, off). On: AI2 starts by itself, in a new chat, once
+    AI1 is done. Off: the recodoo waits, and `recodoo-<PROJECT>__<name>` goes to the clipboard: any chat it is pasted
+    into carries it out (see AI2 below). Dimmed unless Dual Stage is on.
   - **Issues** (GitHub's issue mark; first `github/issues`, off). On: AI1 picks the requests worth tracking and
     Mindoo files them as GitHub issues, and recodoo.md takes the GitHub layout (see recodoo below). Dimmed when none
     of the projects has a GitHub repository that files issues (the setting `repositories`).
   - **Screenshots** (a camera; first `github/screenshots`, off). On: the issues carry the
     recodoo's screenshots. Off: Mindoo takes them out of what it files, recodoo.md says "(omitted from GitHub)" under
     each one, and AI1 describes them in words. Dimmed unless Issues is on.
-  - **Recording** (a record mark, the fourth; 2026-12-04): a pop-up of what screen recordings show, with the same
+  - **Recording** (a record mark, the last one; 2026-12-04): a pop-up of what screen recordings show, with the same
     settings and nesting as Drawdoo's F6 menu: Record Mindoo (Mindoo's widgets, this menu, the widget and its
     tooltips, in every recorder or none: `recorded.rs`, state\recording.json, off by default as before), Record
     Drawdoo, then what is recorded from Drawdoo (objects, widgets, magnifier), what Drawdoo's magnifier shows and
@@ -103,7 +107,12 @@ clipboard is put back. The settings `selection/…` say which programs do that.
     project gets another project the task also works on; when there is none, AI1 leaves that pair out.
 - recodoo only: the name (empty = AI1 chooses; click, type, Enter). The pairs and the name belong to one recodoo.
 - The recording time and the microphone's level.
-- Quit (nothing records) / Cancel (two clicks), Start / Pause / Continue, Send (right-click: AI2 right after AI1).
+- recodoo only, and only while there are any (2026-12-28): **"2 recodoos wait for AI2"**, as wide as the row above. A click
+  opens their list above it, the newest on top (the wheel scrolls a long one): each with its name, project and age, a
+  button that copies `recodoo-<PROJECT>__<name>`, and one that starts AI2 on it as its `start-ai2.cmd` does. A recodoo
+  leaves the list once AI2 has started on it, a chat has taken it over, or its folder is gone; copying alone doesn't
+  take it out.
+- Quit (nothing records) / Cancel (two clicks), Start / Pause / Continue, Send.
   Pause stops the voice (dictation: the part so far is kept and joined to what follows; recodoo: a voice chunk ends
   and the session's `pause` file pauses the capture: no input, windows or clipboard logged, and the screen and
   microphone recordings stop; they start again as new segments, merged at the end with the paused time left out
@@ -151,7 +160,7 @@ clipboard is put back. The settings `selection/…` say which programs do that.
   effort, which are AI2's sliders).
   It writes recodoo.md and _.recodoo as the hidden AI1 does, files them with `bin\mindoo.exe process --file <raw>`
   (the same recodoo folder, number, screenshots and start-ai2.cmd; balloon `Recodoo filed`), and then carries the
-  task out itself in that chat. Right-click on Send and CapsLock & Insert have nothing to do then.
+  task out itself in that chat. The AI2 at once button and CapsLock & Insert have nothing to do then.
 - **Your own words** (2026-12-02), in your settings, outside Mindoo's folder so sharing Mindoo never shares them:
   - `triggers` (each with `said`, `means`, `command`): spoken **trigger words**. AI1's prompt lists them
     (`{{TRIGGERS}}` in recodoo-ai1.md); when one is said as an instruction, AI1 puts its name under `mindoo:triggers`
@@ -214,9 +223,17 @@ clipboard is put back. The settings `selection/…` say which programs do that.
   - **Double-click `start-ai2.cmd`** there to hand the task to AI2: a new, visible Claude Code chat named
     `<name>`, in a new tab of the Terminal window with the most tabs, brought to the front (a second or two
     after the double-click: the .cmd's own window closes first).
-  - Or, after a right-click on the menu's Send (or CapsLock & Insert during the session), AI2 starts by itself. It opens in a
+  - Or click the run button in the menu's list of recodoos that wait for AI2: the same.
+  - Or, with the menu's AI2 at once button on (or CapsLock & Insert during the session), AI2 starts by itself. It opens in a
     new tab of the Terminal window with the most tabs. The window comes up for a moment, after 1.5 s without
     a key press; the focus goes back where it was, and the tab selected there before stays selected.
+  - Or **any chat that is open already** (2026-12-28; `rust\src\handover.rs`): paste `recodoo-<PROJECT>__<name>` into it (on
+    the clipboard when AI1 is done, or copied from the menu's list), or say it in plain words ("do recodoo 12", "carry
+    out the last recodoo", "the one about the tiling demo"). The skill `recodoo` (`skills\recodoo`, linked into both
+    accounts' skills by install.ps1) runs `mindoo.exe recodoo <which>`, which prints what a new chat would be told (the
+    task's file, its screenshots, the folder to work in, the trigger words' commands, `recodoo/chat-words`) and marks
+    the recodoo as taken. The chat keeps its own model and effort, and hooks don't see `recodoo/chat-words` there: type
+    such a word beside the recodoo's name.
 - Captured: voice (hidden chats, as dictation: the polished text), the microphone itself (`voice.flac`, every
   sample), the screen with the mouse pointer (10 fps video), pointer positions, clicks (with the UI element
   under them), keys and the text typed, the window in front, browser addresses, File Explorer's folder and
@@ -292,6 +309,8 @@ subcommands for the processes a recodoo session needs:
 | `mindoo.exe process --file <raw session>` | The single-stage AI1 files its recodoo (the folder; prints its paths) |
 | `mindoo.exe process --start-ai2 <folder>...` | `start-ai2.cmd` written again from `_.recodoo` |
 | `mindoo.exe ai2 <folder> [--script x.ps1] [--no-focus]` / `ai2 --probe` | AI2 on a recodoo: what `start-ai2.cmd` runs (`ai2.rs`) |
+| `mindoo.exe recodoo` | The recodoos that wait for AI2 (`handover.rs`) |
+| `mindoo.exe recodoo <which>` | An open chat takes one over: `recodoo-<PROJECT>__<name>`, a folder, a number, `last` or words of its name or title. Exit 1: none is like that; 3: several are |
 | `mindoo.exe gh repos \| branches <P> \| issues --repo <r> \| env \| post <drafts.json> [--yes] [--checked] \| done ... \| post-recodoo <folder> \| drafts <folder>` | GitHub (`github.rs`): your repositories, the Branch list, open issues, the environment line, filing issues (the gh-i skill's drafts; exit 5 and nothing filed while a text names this PC's paths or "the user", unless `--checked`), closing them with the commits, filing a recodoo's drafted issues, writing a recodoo's issues.md without filing |
 | `mindoo.exe shot <dir> [scale]` | The menu's pictures as PNGs, to check its look |
 
@@ -301,7 +320,7 @@ subcommands for the processes a recodoo session needs:
     on top, never takes the focus except while the name is typed, kept out of screen recordings), the tooltips
     (`tooltip.rs`: AutoHotkey's ToolTip control, click-through, kept out of recordings) and a tray balloon.
   - The controller thread (`controller.rs`) owns what runs. Commands: 0 hello, 11 tidydoo, 12 markodoo, 13 recodoo
-    (they only start one, with the reduced widget), 14 recodoo + AI2, 16 send, 2 cancel, 15 AI2 by itself on / off,
+    (they only start one, with the reduced widget), 14 recodoo with AI2 at once on, 16 send, 2 cancel, 15 AI2 at once on / off,
     17 the menu, 18 the start key let go (the selection is copied then), 19 pause / continue, 9 quit (1 and 3, old,
     mean 11 and 13). It posts its state back (0x8532: bits 1 a dictation records or is paused, 2 a recodoo
     session is on, 4 a mode is starting), which Master's `#If S2T_RecordingAny()` / `S2T_RecodooOn()` read.
@@ -394,7 +413,9 @@ subcommands for the processes a recodoo session needs:
   6b. GitHub (`github::after_folder`, with Issues on or a branch chosen): `mindoo:github` in _.recodoo, the issues
      filed or drafted, the recodoo's GitHub section (see recodoo above).
   7. If the session's `_.recodoo` says `mindoo:auto-ai2`, AI2 starts on the recodoo (`ai2.rs`, running the same `scripts\ai2.ps1`
-     as `start-ai2.cmd`). If AI1 failed, there is no recodoo and AI2 doesn't start.
+     as `start-ai2.cmd`). If AI1 failed, there is no recodoo and AI2 doesn't start. Otherwise the recodoo's name goes to
+     the clipboard and its `_.recodoo` says `"mindoo:ai2": "waits"`: that is what the menu lists. It becomes `"started"` or
+     `"taken"`, with the time in `mindoo:ai2-since` (`handover.rs`).
   - With one AI that does both, steps 5-7 are instead: `<raw>\ai1-prompt.md` (the same
     `recodoo-ai1.md`, with `prompts\recodoo-stages.md`'s single-stage opening and ending: write, file, then carry
     out) is written, what the chat is to be goes under `mindoo:chat` into the session's `_.recodoo` (account, model,
@@ -453,11 +474,12 @@ In the installed folder (`%LOCALAPPDATA%\Umodo\Mindoo`) unless said; the reposit
 | --- | --- |
 | `bin\mindoo.exe` | The program (installed by `install.ps1` in the repository, which asks the running daemon to quit, copies the files below and starts the new one) |
 | `install.ps1` | (repository) Build + install: `pwsh -File install.ps1 [-NoBuild] [-NoStart] [-Dest <folder>]` |
-| `rust\src\` | Its code: `main.rs`, `controller.rs`, `ui.rs`, `menu.rs`, `menuwin.rs`, `tooltip.rs`, `meter.rs`, `selection.rs`, `chats.rs`, `hold.rs`, `deliver.rs`, `obsidian.rs`, `accounts.rs`, `config.rs`, `modes.rs`, `shared.rs`, `util.rs`, `win.rs`; recodoo: `recodoo.rs`, `capture.rs`, `screen.rs`, `uia.rs`, `explorer.rs`, `drawdoo.rs`, `process.rs`, `targets.rs`, `github.rs`, `words.rs`, `ai2.rs`, `trust.rs` |
-| `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`menu_test.py`, `recodoo_test.py`, `capture_test.py`, `behind_test.py`, `runaway_test.py`; `chats_test.ps1`: what the visible chats are started with; `mod_test.mjs`: the chats' mod) |
+| `rust\src\` | Its code: `main.rs`, `controller.rs`, `ui.rs`, `menu.rs`, `menuwin.rs`, `tooltip.rs`, `meter.rs`, `selection.rs`, `chats.rs`, `hold.rs`, `deliver.rs`, `obsidian.rs`, `accounts.rs`, `config.rs`, `modes.rs`, `shared.rs`, `util.rs`, `win.rs`; recodoo: `recodoo.rs`, `capture.rs`, `screen.rs`, `uia.rs`, `explorer.rs`, `drawdoo.rs`, `process.rs`, `targets.rs`, `github.rs`, `words.rs`, `ai2.rs`, `handover.rs`, `trust.rs` |
+| `rust\PLAN.md` | The port's plan and status; `rust\tests-manual\` the manual tests (`menu_test.py`, `recodoo_test.py`, `capture_test.py`, `behind_test.py`, `runaway_test.py`; `chats_test.ps1`: what the visible chats are started with; `handover_test.ps1`: a recodoo from AI1 to an open chat; `mod_test.mjs`: the chats' mod) |
 | `python\recodoo_words.pyw`, `python\recodoo\words.py` | Whisper's word times, the one Python part (`C:\Anaconda\envs\py312`) |
 | `scripts\ai2.ps1` | AI2's chat (account, model, effort, name, prompt) |
 | `scripts\ai1.ps1` | The single-stage AI1's chat (Dual Stage off; `mindoo:chat` in `<raw>\_.recodoo` says what it is to be) |
+| `skills\recodoo\SKILL.md` | Tells an open chat how to take a recodoo over; linked into `~\.claude-c\skills` and `~\.claude-b\skills` |
 | `SETTINGS.md` | Every setting, what it is for, and how it comes |
 | `settings.json` | The chats' `--settings` (voice, notifications, `CLAUDE_CODE_PLUGIN_DIRS` = `mod\`, written by install.ps1) |
 | `ai1-settings.json` | AI1's `--settings` (no hooks or mods, no auto memory) |

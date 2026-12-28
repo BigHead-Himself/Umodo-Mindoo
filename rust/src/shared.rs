@@ -16,8 +16,8 @@ pub enum Action {
     /// Start a mode (a start key or the menu's Start). `by_key`: a start key: the selection is copied once
     /// AutoHotkey says the keys are let go (command 18).
     Start { mode: Mode, by_key: bool, fg: isize },
-    /// Send what runs; `ai2`: recodoo, AI2 right after AI1 (a right-click on Send).
-    Send { ai2: bool },
+    /// Send what runs.
+    Send,
     Cancel,
     /// Pause, or continue when paused.
     PauseContinue,
@@ -35,7 +35,6 @@ pub struct RunView {
     pub rec_start: Option<Instant>,
     pub paused_total: Duration,
     pub paused_since: Option<Instant>,
-    pub auto_ai2: bool,
     pub obsidian: bool,
     /// Started by a start key (the reduced widget showed up for it).
     pub by_key: bool,
@@ -62,6 +61,8 @@ pub enum MenuCmd {
     Reduced(Mode),
     /// The run ended (sent or cancelled).
     Ended,
+    /// recodoo's "AI2 at once" button on or off (CapsLock & Insert).
+    Ai2(bool),
 }
 
 #[derive(Default)]

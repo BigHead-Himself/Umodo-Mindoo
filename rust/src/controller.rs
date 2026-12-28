@@ -3,8 +3,8 @@
 //!
 //! AutoHotkey's commands (message 0x8531 to the window of class S2T_Daemon, wParam = command, lParam = its
 //! window): 0 hello, 9 quit, 11 tidydoo, 12 markodoo, 13 recodoo (start keys: CapsLock & LCtrl / LWin / LAlt; only
-//! start, and show the reduced widget), 14 recodoo with AI2 by itself, 16 send (Esc & Space), 2 cancel
-//! (CapsLock & Delete), 15 AI2 by itself on / off (CapsLock & Insert), 17 the menu (CapsLock & Space, handled by
+//! start, and show the reduced widget), 14 recodoo with the menu's "AI2 at once" button on, 16 send (Esc & Space), 2 cancel
+//! (CapsLock & Delete), 15 that button on / off (CapsLock & Insert), 17 the menu (CapsLock & Space, handled by
 //! the UI thread), 18 the start key was let go (the selection is copied then). 1 and 3 (old) mean 11 and 13.
 //! State back (0x8532): bits 1 a dictation records (or is paused), 2 a recodoo session is on, 4 a mode is
 //! starting.
@@ -36,7 +36,7 @@ fn cmd_name(cmd: u32) -> &'static str {
         12 => "markodoo (CapsLock & LWin)",
         13 => "recodoo (CapsLock & LAlt)",
         14 => "recodoo + AI2",
-        15 => "AI2 by itself on / off (CapsLock & Insert)",
+        15 => "AI2 at once on / off (CapsLock & Insert)",
         16 => "send (Esc & Space)",
         17 => "menu (CapsLock & Space)",
         18 => "start key let go",
@@ -63,7 +63,6 @@ struct Pending {
     press: Instant,
     released: bool,
     copy: Option<Receiver<Option<Context>>>,
-    auto_ai2: bool,
 }
 
 /// A tidydoo or markodoo dictation: one chat records at a time; a pause hands its transcript in as a part and
@@ -168,9 +167,9 @@ impl Controller {
     fn action(&mut self, a: Action) {
         match a {
             Action::Cmd(cmd, ahk) => self.command(cmd, ahk),
-            Action::Start { mode, by_key, fg } => self.start(mode, by_key, fg, false),
-            Action::Send { ai2 } => {
-                if !self.send(ai2, "the menu's Send") {
+            Action::Start { mode, by_key, fg } => self.start(mode, by_key, fg),
+            Action::Send => {
+                if !self.send("the menu's Send") {
                     self.flash("Mindoo: nothing is running", 1.5);
                 }
             }
@@ -202,22 +201,33 @@ impl Controller {
                     crate::escspace::arm(true, true);
                 }
             }
-            1 | 11 => self.start(Mode::Tidy, true, win::foreground(), false),
-            12 => self.start(Mode::Marko, true, win::foreground(), false),
-            3 | 13 => self.start(Mode::Reco, true, win::foreground(), false),
-            14 => self.start(Mode::Reco, true, win::foreground(), true),
+            1 | 11 => self.start(Mode::Tidy, true, win::foreground()),
+            12 => self.start(Mode::Marko, true, win::foreground()),
+            3 | 13 => self.start(Mode::Reco, true, win::foreground()),
+            14 => {
+                self.shared.lock().unwrap().menu.push_back(MenuCmd::Ai2(true));
+                self.start(Mode::Reco, true, win::foreground());
+            }
             16 => {
-                if !self.send(false, "Esc & Space") {
+                if !self.send("Esc & Space") {
                     self.flash("Mindoo: nothing is running", 1.5);
                 }
             }
             2 => self.cancel("CapsLock & Delete"),
             15 => {
-                if self.reco.active() && !self.choice(Mode::Reco).dual {
+                let c = self.choice(Mode::Reco);
+                if self.reco.active() && !c.dual {
                     self.flash("Dual Stage is off: AI1 carries the recodoo out itself (no AI2)", 2.5);
                 } else if self.reco.active() {
-                    let msg = self.reco.toggle_ai2();
-                    self.flash(msg, 2.5);
+                    self.shared.lock().unwrap().menu.push_back(MenuCmd::Ai2(!c.ai2));
+                    self.flash(
+                        if c.ai2 {
+                            "🧠 recodoo: AI2 won't start by itself: the recodoo's name goes to the clipboard, for any chat"
+                        } else {
+                            "🧠⚡ recodoo: AI2 will start by itself once AI1 is done"
+                        },
+                        2.5,
+                    );
                 } else {
                     self.flash("AI2 by itself: only during a recodoo session", 2.0);
                 }
@@ -246,7 +256,7 @@ impl Controller {
         None
     }
 
-    fn start(&mut self, mode: Mode, by_key: bool, fg: isize, auto_ai2: bool) {
+    fn start(&mut self, mode: Mode, by_key: bool, fg: isize) {
         if let Some(m) = self.running() {
             self.flash(format!("{} is running · Esc+Space: send · CapsLock+Delete: cancel", m.name()), 2.5);
             return;
@@ -259,7 +269,7 @@ impl Controller {
             self.shared.lock().unwrap().menu.push_back(MenuCmd::Reduced(mode));
         }
         let obsidian = win::window_exe(fg).eq_ignore_ascii_case("obsidian.exe");
-        self.pending = Some(Pending { mode, by_key, fg, obsidian, press: Instant::now(), released: !by_key, copy: None, auto_ai2 });
+        self.pending = Some(Pending { mode, by_key, fg, obsidian, press: Instant::now(), released: !by_key, copy: None });
         {
             let mut sh = self.shared.lock().unwrap();
             sh.run.mode = Some(mode);
@@ -268,7 +278,6 @@ impl Controller {
             sh.run.rec_start = None;
             sh.run.paused_total = Duration::ZERO;
             sh.run.paused_since = None;
-            sh.run.auto_ai2 = auto_ai2;
             sh.run.obsidian = obsidian;
         }
         self.refresh();
@@ -301,7 +310,7 @@ impl Controller {
         match p.mode {
             Mode::Reco => {
                 let choice = self.choice(Mode::Reco);
-                match self.reco.start(&mut self.pool, ctx, &choice, p.auto_ai2) {
+                match self.reco.start(&mut self.pool, ctx, &choice) {
                     Ok(msg) => self.flash(msg, 4.0),
                     Err(e) => {
                         self.flash(format!("Recodoo: {e}"), 4.0);
@@ -467,7 +476,7 @@ impl Controller {
     }
 
     /// Esc & Space or the menu's Send: a dictation is sent, a recodoo session stops and goes on to AI1.
-    fn send(&mut self, ai2: bool, why: &str) -> bool {
+    fn send(&mut self, why: &str) -> bool {
         if let Some(p) = self.pending.take() {
             self.flash(format!("{}: nothing recorded yet, dropped", p.mode.name()), 1.5);
             self.ended();
@@ -515,9 +524,6 @@ impl Controller {
             return true;
         }
         if self.reco.active() {
-            if ai2 {
-                self.reco.set_auto_ai2(true);
-            }
             let c = self.choice(Mode::Reco);
             self.reco.set_choice(&c);
             let msg = self.reco.stop(false);
@@ -699,7 +705,6 @@ impl Controller {
             sh.run.rec_start = v.rec_start;
             sh.run.paused_total = v.paused_total;
             sh.run.paused_since = v.paused_since;
-            sh.run.auto_ai2 = v.auto_ai2;
         }
     }
 

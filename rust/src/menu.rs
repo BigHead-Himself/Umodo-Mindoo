@@ -70,6 +70,8 @@ pub mod icon {
     pub const CAMERA: char = '\u{E722}';
     pub const ADD: char = '\u{E710}';
     pub const ROBOT: char = '\u{E99A}';
+    pub const COPY: char = '\u{E8C8}';
+    pub const UP: char = '\u{E70E}';
 }
 
 pub fn mode_icon(m: Mode) -> char {
@@ -96,13 +98,15 @@ pub enum Hit {
     Grip,
     Mode(Mode),
     Eye,
-    /// recodoo: the Dual Stage button (the first of the three on/off buttons under the top row).
+    /// recodoo: the Dual Stage button (the first of the on/off buttons under the top row).
     DualStage,
-    /// recodoo: the Issues button (the second).
+    /// recodoo: the AI2 at once button (the second): AI2 starts by itself once AI1 is done, else the recodoo waits.
+    Ai2,
+    /// recodoo: the Issues button (the third).
     Issues,
-    /// recodoo: the Screenshots button (the third): the recodoo's screenshots go to GitHub with its issues.
+    /// recodoo: the Screenshots button (the fourth): the recodoo's screenshots go to GitHub with its issues.
     Screenshots,
-    /// recodoo: the Recording button (the fourth): a pop-up of what screen recordings, Drawdoo's magnifier and its
+    /// recodoo: the Recording button (the fifth): a pop-up of what screen recordings, Drawdoo's magnifier and its
     /// snips show (2026-12-04; Drawdoo's F6 menu), its items, and its background.
     Recording,
     RecItem(usize),
@@ -124,6 +128,13 @@ pub enum Hit {
     Name,
     Timer,
     Meter,
+    /// recodoo: the button under the microphone's row, only there while recodoos wait for AI2; its list: a row, the row's
+    /// buttons (copy its name, start AI2 on it), and its background.
+    Waiting,
+    WaitRow(usize),
+    WaitCopy(usize),
+    WaitRun(usize),
+    WaitPanel,
     Cancel,
     Middle,
     Send,
@@ -204,6 +215,8 @@ pub struct View {
     pub ai1_model: Steps,
     pub ai1_effort: Steps,
     pub dual: bool,
+    /// recodoo: the AI2 at once button; it counts only with Dual Stage on.
+    pub ai2: bool,
     /// recodoo: the Issues button, and whether it can be on (a project has a GitHub repository that files issues).
     pub issues: bool,
     pub issues_enabled: bool,
@@ -232,7 +245,11 @@ pub struct View {
     pub hover: Option<Hit>,
     pub pressed: Option<Hit>,
     pub cancel_armed: bool,
-    pub auto_ai2: bool,
+    /// recodoo: the ones that wait for AI2 (none: no button), whether their list is open, and how many rows of it are
+    /// scrolled away.
+    pub waiting: Vec<WaitItem>,
+    pub wait_open: bool,
+    pub wait_scroll: usize,
     /// recodoo: the recording pop-up is open, its rows, the row under the pointer.
     pub rec_open: bool,
     pub rec_items: Vec<RecItem>,
@@ -244,6 +261,16 @@ impl View {
         self.mode == Some(Mode::Reco)
     }
 }
+
+/// A recodoo that waits for AI2: its name, and its project and age.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WaitItem {
+    pub label: String,
+    pub note: String,
+}
+
+/// A row of the list of them: two lines, and two buttons at its right.
+const WAIT_ROW_H: f32 = 32.0;
 
 /// One row of the recording pop-up: a section's title (`header`), or a switch, `level` deep.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -407,7 +434,7 @@ const SEC_LABEL_W: f32 = 16.0;
 /// The sections' colours: AI1 (the filter) purple, AI2 (the task; SOLO AI with Dual Stage off) recodoo's mint.
 pub const AI1_COLOR: Color = rgb(0xb08bff);
 pub const AI2_COLOR: Color = rgb(0x42dbad);
-/// recodoo's on/off buttons (Dual Stage, Issues, Screenshots) shine in this orange when on, as the chosen mode's
+/// recodoo's on/off buttons (Dual Stage, AI2 at once, Issues, Screenshots) shine in this orange when on, as the chosen mode's
 /// button does in its colour: OKLCH lightness 0.75, chroma 0.16, hue 60 (the user's "60/360, 16 ... orange").
 pub const TOGGLE_COLOR: Color = rgb(0xf6922e);
 
@@ -420,17 +447,19 @@ fn pair_h(repo: bool) -> f32 {
 const ADD_H: f32 = GRIP_H;
 
 /// The panel's height at 100 %: 195 for tidydoo / markodoo; recodoo 315, or 379 with Dual Stage on, 35 more for each
-/// project/branch pair after the first, and 29 more for each pair with a Branch box. `pairs`: whether each has one.
-pub fn panel_h(reco_rows: bool, dual: bool, pairs: &[bool]) -> f32 {
+/// project/branch pair after the first, 29 more for each pair with a Branch box, and 29 with the button for the recodoos
+/// that wait for AI2. `pairs`: whether each has a Branch box.
+pub fn panel_h(reco_rows: bool, dual: bool, pairs: &[bool], waiting: bool) -> f32 {
     let row = ROW_H + GAP;
     // the grip, the top row, and the line under it with a gap above and below
     let mut h = GAP + GRIP_H + GAP + TOP_H + GAP + GAP;
     if reco_rows {
-        h += row; // Dual Stage, Issues, Screenshots
+        h += row; // Dual Stage, AI2 at once, Issues, Screenshots, Recording
         h += if dual { 2.0 } else { 1.0 } * (SEC_H + GAP);
         let pairs = if pairs.is_empty() { &[false] } else { pairs };
         h += pairs.iter().map(|repo| pair_h(*repo) + GAP).sum::<f32>() + ADD_H + GAP;
         h += row; // name
+        h += if waiting { row } else { 0.0 };
     } else {
         h += 2.0 * row;
     }
@@ -480,13 +509,14 @@ impl Ctx<'_> {
         centred(self.c, &glyph.to_string(), &icon_font(15.0 * self.s), col, r);
     }
 
-    /// One of recodoo's on/off buttons (Dual Stage, Issues, Screenshots): an icon, no title; on, it shines orange as
+    /// One of recodoo's on/off buttons (Dual Stage, AI2 at once, Issues, Screenshots): an icon, no title; on, it shines orange as
     /// the chosen mode's button does in its colour. Dim (and never shining) when it can't be on.
     fn toggle(&mut self, hit: Hit, r: [f32; 4], on: bool, enabled: bool) {
         let col = self.button_face(hit, r, TOGGLE_COLOR, on && enabled, enabled);
         let s = self.s;
         match hit {
             Hit::DualStage => stages_icon(self.c, r, col, s),
+            Hit::Ai2 => centred(self.c, &icon::BOLT.to_string(), &icon_font(13.5 * s), col, r),
             Hit::Issues => issue_icon(self.c, r, col, s),
             Hit::Recording => record_icon(self.c, r, col, s),
             _ => centred(self.c, &icon::CAMERA.to_string(), &icon_font(13.5 * s), col, r),
@@ -539,6 +569,50 @@ impl Ctx<'_> {
                 self.regions.push((Hit::RecItem(i), ir));
             }
             y += REC_ITEM_H * s;
+        }
+    }
+
+    /// The recodoos that wait for AI2, over the rows above their button, the newest on top: each with its name, its
+    /// project and age, and two buttons (copy, start AI2). When there are more than fit under `top`, the wheel scrolls.
+    fn wait_popup(&mut self, anchor: [f32; 4], items: &[WaitItem], scroll: usize, top: f32) {
+        let s = self.s;
+        let row_h = WAIT_ROW_H * s;
+        let bottom = anchor[1] - 2.0 * s;
+        let fits = (((bottom - top - 8.0 * s) / row_h).floor().max(1.0) as usize).min(items.len());
+        let first = scroll.min(items.len() - fits);
+        let h = fits as f32 * row_h + 6.0 * s;
+        let lr = [anchor[0], bottom - h, anchor[2], h];
+        let mut lsh = paint(argb(0x90, 0x000000));
+        lsh.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 4.0 * s, None));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_offset((0.0, 2.0 * s)), 7.0 * s, 7.0 * s), &lsh);
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr), 7.0 * s, 7.0 * s), &paint(RAISED));
+        self.c.draw_rrect(RRect::new_rect_xy(rect(lr).with_inset((0.5 * s, 0.5 * s)), 7.0 * s, 7.0 * s), &stroke(soft(AI2_COLOR, 0x90), s));
+        self.regions.push((Hit::WaitPanel, lr));
+        let bar = if items.len() > fits { 5.0 * s } else { 0.0 };
+        let (f, nf) = (ui_font(12.0 * s), ui_font(10.0 * s));
+        for (n, (i, it)) in items.iter().enumerate().skip(first).take(fits).enumerate() {
+            let r = [lr[0] + 3.0 * s, lr[1] + 3.0 * s + n as f32 * row_h, lr[2] - 6.0 * s - bar, row_h];
+            if [Hit::WaitRow(i), Hit::WaitCopy(i), Hit::WaitRun(i)].map(Some).contains(&self.v.hover) {
+                self.c.draw_rrect(RRect::new_rect_xy(rect(r), 5.0 * s, 5.0 * s), &paint(HOVER));
+            }
+            self.regions.push((Hit::WaitRow(i), r));
+            let side = 24.0 * s;
+            let by = r[1] + (row_h - side) / 2.0;
+            let run = [r[0] + r[2] - side - 4.0 * s, by, side, side];
+            let copy = [run[0] - side - 4.0 * s, by, side, side];
+            let room = copy[0] - r[0] - 11.0 * s;
+            text_left(self.c, &fit(&f, &it.label, room), &f, TEXT, r[0] + 6.0 * s, [r[0], r[1] + 2.0 * s, room, 16.0 * s]);
+            text_left(self.c, &fit(&nf, &it.note, room), &nf, MUTED, r[0] + 6.0 * s, [r[0], r[1] + 16.0 * s, room, 13.0 * s]);
+            for (hit, br, glyph) in [(Hit::WaitCopy(i), copy, icon::COPY), (Hit::WaitRun(i), run, icon::PLAY)] {
+                let col = self.button_face(hit, br, AI2_COLOR, self.v.hover == Some(hit), true);
+                centred(self.c, &glyph.to_string(), &icon_font(12.0 * s), col, br);
+            }
+        }
+        if bar > 0.0 {
+            let (y0, room) = (lr[1] + 5.0 * s, h - 10.0 * s);
+            let part = |n: usize| room * n as f32 / items.len() as f32;
+            let r = [lr[0] + lr[2] - 7.0 * s, y0 + part(first), 3.0 * s, part(fits)];
+            self.c.draw_rrect(RRect::new_rect_xy(rect(r), 1.5 * s, 1.5 * s), &paint(FAINT));
         }
     }
 
@@ -830,7 +904,7 @@ pub fn full(v: &View) -> Picture {
     let s = v.scale.max(0.5);
     let reco = v.reco_rows();
     let has_branch: Vec<bool> = v.pairs.iter().map(|p| p.kind == Kind::Repo).collect();
-    let (pw, ph, m) = (PANEL_W * s, panel_h(reco, v.dual, &has_branch) * s, MARGIN * s);
+    let (pw, ph, m) = (PANEL_W * s, panel_h(reco, v.dual, &has_branch, !v.waiting.is_empty()) * s, MARGIN * s);
     // recodoo's recording pop-up hangs under its button (the row under the top one), below the panel if it must.
     let rec_top = m + (GAP + GRIP_H + GAP + TOP_H + GAP + GAP + ROW_H) * s + 2.0 * s;
     let rec_bottom = if reco && v.rec_open { rec_top + (rec_popup_h(&v.rec_items) + 6.0) * s } else { 0.0 };
@@ -876,17 +950,18 @@ pub fn full(v: &View) -> Picture {
     x.c.draw_line((inner_x, y), (inner_x + inner_w, y), &stroke(BORDER, s));
     y += GAP * s;
 
-    // Model and effort: the writer's (tidydoo, markodoo); recodoo: the Dual Stage, Issues and Screenshots buttons,
+    // Model and effort: the writer's (tidydoo, markodoo); recodoo: the row of on/off buttons (Dual Stage ... Recording),
     // then AI1's and AI2's in two framed sections, or (Dual Stage off: one AI files the recodoo and carries it out)
     // only the AI2 section, as SOLO AI.
     let row = |y: f32| [inner_x, y, inner_w, ROW_H * s];
     if reco {
-        let bw = (inner_w - 3.0 * GAP * s) / 4.0;
+        let bw = (inner_w - 4.0 * GAP * s) / 5.0;
         let tr = |i: usize| [inner_x + i as f32 * (bw + GAP * s), y, bw, ROW_H * s];
         x.toggle(Hit::DualStage, tr(0), v.dual, true);
-        x.toggle(Hit::Issues, tr(1), v.issues, v.issues_enabled);
-        x.toggle(Hit::Screenshots, tr(2), v.screenshots, v.issues && v.issues_enabled);
-        x.toggle(Hit::Recording, tr(3), v.rec_open, true);
+        x.toggle(Hit::Ai2, tr(1), v.ai2, v.dual);
+        x.toggle(Hit::Issues, tr(2), v.issues, v.issues_enabled);
+        x.toggle(Hit::Screenshots, tr(3), v.screenshots, v.issues && v.issues_enabled);
+        x.toggle(Hit::Recording, tr(4), v.rec_open, true);
         y += (ROW_H + GAP) * s;
         let (a1m, a1e) = (v.ai1_model.clone(), v.ai1_effort.clone());
         let (m2, e2) = (v.model.clone(), v.effort.clone());
@@ -989,6 +1064,22 @@ pub fn full(v: &View) -> Picture {
     x.regions.push((Hit::Meter, mr));
     y += (ROW_H + GAP) * s;
 
+    // recodoo: the recodoos that wait for AI2, when there are any.
+    let mut wait_box = None;
+    if reco && !v.waiting.is_empty() {
+        let r = row(y);
+        let col = x.button_face(Hit::Waiting, r, AI2_COLOR, v.wait_open, true);
+        let f = ui_font(12.0 * s);
+        let n = v.waiting.len();
+        let text = if n == 1 { "1 recodoo waits for AI2".to_string() } else { format!("{n} recodoos wait for AI2") };
+        centred(x.c, &icon::BOLT.to_string(), &icon_font(11.5 * s), AI2_COLOR, [r[0] + 3.0 * s, r[1], r[3], r[3]]);
+        text_left(x.c, &text, &f, col, r[0] + r[3] + 4.0 * s, r);
+        let chevron = if v.wait_open { icon::DOWN } else { icon::UP };
+        centred(x.c, &chevron.to_string(), &icon_font(9.5 * s), col, [r[0] + r[2] - 22.0 * s, r[1], 16.0 * s, r[3]]);
+        wait_box = Some(r);
+        y += (ROW_H + GAP) * s;
+    }
+
     // Cancel / Quit, Start / Pause / Continue, Send.
     let bw3 = (inner_w - 2.0 * GAP * s) / 3.0;
     let br = |i: usize| [inner_x + i as f32 * (bw3 + GAP * s), y, bw3, BTN_H * s];
@@ -1022,10 +1113,6 @@ pub fn full(v: &View) -> Picture {
     }
     let sr = br(2);
     x.button(Hit::Send, sr, icon::SEND, tint, active, active);
-    if v.auto_ai2 && v.mode == Some(Mode::Reco) {
-        let br2 = [sr[0] + sr[2] - 14.0 * s, sr[1] + 1.0 * s, 13.0 * s, 13.0 * s];
-        centred(x.c, &icon::BOLT.to_string(), &icon_font(9.0 * s), STAR, br2);
-    }
 
     // The open project or branch list, over the rows below (or above) its box.
     if let Some((i, (pb, _))) = v.project_open.and_then(|i| Some((i, *boxes.get(i)?))) {
@@ -1038,6 +1125,9 @@ pub fn full(v: &View) -> Picture {
     if reco && v.rec_open {
         let items = v.rec_items.clone();
         x.rec_popup(inner_x, rec_top, inner_w, &items, v.rec_hover);
+    }
+    if let Some(r) = wait_box.filter(|_| v.wait_open) {
+        x.wait_popup(r, &v.waiting, v.wait_scroll, m + GAP * s);
     }
 
     let regions = std::mem::take(&mut x.regions);
@@ -1175,6 +1265,7 @@ mod tests {
             Hit::Mode(Mode::Tidy),
             Hit::Eye,
             Hit::DualStage,
+            Hit::Ai2,
             Hit::Issues,
             Hit::Screenshots,
             Hit::AddPair,
@@ -1194,15 +1285,16 @@ mod tests {
         // The grip is two thirds of a row, on top.
         let g = p.region(Hit::Grip).unwrap();
         assert!((g[3] - 2.0 * ROW_H / 3.0).abs() < 0.01 && g[1] < p.region(Hit::Eye).unwrap()[1]);
-        // Dual Stage, Issues and Screenshots: three buttons a row high, side by side, a gap apart; the top row's
+        // Dual Stage, AI2 at once, Issues and Screenshots: buttons a row high, side by side, a gap apart; the top row's
         // line has a gap above and below it.
         let (d, i, sc) = (p.region(Hit::DualStage).unwrap(), p.region(Hit::Issues).unwrap(), p.region(Hit::Screenshots).unwrap());
-        assert!(d[1] == i[1] && i[1] == sc[1] && d[0] + d[2] < i[0] && i[0] + i[2] < sc[0]);
+        let a2 = p.region(Hit::Ai2).unwrap();
+        assert!(d[1] == i[1] && i[1] == sc[1] && a2[1] == d[1] && d[0] + d[2] < a2[0] && a2[0] + a2[2] < i[0] && i[0] + i[2] < sc[0]);
         assert!([d, i, sc].iter().all(|r| (r[3] - ROW_H).abs() < 0.01 && (r[2] - d[2]).abs() < 0.01));
-        assert!((i[0] - (d[0] + d[2]) - GAP).abs() < 0.01);
+        assert!((a2[0] - (d[0] + d[2]) - GAP).abs() < 0.01 && (i[0] - (a2[0] + a2[2]) - GAP).abs() < 0.01);
         let e = p.region(Hit::Eye).unwrap();
         assert!((d[1] - (e[1] + e[3]) - 2.0 * GAP).abs() < 0.01);
-        // The fourth: the recording pop-up's button (2026-12-04); open, its switches can be clicked, greyed ones
+        // The fifth: the recording pop-up's button (2026-12-04); open, its switches can be clicked, greyed ones
         // can't, and the picture grows to hold it.
         let rb = p.region(Hit::Recording).unwrap();
         assert!(rb[1] == sc[1] && sc[0] + sc[2] < rb[0] && (rb[2] - d[2]).abs() < 0.01);
@@ -1217,7 +1309,7 @@ mod tests {
         let r = open.region(Hit::RecItem(2)).expect("a switch has a place");
         assert_eq!(open.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(Hit::RecItem(2)));
         assert!(open.region(Hit::RecItem(1)).is_none() && open.region(Hit::RecItem(3)).is_none());
-        assert!(r[1] > rb[1] + rb[3] && r[0] > rb[0] - 3.0 * (rb[2] + GAP));
+        assert!(r[1] > rb[1] + rb[3] && r[0] > rb[0] - 4.0 * (rb[2] + GAP));
         let tall = full(&View { rec_open: true, rec_items: many, ..v.clone() });
         assert!(tall.height > p.height);
         // The branch list opens under its box, its entries clickable.
@@ -1271,6 +1363,36 @@ mod tests {
         let mut t = v.clone();
         t.mode = Some(Mode::Tidy);
         assert!((full(&t).panel[3] - 195.0).abs() < 0.01);
+    }
+
+    /// The recodoos that wait for AI2: a button under the microphone's row only when there are any, and its list.
+    #[test]
+    fn recodoos_that_wait_for_ai2() {
+        let none = full(&View { wait_open: true, ..view() });
+        assert!(none.region(Hit::Waiting).is_none() && none.region(Hit::WaitPanel).is_none());
+        let some = |n: usize| View { waiting: (0..n).map(|i| WaitItem { label: format!("task-{i}"), note: "CORE · 3 h".into() }).collect(), ..view() };
+        let p = full(&some(2));
+        assert!((p.panel[3] - none.panel[3] - 29.0).abs() < 0.01);
+        let (b, mic, timer, send) = (p.region(Hit::Waiting).unwrap(), p.region(Hit::Meter).unwrap(), p.region(Hit::Timer).unwrap(), p.region(Hit::Send).unwrap());
+        assert!(b[1] > mic[1] + mic[3] && b[1] + b[3] < send[1], "between the two rows");
+        assert!((b[0] - timer[0]).abs() < 0.01 && (b[0] + b[2] - mic[0] - mic[2]).abs() < 0.01, "as wide as the row above");
+        assert!(p.region(Hit::WaitRow(0)).is_none());
+        let open = full(&View { wait_open: true, ..some(2) });
+        for hit in [Hit::WaitCopy(0), Hit::WaitRun(0), Hit::WaitCopy(1), Hit::WaitRun(1)] {
+            let r = open.region(hit).unwrap();
+            assert_eq!(open.hit(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(hit));
+        }
+        let r = open.region(Hit::WaitRow(1)).unwrap();
+        assert_eq!(open.hit(r[0] + 20.0, r[1] + 5.0), Some(Hit::WaitRow(1)));
+        assert!(r[1] + r[3] < b[1] && (open.height, open.width) == (p.height, p.width), "over the rows above");
+        // More than fit: the wheel brings the others, down to the last one.
+        for (scroll, last) in [(0, false), (99, true)] {
+            let p = full(&View { wait_open: true, wait_scroll: scroll, dual: false, ..some(40) });
+            assert_eq!((p.region(Hit::WaitRow(0)).is_none(), p.region(Hit::WaitRow(39)).is_some()), (last, last));
+            assert!(p.region(Hit::WaitPanel).unwrap()[1] >= p.panel[1]);
+        }
+        // Not for a dictation; and AI2 at once is dim without Dual Stage.
+        assert!(full(&View { mode: Some(Mode::Tidy), ..some(2) }).region(Hit::Waiting).is_none());
     }
 
     /// The project list's icons: a repository's in the mode's colour, the others grey.

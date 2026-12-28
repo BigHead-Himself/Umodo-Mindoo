@@ -1,6 +1,6 @@
 # Builds Mindoo (release) and installs it in %LOCALAPPDATA%\Umodo\Mindoo (or -Dest / MINDOO_ROOT): bin\mindoo.exe and
 # the files it runs with (settings.json and ai1-settings.json for Claude Code, README.md, SETTINGS.md, prompts\, scripts\,
-# mod\, python\). The user's own settings are in %APPDATA%\Mindoo\settings.json (or MINDOO_SETTINGS); those of a Mindoo from
+# mod\, python\, skills\). The user's own settings are in %APPDATA%\Mindoo\settings.json (or MINDOO_SETTINGS); those of a Mindoo from
 # before 2026-12-26 (user.ini) are taken over there once.
 # What Mindoo keeps there itself (state\, out\, state-test\, out-test\, .old\) is left alone. Then it (re)starts the
 # daemon so it outlives this shell.
@@ -39,7 +39,7 @@ if (-not $Beside -and $h -ne [IntPtr]::Zero) {
 # ends by itself, as at a stop, once its daemon is gone).
 $exe = Join-Path $bin 'mindoo.exe'
 Get-CimInstance Win32_Process -Filter "Name = 'mindoo.exe'" | Where-Object {
-    $_.ExecutablePath -eq $exe -and $_.CommandLine -notmatch '\s(capture|hold|process|ai2|gh)\s'
+    $_.ExecutablePath -eq $exe -and $_.CommandLine -notmatch '\s(capture|hold|process|ai2|recodoo|gh)(\s|$)'
 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 
 # The files Mindoo runs with.
@@ -53,11 +53,23 @@ if (-not (Test-Path -LiteralPath $own) -and (Test-Path -LiteralPath $before)) { 
 $settings = Get-Content (Join-Path $src 'settings.json') -Raw | ConvertFrom-Json
 $settings.env.CLAUDE_CODE_PLUGIN_DIRS = Join-Path $Dest 'mod'
 $settings | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $Dest 'settings.json') -Encoding utf8NoBOM
-foreach ($d in 'prompts', 'scripts', 'mod', 'python') {
+foreach ($d in 'prompts', 'scripts', 'mod', 'python', 'skills') {
     robocopy (Join-Path $src $d) (Join-Path $Dest $d) /MIR /XD __pycache__ /XF *.pyc /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "copying $d failed (robocopy $LASTEXITCODE)" }
 }
 $global:LASTEXITCODE = 0
+# The skills, for the chats of both accounts: a link in each one's skills folder (one that is there already stays as it is).
+if (-not $Beside) {
+    foreach ($account in 'c', 'b') {
+        $theirs = Join-Path $HOME ".claude-$account"
+        if (-not (Test-Path -LiteralPath $theirs)) { continue }
+        New-Item -ItemType Directory -Force (Join-Path $theirs 'skills') | Out-Null
+        foreach ($skill in Get-ChildItem (Join-Path $Dest 'skills') -Directory) {
+            $link = Join-Path $theirs "skills\$($skill.Name)"
+            if (-not (Test-Path -LiteralPath $link)) { New-Item -ItemType Junction -Path $link -Target $skill.FullName | Out-Null }
+        }
+    }
+}
 
 # A capture / processing still running from the old exe locks it, but a running exe can be renamed: moved aside.
 Get-ChildItem $bin -Filter 'mindoo.old-*.exe' -ErrorAction SilentlyContinue | ForEach-Object { try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch {} }
