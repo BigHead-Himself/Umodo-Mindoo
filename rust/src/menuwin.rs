@@ -564,6 +564,72 @@ impl MenuWin {
         self.shared.lock().unwrap().choices = ch;
         let _ = self.tx.send(Action::Choices);
         self.dirty = true;
+        self.say();
+    }
+
+    /// What is chosen, and what there is to choose from, for Umodo's app Mindoo (umodo.rs).
+    pub fn say(&self) {
+        let per = |f: &dyn Fn(Mode) -> Steps| serde_json::json!({"tidydoo": f(Mode::Tidy).label(), "markodoo": f(Mode::Marko).label(), "recodoo": f(Mode::Reco).label()});
+        let kind = |k: Kind| match k {
+            Kind::Auto => "auto",
+            Kind::Repo => "repo",
+            Kind::NoRepo => "folder",
+        };
+        let pairs: Vec<serde_json::Value> = (0..self.pairs.len())
+            .map(|n| {
+                let p = &self.pairs[n];
+                let l: Vec<serde_json::Value> = self.branch_items(n).iter().map(|b| serde_json::json!({"name": b.label, "is": b.value, "note": b.note})).collect();
+                serde_json::json!({"project": p.project_name(), "kind": kind(kind_of(&p.project_name())), "branch": p.branch, "branches": l})
+            })
+            .collect();
+        crate::umodo::write(&serde_json::json!({
+            "mode": self.mode.name(), "dual": self.dual, "ai2": self.ai2, "issues": self.issues, "issues-possible": self.issues_available(),
+            "screenshots": self.screenshots, "name": self.name,
+            "models": self.steps_model(Mode::Reco).labels, "efforts": self.steps_effort(Mode::Reco).labels,
+            "model": per(&|m| self.steps_model(m)), "effort": per(&|m| self.steps_effort(m)),
+            "ai1-model": self.steps(Slot::Ai1, true).label(), "ai1-effort": self.steps(Slot::Ai1, false).label(),
+            "projects": modes::projects().iter().skip(1).map(|p| serde_json::json!({"name": p, "kind": kind(kind_of(p))})).collect::<Vec<_>>(),
+            "pairs": pairs, "most": targets::MAX, "folder": config::setting_folder("recodoo/folder").replace('\\', "/"),
+        }));
+    }
+
+    /// Takes over what was chosen in Umodo.
+    pub fn take(&mut self, v: &serde_json::Value) {
+        let on = |k: &str, was: bool| v[k].as_bool().unwrap_or(was);
+        (self.dual, self.ai2, self.issues, self.screenshots) = (on("dual", self.dual), on("ai2", self.ai2), on("issues", self.issues), on("screenshots", self.screenshots));
+        if let Some(s) = v["name"].as_str() {
+            self.name = s.into();
+        }
+        let place = |st: Steps, to: &serde_json::Value| to.as_str().and_then(|s| st.labels.iter().position(|l| l.eq_ignore_ascii_case(s)));
+        for m in [Mode::Tidy, Mode::Marko, Mode::Reco] {
+            if let Some(p) = place(self.steps_model(m), &v["model"][m.name()]) {
+                self.model[m.index()] = p;
+            }
+            if let Some(p) = place(self.steps_effort(m), &v["effort"][m.name()]) {
+                self.effort[m.index()] = p;
+            }
+            // While something runs, its mode stays.
+            if v["mode"] == m.name() && self.shared.lock().unwrap().run.mode.is_none() {
+                self.mode = m;
+            }
+        }
+        if let Some(p) = place(self.steps(Slot::Ai1, true), &v["ai1-model"]) {
+            self.ai1_model = p;
+        }
+        if let Some(p) = place(self.steps(Slot::Ai1, false), &v["ai1-effort"]) {
+            self.ai1_effort = p;
+        }
+        if let Some(l) = v["pairs"].as_array() {
+            let all = modes::projects();
+            let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+            self.pairs = l.iter().take(targets::MAX).map(|p| Pair { project: all.iter().skip(1).position(|a| *a == text(&p["project"])).map_or(0, |n| n + 1), branch: text(&p["branch"]) }).collect();
+            if self.pairs.is_empty() {
+                self.pairs.push(Pair::default());
+            }
+            (self.project_open, self.branch_open) = (None, None);
+        }
+        self.save();
+        self.publish();
     }
 
     fn save(&self) {
@@ -865,6 +931,8 @@ impl MenuWin {
     /// Every 33 ms from the UI's timer.
     pub fn tick(&mut self) {
         if self.form == Form::Hidden {
+            let on = crate::umodo::watched() && self.phase() == Phase::Recording;
+            crate::umodo::shows(if on { self.meter.peak().sqrt() } else { 0.0 }, false);
             return;
         }
         if self.form == Form::Full && self.current_mode() == Mode::Reco {
@@ -876,6 +944,7 @@ impl MenuWin {
         let last = self.levels.back().copied().unwrap_or(0.0);
         let shown = level.sqrt().max(last * 0.6);
         self.levels.push_back(shown);
+        crate::umodo::shows(shown, self.form == Form::Full);
         while self.levels.len() > 90 {
             self.levels.pop_front();
         }
@@ -884,9 +953,9 @@ impl MenuWin {
                 self.cancel_armed = None;
             }
         }
-        // The hover tip after half a second.
+        // The hover tip, almost at once.
         if let Some((hit, since)) = self.tip_for {
-            if self.tip_shown != Some(hit) && since.elapsed() > Duration::from_millis(450) && self.drag.is_none() && self.slider.is_none() {
+            if self.tip_shown != Some(hit) && since.elapsed() > Duration::from_millis(60) && self.drag.is_none() && self.slider.is_none() {
                 self.show_tip(hit);
             }
         }

@@ -447,6 +447,23 @@ subcommands for the processes a recodoo session needs:
   shown is the window's first `ShellTabWindowClass` child, and each tab's IShellBrowser (QueryService on its
   IWebBrowser2) answers GetWindow() with its own one (tested with two tabs switched back and forth).
 
+## In Umodo
+
+`rust\app` is Mindoo as a main app of Umodo (`umodo-mindoo.exe`, a workspace of its own): the areas Mindoo (all recodoos,
+as a table, a list or a board by status) and Recodoo (the task beside what was on the screen when it was said, with its
+recording as lanes), and the section Mindoo with the choices of the menu. `mindoo.exe` goes on recording by itself, so a
+recording never depends on a window of Umodo.
+
+- `pack.ps1 -To <main folder> -Pack <umodo-pack.exe>` puts it into Umodo's main folder
+  (`packages/apps/main/mindoo/<version>`), with `mindoo.exe` and its files beside it. If a Mindoo runs already, the app
+  uses that one; otherwise its own, otherwise an installed one.
+- Both sides talk through the daemon's window and two files, `choices.json` and `wanted.json` in `state\`
+  (`rust\src\umodo.rs`).
+- Tests: `cargo test` in `rust\app`; `tests\live.rs` says how to try it with a `mindoo.exe --test`.
+- Known gaps: the recording's film opens in the system's own player (the area shows the nearest screenshot), a chat of a
+  recodoo can't be opened from it, recodoos in the older `recodoo.json` aren't read, and recording is only there on
+  Windows.
+
 ## Files of a session
 
 In `<staging>\<session>` while it is recorded, then in `O:\Mindoos\raw\<session>`. Umodo-Core's `formats/` describes them:

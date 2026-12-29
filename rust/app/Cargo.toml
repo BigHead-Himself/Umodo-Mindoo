@@ -1,0 +1,41 @@
+[package]
+name = "umodo-mindoo"
+description = "Mindoo, a main app of Umodo: what is said and shown becomes text, or a task that an AI carries out"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "umodo-mindoo"
+path = "src/main.rs"
+
+[dependencies]
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+umodo-explore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+metalcore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+egui = "0.37"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Foundation", "Media_Core", "Media_Playback"] }
+
+[dev-dependencies]
+umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+
+# As in Umodo-Core, so that both share what they build.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# On its own: the program that records (..) has other needs, and pins the formats by itself.
+[workspace]

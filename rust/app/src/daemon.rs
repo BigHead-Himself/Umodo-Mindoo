@@ -1,0 +1,334 @@
+//! The program that records (`mindoo.exe`, Windows only so far): what it does now, what is chosen in it, and commands for it.
+//! It runs on its own, so that a recording never depends on a window. `../src/umodo.rs` is its side.
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Tests leave a program that runs alone.
+pub static OFF: AtomicBool = AtomicBool::new(false);
+
+pub mod cmd {
+    pub const HELLO: usize = 0;
+    pub const CANCEL: usize = 2;
+    pub const QUIT: usize = 9;
+    pub const SEND: usize = 16;
+    pub const MENU: usize = 17;
+    pub const PAUSE: usize = 19;
+    pub const STATE: usize = 34;
+    pub const TAKE: usize = 35;
+    pub const SAY: usize = 36;
+    /// And 42 for a markodoo, 43 for a recodoo.
+    pub const START: usize = 41;
+}
+
+pub const MODES: [(&str, &str, &str); 3] = [("tidydoo", "Tidydoo", "brush-cleaning"), ("markodoo", "Markodoo", "hash"), ("recodoo", "Recodoo", "bot")];
+pub const RECODOO: usize = 2;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Starting,
+    Recording,
+    Paused,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Now {
+    /// It runs.
+    pub there: bool,
+    /// It runs, but it is older than this app, and can't say more.
+    pub old: bool,
+    /// Its place in `MODES`.
+    pub mode: Option<usize>,
+    pub phase: Phase,
+    pub menu: bool,
+    pub level: f32,
+    pub waits: usize,
+    pub seconds: usize,
+}
+
+impl Now {
+    pub fn read(n: usize) -> Now {
+        let phase = [Phase::Idle, Phase::Starting, Phase::Recording, Phase::Paused][n >> 3 & 3];
+        Now { there: true, old: n & 1 == 0, mode: (n >> 1 & 3).checked_sub(1), phase, menu: n >> 5 & 1 == 1, level: (n >> 8 & 255) as f32 / 255.0, waits: n >> 16 & 255, seconds: n >> 24 }
+    }
+}
+
+fn off() -> bool {
+    OFF.load(Ordering::Relaxed) || std::env::var_os("UMODO_NO_MINDOO").is_some()
+}
+
+/// Talks to a second one that was started with `--test`, beside the one that somebody uses.
+fn test() -> bool {
+    std::env::var_os("MINDOO_TEST").is_some()
+}
+
+/// Whether this system can record.
+pub fn can() -> bool {
+    cfg!(windows) && !off()
+}
+
+#[cfg(windows)]
+mod sys {
+    use std::path::PathBuf;
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW};
+
+    fn window() -> Option<HWND> {
+        let class: Vec<u16> = if super::test() { "S2T_Daemon_Test\0" } else { "S2T_Daemon\0" }.encode_utf16().collect();
+        let w = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        (!w.is_null()).then_some(w)
+    }
+
+    pub fn ask(what: usize) -> Option<usize> {
+        let mut answer = 0;
+        (unsafe { SendMessageTimeoutW(window()?, 0x8531, what, 0, SMTO_ABORTIFHUNG, 150, &mut answer) } != 0).then_some(answer)
+    }
+
+    /// Where the program is that runs.
+    pub fn exe() -> Option<PathBuf> {
+        let mut id = 0;
+        let mut name = [0u16; 1024];
+        let mut n = name.len() as u32;
+        unsafe {
+            GetWindowThreadProcessId(window()?, &mut id);
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+            if p.is_null() {
+                return None;
+            }
+            let ok = QueryFullProcessImageNameW(p, 0, name.as_mut_ptr(), &mut n);
+            CloseHandle(p);
+            (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&name[..n as usize])))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod sys {
+    pub fn ask(_: usize) -> Option<usize> {
+        None
+    }
+    pub fn exe() -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+pub fn ask(what: usize) -> Option<usize> {
+    if off() { None } else { sys::ask(what) }
+}
+
+pub fn now() -> Now {
+    ask(cmd::STATE).map_or(Now::default(), Now::read)
+}
+
+/// The program: the one that runs, the one that came with this app, or an installed one.
+pub fn program() -> Option<PathBuf> {
+    if !can() {
+        return None;
+    }
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("mindoo/bin/mindoo.exe")));
+    let installed = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Umodo/Mindoo/bin/mindoo.exe"));
+    sys::exe().into_iter().chain(beside).chain(installed).find(|p| p.is_file())
+}
+
+/// Its folder for what it only keeps for itself.
+fn state() -> Option<PathBuf> {
+    Some(program()?.parent()?.parent()?.join(if test() { "state-test" } else { "state" }))
+}
+
+/// Starts it if it doesn't run, and waits until it answers.
+fn up() -> Result<(), String> {
+    if !can() {
+        return Err("Recording is only there on Windows so far".into());
+    }
+    if ask(cmd::HELLO).is_some() {
+        return Ok(());
+    }
+    let p = program().ok_or("The program that records isn't installed")?;
+    quiet(&p, if test() { &["--test"] } else { &[] }).spawn().map_err(|e| format!("The program that records can't be started: {e}"))?;
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if ask(cmd::HELLO).is_some() {
+            return Ok(());
+        }
+    }
+    Err("The program that records doesn't answer".into())
+}
+
+/// Without a console window of its own.
+pub fn quiet(p: &Path, args: &[&str]) -> std::process::Command {
+    let mut c = std::process::Command::new(p);
+    c.args(args);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
+}
+
+/// Does something in it, and says what went wrong if it can't. It doesn't keep whoever calls it waiting.
+pub fn send(what: usize, wrong: impl FnOnce(String) + Send + 'static) {
+    std::thread::spawn(move || match up() {
+        Ok(()) => drop(ask(what)),
+        Err(e) => wrong(e),
+    });
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Where {
+    /// The first AI finds out which project it is.
+    #[default]
+    Auto,
+    Repo,
+    Folder,
+}
+
+impl Where {
+    fn read(v: &Value) -> Where {
+        match v.as_str() {
+            Some("repo") => Where::Repo,
+            Some("folder") => Where::Folder,
+            _ => Where::Auto,
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            Where::Auto => "bot",
+            Where::Repo => "book-marked",
+            Where::Folder => "folder",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Branch {
+    pub name: String,
+    /// How it is written down: nothing for "Auto", "+new", or its name.
+    pub is: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pair {
+    pub project: String,
+    pub is: Where,
+    pub branch: String,
+    pub branches: Vec<Branch>,
+}
+
+/// What is chosen for the next recording, and what there is to choose from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choices {
+    pub mode: usize,
+    pub dual: bool,
+    pub ai2: bool,
+    pub issues: bool,
+    /// One of the projects can have issues.
+    pub filing: bool,
+    pub screenshots: bool,
+    pub name: String,
+    pub models: Vec<String>,
+    pub efforts: Vec<String>,
+    /// The writer's, or the second AI's, for each mode.
+    pub model: [usize; 3],
+    pub effort: [usize; 3],
+    pub ai1: [usize; 2],
+    pub projects: Vec<(String, Where)>,
+    pub pairs: Vec<Pair>,
+    pub most: usize,
+    /// Where recodoos go.
+    pub folder: String,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        let l = |all: &[&str]| all.iter().map(|s| s.to_string()).collect();
+        Choices {
+            mode: RECODOO,
+            dual: true,
+            ai2: false,
+            issues: false,
+            filing: false,
+            screenshots: true,
+            name: String::new(),
+            models: l(&["haiku", "sonnet", "opus"]),
+            efforts: l(&["low", "medium", "high", "xhigh", "max"]),
+            model: [1, 1, 2],
+            effort: [0, 1, 2],
+            ai1: [2, 1],
+            projects: vec![],
+            pairs: vec![Pair::default()],
+            most: 6,
+            folder: String::new(),
+        }
+    }
+}
+
+impl Choices {
+    pub fn read(v: &Value) -> Choices {
+        let d = Choices::default();
+        let on = |k: &str, was: bool| v[k].as_bool().unwrap_or(was);
+        let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+        let all = |k: &str, was: Vec<String>| v[k].as_array().map_or(was, |l| l.iter().map(s).collect());
+        let (models, efforts) = (all("models", d.models), all("efforts", d.efforts));
+        let place = |l: &[String], v: &Value, was: usize| l.iter().position(|x| Some(x.as_str()) == v.as_str()).unwrap_or(was).min(l.len().saturating_sub(1));
+        let mut c = Choices {
+            mode: MODES.iter().position(|m| v["mode"] == m.0).unwrap_or(d.mode),
+            dual: on("dual", d.dual),
+            ai2: on("ai2", d.ai2),
+            issues: on("issues", d.issues),
+            filing: on("issues-possible", d.filing),
+            screenshots: on("screenshots", d.screenshots),
+            name: s(&v["name"]),
+            model: [0, 1, 2].map(|n| place(&models, &v["model"][MODES[n].0], d.model[n])),
+            effort: [0, 1, 2].map(|n| place(&efforts, &v["effort"][MODES[n].0], d.effort[n])),
+            ai1: [place(&models, &v["ai1-model"], d.ai1[0]), place(&efforts, &v["ai1-effort"], d.ai1[1])],
+            projects: v["projects"].as_array().into_iter().flatten().map(|p| (s(&p["name"]), Where::read(&p["kind"]))).collect(),
+            pairs: v["pairs"].as_array().into_iter().flatten().map(|p| Pair {
+                project: s(&p["project"]),
+                is: Where::read(&p["kind"]),
+                branch: s(&p["branch"]),
+                branches: p["branches"].as_array().into_iter().flatten().map(|b| Branch { name: s(&b["name"]), is: s(&b["is"]), note: s(&b["note"]) }).collect(),
+            }).collect(),
+            most: v["most"].as_u64().unwrap_or(d.most as u64) as usize,
+            folder: s(&v["folder"]),
+            models,
+            efforts,
+        };
+        if c.pairs.is_empty() {
+            c.pairs.push(Pair::default());
+        }
+        c
+    }
+
+    /// What the program takes over.
+    pub fn write(&self) -> Value {
+        let per = |n: &[usize; 3], l: &[String]| (0..3).filter_map(|i| Some((MODES[i].0.to_string(), json!(l.get(n[i])?)))).collect::<serde_json::Map<_, _>>();
+        json!({
+            "mode": MODES[self.mode.min(2)].0, "dual": self.dual, "ai2": self.ai2, "issues": self.issues, "screenshots": self.screenshots, "name": self.name,
+            "model": per(&self.model, &self.models), "effort": per(&self.effort, &self.efforts),
+            "ai1-model": self.models.get(self.ai1[0]), "ai1-effort": self.efforts.get(self.ai1[1]),
+            "pairs": self.pairs.iter().map(|p| json!({"project": p.project, "branch": p.branch})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// When what is chosen in it was written down last, and what it is.
+pub fn chosen() -> Option<(std::time::SystemTime, Choices)> {
+    let p = state()?.join("choices.json");
+    let at = std::fs::metadata(&p).ok()?.modified().ok()?;
+    Some((at, Choices::read(&crate::store::read_file(&p)?["set"])))
+}
+
+pub fn changed() -> Option<std::time::SystemTime> {
+    std::fs::metadata(state()?.join("choices.json")).ok()?.modified().ok()
+}
+
+/// Hands choices over. A program that doesn't run gets them when it is started.
+pub fn choose(c: &Choices) -> Result<(), String> {
+    let p = state().ok_or("The program that records isn't there")?.join("wanted.json");
+    umodo_formats::disk::write(&p, &umodo_formats::json::print(&json!({"umodo": "settings/1", "of": "mindoo/choices", "set": c.write()})))?;
+    ask(cmd::TAKE);
+    Ok(())
+}

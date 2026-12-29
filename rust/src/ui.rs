@@ -15,6 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
 use crate::controller::{WM_CMD, WM_REFRESH};
 use crate::menuwin::{self, MenuWin, Mouse};
+use crate::modes::Mode;
 use crate::shared::{Action, SharedRef};
 use crate::tooltip::Tooltip;
 use crate::{config, util, win};
@@ -62,6 +63,8 @@ unsafe extern "system" fn main_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, 
             crate::recorded::force(lparam.clamp(0, 2) as u8);
             return 1;
         }
+        // Umodo's app Mindoo (umodo.rs)
+        WM_CMD if wparam == 34 => return crate::umodo::state(),
         WM_CMD => push(Ev::Cmd(wparam as u32, lparam)),
         WM_REFRESH => push(Ev::Refresh),
         W::WM_TIMER => push(Ev::Timer),
@@ -96,6 +99,12 @@ impl Ui {
                 util::log("quit (command 9)");
                 let _ = self.tx.send(Action::Quit);
                 return false;
+            }
+            Ev::Cmd(35, _) => self.menu.take(&crate::umodo::wanted()),
+            Ev::Cmd(36, _) => self.menu.say(),
+            Ev::Cmd(c @ 41..=43, _) => {
+                let mode = [Mode::Tidy, Mode::Marko, Mode::Reco][c as usize - 41];
+                let _ = self.tx.send(Action::Start { mode, by_key: false, fg: win::foreground() });
             }
             Ev::Cmd(c, ahk) => {
                 let _ = self.tx.send(Action::Cmd(c, ahk));
@@ -224,7 +233,13 @@ pub fn create_window() -> isize {
 /// The message loop until quit.
 pub fn run(hwnd: isize, tx: Sender<Action>, shared: SharedRef) {
     let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
-    let menu = MenuWin::new(tx.clone(), shared.clone());
+    crate::umodo::share(shared.clone());
+    let mut menu = MenuWin::new(tx.clone(), shared.clone());
+    // What was chosen in Umodo while this didn't run.
+    let wanted = crate::umodo::wanted();
+    if wanted.as_object().is_some_and(|w| !w.is_empty()) {
+        menu.take(&wanted);
+    }
     let mut ui = Ui {
         hwnd: hwnd as F::HWND,
         tx,
