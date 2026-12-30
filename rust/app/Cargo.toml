@@ -13,10 +13,10 @@ name = "umodo-mindoo"
 path = "src/main.rs"
 
 [dependencies]
-umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
-umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
-umodo-explore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
-metalcore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0c9c6a72af2c1fd6d285284a0de9d52340efd020" }
+umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0c9c6a72af2c1fd6d285284a0de9d52340efd020" }
+umodo-explore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0c9c6a72af2c1fd6d285284a0de9d52340efd020" }
+metalcore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0c9c6a72af2c1fd6d285284a0de9d52340efd020" }
 egui = "0.37"
 serde_json = { version = "1", features = ["preserve_order"] }
 
@@ -25,8 +25,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 windows = { version = "0.62", features = ["Foundation", "Media_Core", "Media_Playback"] }
 
 [dev-dependencies]
-umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
-umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
+umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0c9c6a72af2c1fd6d285284a0de9d52340efd020" }
+umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0c9c6a72af2c1fd6d285284a0de9d52340efd020" }
 
 # As in Umodo-Core, so that both share what they build.
 [profile.dev]

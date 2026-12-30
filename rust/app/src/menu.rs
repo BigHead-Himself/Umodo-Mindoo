@@ -3,8 +3,9 @@
 use crate::daemon::{self, Choices, MODES, Now, Pair, Phase, RECODOO, Where, cmd};
 use crate::store::{Reco, State};
 use egui::{Rect, Sense, Ui, pos2, vec2};
+use metalcore::widgets::draw;
 use metalcore::{Btn, Choice, Drop, Field, Setv, Slide, flow, nest, pop, show, th, toggle};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
@@ -21,12 +22,14 @@ pub struct Menu {
     sure: Option<Instant>,
     /// The name is being typed: it is handed over when that is done.
     naming: bool,
+    /// Umodo knows whether recordings of the screen show Mindoo's windows, as it is to be.
+    recorded: Option<bool>,
     wrong: (Sender<String>, Receiver<String>),
 }
 
 impl Default for Menu {
     fn default() -> Self {
-        Menu { now: Now::default(), asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, sure: None, naming: false, wrong: channel() }
+        Menu { now: Now::default(), asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, sure: None, naming: false, recorded: None, wrong: channel() }
     }
 }
 
@@ -48,6 +51,11 @@ impl Menu {
         }
         self.asked = Some(Instant::now());
         self.now = daemon::now();
+        if let Some(on) = daemon::recorded().filter(|r| self.recorded != Some(*r)) {
+            // An Umodo that is older than this shows them always.
+            let _ = cx.call("in-recordings", json!({"on": on}));
+            self.recorded = Some(on);
+        }
         if self.now.phase == Phase::Idle {
             self.levels.clear();
         } else {
@@ -300,25 +308,30 @@ impl Menu {
     }
 }
 
-/// A slider over names. Its place says how much of something there is.
-fn steps(ui: &mut Ui, icon: &str, title: &str, tip: &str, n: &mut usize, all: &[String], usual: usize) {
+/// A slider over names. Its place says how much of something there is. Its length only depends on the room that the row has:
+/// not on the name at its right, nor on whether there is something to bring back. Returns where the slider and the name are.
+fn steps(ui: &mut Ui, icon: &str, title: &str, tip: &str, n: &mut usize, all: &[String], usual: usize) -> [Rect; 2] {
+    let mut places = [Rect::NOTHING; 2];
     if all.is_empty() {
-        return;
+        return places;
     }
     let (was, last) = (*n, all.len() - 1);
     let mut back = false;
     let mut reset = || back = true;
-    Setv::new(icon, title).tip(tip).share(0.3).show(ui, (was != usual).then_some(&mut reset as &mut dyn FnMut()), |ui, w| {
+    Setv::new(icon, title).tip(tip).share(0.3).resets(true).show(ui, (was != usual).then_some(&mut reset as &mut dyn FnMut()), |ui, w| {
         let name = 58.0f32.min(w * 0.45);
         let r = ui.add_sized(vec2(w - name - 6.0, th(ui).row()), Slide::new(n, 0.0, last.max(1) as f64).marks((0..=last).map(|x| x as f64)).name(title));
         let t = th(ui);
-        show::entry(ui, "", &metalcore::theme::pretty(&all[(*n).min(last)]), t.font(), t.c.text_strong);
+        let at = ui.allocate_exact_size(vec2(name, t.row()), Sense::hover()).0;
+        draw::put(ui.painter(), at, draw::line(ui, &metalcore::theme::pretty(&all[(*n).min(last)]), t.font(), t.c.text_strong, name), t.c.text_strong);
+        places = [r.rect, at];
         r.changed()
     });
     if back {
         *n = usual;
     }
     *n = (*n).min(last);
+    places
 }
 
 /// As the name of a folder: "Two words" becomes "two-words".
@@ -368,4 +381,38 @@ pub fn waiting(ui: &mut Ui, waits: &[Reco], now: i64) -> Option<Wish> {
         }
     });
     wish
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::PointerButton;
+    use metalcore::render::Stage;
+
+    #[test]
+    fn a_slider_that_is_dragged_stays_as_long_as_it_is() {
+        let all: Vec<String> = ["low", "medium", "high", "xhigh", "max"].map(String::from).to_vec();
+        for wide in [150.0, 200.0, 260.0, 340.0, 520.0] {
+            let mut s = Stage::new(wide, 60.0);
+            let (mut n, mut at) = (0, [Rect::NOTHING; 2]);
+            let mut frame = |s: &mut Stage, n: &mut usize| {
+                s.run(0.02, |ui| at = steps(ui, "gauge", "Effort", "How long it thinks", n, &all, 2));
+                at
+            };
+            let first = frame(&mut s, &mut n);
+            let [track, name] = first;
+            assert!(track.width() > 20.0 && track.max.x <= name.min.x && name.max.x <= wide, "{first:?} in {wide}");
+            s.mouse(track.min.x + 8.0, track.center().y);
+            frame(&mut s, &mut n);
+            s.button(track.min.x + 8.0, track.center().y, PointerButton::Primary, true);
+            let mut seen = vec![];
+            for i in 0..=40 {
+                s.mouse(track.min.x + track.width() * i as f32 / 40.0, track.center().y);
+                assert_eq!(frame(&mut s, &mut n), first, "at {} in {wide}", all[n]);
+                seen.push(n);
+            }
+            seen.dedup();
+            assert_eq!(seen, [0, 1, 2, 3, 4]);
+        }
+    }
 }

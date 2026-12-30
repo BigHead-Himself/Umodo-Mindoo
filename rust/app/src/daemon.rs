@@ -15,6 +15,8 @@ pub mod cmd {
     pub const SEND: usize = 16;
     pub const MENU: usize = 17;
     pub const PAUSE: usize = 19;
+    /// Whether recordings of the screen show Mindoo's windows: it answers with 1, and 2 more if they do.
+    pub const RECORDED: usize = 31;
     pub const STATE: usize = 34;
     pub const TAKE: usize = 35;
     pub const SAY: usize = 36;
@@ -122,6 +124,19 @@ pub fn ask(what: usize) -> Option<usize> {
 
 pub fn now() -> Now {
     ask(cmd::STATE).map_or(Now::default(), Now::read)
+}
+
+/// Whether recordings of the screen show Mindoo's windows: "Record Mindoo", which the program keeps. None: nobody says so.
+pub fn recorded() -> Option<bool> {
+    if !can() {
+        return None;
+    }
+    let kept = || {
+        let v = crate::store::read_file(&state()?.join("recording.json"))?;
+        // The second is how it was written down until 2026-12-26.
+        v["set"]["widgets"].as_bool().or(v["mindoo"].as_bool())
+    };
+    ask(cmd::RECORDED).filter(|a| a & 1 != 0).map(|a| a & 2 != 0).or_else(kept)
 }
 
 /// The program: the one that runs, the one that came with this app, or an installed one.

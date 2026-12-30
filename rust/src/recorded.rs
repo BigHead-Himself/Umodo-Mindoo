@@ -8,6 +8,9 @@
 //! Drawdoo's commands on Mindoo's window (message 0x8531, answered at once by ui.rs): 30 recorded on (lParam 1) or
 //! off (0); 31 the answer is 1 (running) | 2 (recorded); 33, for a snip: the widgets in the screen copy (1), out of
 //! it (2), as set (0).
+//!
+//! Umodo's windows of Mindoo (the flying one, and what is opened from it) are Umodo's to put in or out of recordings: the
+//! app Mindoo (../app) asks for the setting (31) and hands it on. For a snip, they are asked directly (`tell_umodo`).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -33,7 +36,10 @@ fn load() {
     if LOADED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let on = files::settings(&file()).ok().and_then(|s| s.get("widgets")?.as_bool()).unwrap_or_else(config::test);
+    let kept = files::settings(&file()).ok().and_then(|s| s.get("widgets")?.as_bool());
+    // How it was written down until 2026-12-26.
+    let old = || umodo_formats::json::read(&umodo_formats::disk::read(&file()).ok()?).ok()?.0["mindoo"].as_bool();
+    let on = kept.or_else(old).unwrap_or_else(config::test);
     RECORDED.store(on, Ordering::SeqCst);
 }
 
@@ -56,12 +62,33 @@ pub fn set_recorded(on: bool) {
         util::log(&format!("Mindoo's widgets {} screen recordings", if on { "in" } else { "out of" }));
     }
     apply();
+    // At once; as the usual thing, the app Mindoo tells Umodo.
+    tell_umodo(if on { 1 } else { 2 });
 }
 
 /// Drawdoo's snip: the widgets in (1) or out of (2) the screen copy for a moment, or as set again (0).
 pub fn force(mode: u8) {
     FORCE.store(mode.min(2), Ordering::SeqCst);
     apply();
+    tell_umodo(mode.min(2));
+}
+
+/// Umodo's windows that go with Mindoo, the same way. Umodo listens for this message (crates/umodo-desktop/src/sys.rs in
+/// Umodo-Core); an older one doesn't, and its windows stay as they are.
+fn tell_umodo(mode: u8) {
+    if config::test() {
+        return;
+    }
+    let msg = unsafe { W::RegisterWindowMessageW(win::wide("Umodo.in-recordings.mindoo").as_ptr()) };
+    let mut after = std::ptr::null_mut();
+    // One message for each program is enough, but a second one does no harm.
+    loop {
+        after = unsafe { W::FindWindowExW(std::ptr::null_mut(), after, win::wide("Umodo").as_ptr(), std::ptr::null()) };
+        if after.is_null() || msg == 0 {
+            return;
+        }
+        win::post(after as isize, msg, mode as usize, 0);
+    }
 }
 
 fn included() -> bool {

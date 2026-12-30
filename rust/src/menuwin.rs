@@ -74,11 +74,12 @@ pub fn rec_rows_for(mindoo: bool, dd: Option<u32>) -> (Vec<RecItem>, Vec<Option<
         RecItem { label: "Mindoo widgets".into(), level: 2, on: mindoo, enabled: false, note: if mindoo { "recorded".into() } else { "not recorded".into() }, ..Default::default() },
         None,
     );
-    row(head("Snipped by Drawdoo"), None);
+    // Mindoo's windows aren't Drawdoo's: "Record Drawdoo" doesn't matter for them.
+    row(RecItem { enabled: running, ..head("Snipped by Drawdoo") }, None);
     row(item("Objects", 7), Some(RecAct::Drawdoo(7)));
     row(item("Widgets", 8), Some(RecAct::Drawdoo(8)));
     row(item("Magnifier", 9), Some(RecAct::Drawdoo(9)));
-    row(item("Mindoo widgets", 10), Some(RecAct::Drawdoo(10)));
+    row(RecItem { enabled: running, ..item("Mindoo widgets", 10) }, Some(RecAct::Drawdoo(10)));
     (items, acts)
 }
 
@@ -91,7 +92,7 @@ fn rec_tip(act: Option<RecAct>, it: &RecItem) -> String {
             if it.on { "on" } else { "off" }
         ),
         Some(RecAct::Drawdoo(0)) if !it.enabled => "Record Drawdoo: Drawdoo isn't running".into(),
-        Some(RecAct::Drawdoo(0)) => format!("Record Drawdoo: {}\nDrawdoo in screen recordings, its magnifier and its snips;\noff: in none of them (everything under it greyed){now}", if it.on { "on" } else { "off" }),
+        Some(RecAct::Drawdoo(0)) => format!("Record Drawdoo: {}\nDrawdoo in screen recordings, its magnifier and its snips;\noff: in none of them (all that is Drawdoo's under it greyed){now}", if it.on { "on" } else { "off" }),
         Some(RecAct::Drawdoo(1)) => format!("Drawdoo's drawing in screen recordings{now}"),
         Some(RecAct::Drawdoo(2)) => format!("Drawdoo's widgets in screen recordings: points, handles, menus,\nnames, comments, parenting lines, its tips bar (as shown){now}"),
         Some(RecAct::Drawdoo(3)) => format!("Drawdoo's magnifier (F1) in screen recordings: recorded,\nit sits beside the pointer rather than on it{now}"),
@@ -1682,5 +1683,25 @@ fn rec_what(n: usize) -> &'static str {
         8 => "widgets in snips",
         9 => "magnifier in snips",
         _ => "Mindoo widgets in snips",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_drawdoo_greys_only_what_is_drawdoos() {
+        let usable = |mindoo: bool, dd: Option<u32>| -> Vec<RecAct> {
+            let (items, acts) = rec_rows_for(mindoo, dd);
+            assert_eq!(items.len(), acts.len());
+            items.iter().zip(&acts).filter(|(i, a)| i.enabled && a.is_some()).filter_map(|(_, a)| *a).collect()
+        };
+        use RecAct::{Drawdoo as D, Mindoo as M};
+        assert_eq!(usable(true, Some(1)), [M, D(0), D(1), D(2), D(3), D(4), D(5), D(7), D(8), D(9), D(10)]);
+        // Mindoo's widgets in a snip aren't Drawdoo's, and their heading isn't greyed either.
+        assert_eq!(usable(true, Some(0)), [M, D(0), D(10)]);
+        assert!(rec_rows_for(true, Some(0)).0.iter().any(|i| i.header && i.enabled && i.label == "Snipped by Drawdoo"));
+        assert_eq!(usable(true, None), [M]);
     }
 }
