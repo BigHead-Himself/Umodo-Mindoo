@@ -254,6 +254,10 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         let mut c = std::process::Command::new(std::env::current_exe().unwrap());
         c.args([test, "--exact", "--nocapture"]).env("MINDOO_TEST_ALONE", dir).env("MINDOO_SETTINGS", &file).env("S2T_STATE", dir);
+        // The test beside this one sets these while it runs.
+        for name in ["MINDOO_SET_RECODOO_DEFAULT_FOLDER", "MINDOO_SET_RECODOO_CHAT_START"] {
+            c.env_remove(name);
+        }
         let out = c.output().unwrap();
         assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
