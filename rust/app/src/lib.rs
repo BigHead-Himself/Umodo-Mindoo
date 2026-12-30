@@ -21,7 +21,7 @@ use std::time::Instant;
 use umodo_explore::{Action, Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
 use umodo_formats::time::utc_text;
 use umodo_formats::types::info::ViewKind;
-use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, View};
+use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, View};
 
 const STATES: &[(&str, &str, &str, f32)] = &[
     ("recording", "Recording", "circle-dot", 5.0),
@@ -272,6 +272,7 @@ impl App for Mindoo {
             sections,
             commands,
             contexts,
+            settings: vec![Setting::new("Recording", "ready", "Ready at once", "The program that records starts with Umodo, so that its hotkeys don't have to wait for it", SetBy::Switch, true)],
             awake: true,
             tips: vec![
                 "A click on a sentence of a task goes to the moment where it was said.".into(),
@@ -283,6 +284,10 @@ impl App for Mindoo {
     }
 
     fn start(&mut self, cx: &mut Cx) {
+        let on = |with: Value| cx.call("setting", with).is_ok_and(|v| v == true);
+        if daemon::can() && on(json!({"name": "ready"})) && on(json!({"app": "umodo", "name": "hotkeys-on"})) {
+            daemon::send(cmd::HELLO, |e| eprintln!("the program that records: {e}"));
+        }
         let of = |n: &str| cx.call("folder", json!({"of": n})).ok().and_then(|v| v.as_str().map(PathBuf::from));
         self.folder = of("recodoos").unwrap_or_else(|| cx.own().join("recodoos"));
         self.ex.shelve(of("stuff").map(|s| s.join("assets/seeks/mindoo")).as_deref(), seeks());
@@ -398,7 +403,8 @@ impl App for Mindoo {
         match r.command.as_str() {
             "menu" => match self.menus.first() {
                 Some(a) => cx.say(Say::Close(*a)),
-                None => cx.open("menu", How::PopUp, None, Value::Null),
+                // Beside the mouse, in front of whatever is used.
+                None => cx.open("menu", How::PopUp, None, json!({"at": "mouse"})),
             },
             n if MODES.iter().any(|m| m.0 == n) => self.menu.start(MODES.iter().position(|m| m.0 == n).unwrap_or(RECODOO)),
             "send" => self.menu.send(cmd::SEND),
