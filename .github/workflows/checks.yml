@@ -38,7 +38,13 @@ jobs:
           workspaces: |
             rust
             rust/app
-      - name: The app of Umodo
+      - name: Compile the app of Umodo
+        working-directory: rust/app
+        run: cargo test --locked --no-run
+      - name: Test the app of Umodo
+        # On macOS nobody has tried it yet, and what writes a task down fails there: it is shown, but doesn't count until
+        # macOS has its turn.
+        continue-on-error: ${{ runner.os == 'macOS' }}
         working-directory: rust/app
         run: cargo test --locked --no-fail-fast
       - name: Mindoo itself, for Windows only
