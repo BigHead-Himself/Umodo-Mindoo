@@ -162,10 +162,20 @@ fn up() -> Result<(), String> {
     Err("The program that records doesn't answer".into())
 }
 
-/// Without a console window of its own.
+/// Without a console window of its own, and without this app's input and output: those are its link to Umodo, where nobody
+/// else may write, and which has to end when the app ends.
 pub fn quiet(p: &Path, args: &[&str]) -> std::process::Command {
+    use std::process::Stdio;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        for h in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+            unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
     let mut c = std::process::Command::new(p);
-    c.args(args);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
     c

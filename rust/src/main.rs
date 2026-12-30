@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::System::Console as C;
 use windows_sys::Win32::System::Threading as T;
 
 fn main() {
@@ -104,6 +105,10 @@ fn daemon(args: &[String]) -> i32 {
         return 1;
     }
     win::dpi_aware();
+    // The chats' consoles take over what this one was started with, and end at once when that is a pipe or nothing at all.
+    for h in [C::STD_INPUT_HANDLE, C::STD_OUTPUT_HANDLE, C::STD_ERROR_HANDLE] {
+        unsafe { C::SetStdHandle(h, std::ptr::null_mut()) };
+    }
     let _ = std::fs::create_dir_all(config::state());
     let _ = std::fs::create_dir_all(config::out());
     std::panic::set_hook(Box::new(|p| {
