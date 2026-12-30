@@ -44,6 +44,18 @@ pub fn default_root() -> PathBuf {
         .join(r"Umodo\Mindoo")
 }
 
+/// Where Mindoo keeps what it writes itself (state\, out\), and where its hidden chats work: where it is installed. One that
+/// came with Umodo's app is in the folder of a package, which the next version replaces, so it keeps them in
+/// `%LOCALAPPDATA%\Umodo\Mindoo`: they are there in every version, together with those of a Mindoo that is installed on its own.
+pub fn keeps() -> PathBuf {
+    if is_packed(root()) { default_root() } else { root().to_path_buf() }
+}
+
+/// Whether this folder of Mindoo is beside Umodo's app, in its package.
+fn is_packed(root: &Path) -> bool {
+    root.parent().is_some_and(|p| p.join("umodo-mindoo.exe").is_file())
+}
+
 static TEST: OnceLock<bool> = OnceLock::new();
 
 /// `--test`: a second instance beside the real one (its own window class, mutex and state folder).
@@ -63,12 +75,25 @@ pub fn state() -> PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join(format!("mindoo-state-{}", std::process::id()));
     }
-    root().join(if test() { "state-test" } else { "state" })
+    keeps().join(if test() { "state-test" } else { "state" })
 }
 
 /// Results of the chats, picked up by the delivery.
 pub fn out() -> PathBuf {
-    root().join(if test() { "out-test" } else { "out" })
+    keeps().join(if test() { "out-test" } else { "out" })
+}
+
+/// The chats' `--settings`: how they come, with the folder where the mod is now. A package is laid out in one folder and then
+/// copied into others, so what was written into the file at first may lead nowhere.
+pub fn chat_settings() -> PathBuf {
+    let comes = root().join("settings.json");
+    let Some(mut v) = util::read_json(&comes) else { return comes };
+    v["env"]["CLAUDE_CODE_PLUGIN_DIRS"] = root().join("mod").to_string_lossy().into();
+    let to = state().join("chat-settings.json");
+    match std::fs::write(&to, v.to_string()) {
+        Ok(()) => to,
+        Err(_) => comes,
+    }
 }
 
 pub fn prompts() -> PathBuf {
@@ -280,6 +305,22 @@ mod tests {
         for name in ["MINDOO_SET_RECODOO_DEFAULT_FOLDER", "MINDOO_SET_RECODOO_CHAT_START"] {
             unsafe { std::env::remove_var(name) };
         }
+    }
+
+    /// The mod is found wherever Mindoo has been copied to, and one in a package keeps its files outside of it.
+    #[test]
+    fn a_copied_package_finds_its_mod() {
+        std::fs::create_dir_all(state()).unwrap();
+        let v = util::read_json(&chat_settings()).unwrap();
+        assert!(Path::new(v["env"]["CLAUDE_CODE_PLUGIN_DIRS"].as_str().unwrap()).join("hooks").is_dir(), "{v}");
+        assert_eq!(v["voice"]["autoSubmit"], true);
+        let package = std::env::temp_dir().join(format!("mindoo-packed-{}", std::process::id()));
+        let root = package.join("mindoo");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!is_packed(&root));
+        std::fs::write(package.join("umodo-mindoo.exe"), "").unwrap();
+        assert!(is_packed(&root));
+        std::fs::remove_dir_all(package).unwrap();
     }
 
     #[test]

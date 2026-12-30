@@ -3,7 +3,7 @@
 //!
 //! A chat is `conhost.exe --headless claude ...` (no window anywhere, so starting one never shows or activates
 //! anything): tidydoo/chat-model, tidydoo/chat-effort (Haiku, low) on the account with the most usage left, the
-//! session settings in ..\settings.json (voice hold-to-talk with autoSubmit, notifications off, only the mod in
+//! session settings in ..\settings.json, with the mod's folder filled in (voice hold-to-talk with autoSubmit, notifications off, only the mod in
 //! ..\mod), CLAUDE_CODE_SKIP_PROMPT_HISTORY (no transcript), no MCP servers. Its mod reports in state\<id>.txt and
 //! does what state\<id>.role says with the transcript.
 //!
@@ -85,9 +85,9 @@ pub fn launch(reason: &str) -> String {
         .args(["--model", &config::setting("tidydoo/chat-model")])
         .args(["--effort", &config::setting("tidydoo/chat-effort")])
         .arg("--settings")
-        .arg(config::root().join("settings.json"))
+        .arg(config::chat_settings())
         .args(["--permission-mode", "acceptEdits", "--strict-mcp-config"])
-        .current_dir(config::root());
+        .current_dir(config::keeps());
     accounts::clean_env(&mut cmd, &acct);
     cmd.env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
         .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")

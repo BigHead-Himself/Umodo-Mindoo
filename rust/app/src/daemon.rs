@@ -136,7 +136,11 @@ pub fn program() -> Option<PathBuf> {
 
 /// Its folder for what it only keeps for itself.
 fn state() -> Option<PathBuf> {
-    Some(program()?.parent()?.parent()?.join(if test() { "state-test" } else { "state" }))
+    let root = program()?.parent()?.parent()?.to_path_buf();
+    // One that came with this app keeps it outside of the package, as `config::keeps` says there.
+    let packed = root.parent().is_some_and(|p| p.join("umodo-mindoo.exe").is_file());
+    let keeps = if packed { PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Umodo/Mindoo") } else { root };
+    Some(keeps.join(if test() { "state-test" } else { "state" }))
 }
 
 /// Starts it if it doesn't run, and waits until it answers.
