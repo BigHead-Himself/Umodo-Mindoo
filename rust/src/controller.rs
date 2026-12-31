@@ -655,7 +655,7 @@ impl Controller {
             self.flash(t, s);
         }
         if reco_was && !self.reco.active() && self.running().is_none() && self.shared.lock().unwrap().run.mode.is_some() {
-            self.ended(); // stopped by itself (recodoo/max-minutes, the capture ended)
+            self.ended(); // stopped by itself (the capture ended)
         }
         if now >= self.next_deliver {
             self.next_deliver = now + Duration::from_millis(250);

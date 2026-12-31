@@ -333,14 +333,14 @@ mod tests {
                 &dir,
                 r#"{"umodo": "settings/1", "of": "mindoo", "set": {
                     "recodoo/fps": 15, "recodoo/whisper-align": true, "github/label": "", "recodoo/folder": "home:/Recodoos", "menu/models": ["opus", "fable"],
-                    "recodoo/max-minutes": "90", // as text
+                    "recodoo/whisper-timeout-minutes": "90", // as text
                     "projects": [{"project": "CORE", "about": "The core."}, {"about": "Without a name."}, {"project": "META"}],
                 }}"#,
             );
             std::fs::remove_dir_all(&dir).unwrap();
             return;
         };
-        let look = || (setting("recodoo/fps"), setting_num("recodoo/max-minutes"), setting_on("recodoo/whisper-align"), setting("github/label"), setting_list("menu/models"));
+        let look = || (setting("recodoo/fps"), setting_num("recodoo/whisper-timeout-minutes"), setting_on("recodoo/whisper-align"), setting("github/label"), setting_list("menu/models"));
         let first = look();
         assert_eq!(first, ("15".into(), 90.0, true, String::new(), vec!["opus".to_string(), "fable".into()]));
         assert_eq!(setting_folder("recodoo/folder"), home().join("Recodoos").display().to_string());

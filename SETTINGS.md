@@ -42,7 +42,7 @@ Claude Code chats without a window. They hear the voice in all modes.
 
 | Setting | As it comes | What it is |
 | --- | --- | --- |
-| `chats/max-minutes` | `10` | A dictation that somebody forgot is sent by itself after this many minutes. |
+| `chats/max-minutes` | `0` | A dictation that somebody forgot is sent by itself after this many minutes. `0`: it goes on until somebody ends it, as every recording does. |
 | `chats/ready` | `1` | How many chats are kept ready for the next dictation. A recodoo that is being recorded asks for one more. |
 | `chats/max-age-minutes` | `30` | A ready chat that is older is replaced by a new one, so that the account with the most usage left is taken. |
 
@@ -69,7 +69,6 @@ Claude Code chats without a window. They hear the voice in all modes.
 | `recodoo/folder` | `"O:/Mindoos"` | Where the recodoos go: a folder with the task for each. |
 | `recodoo/raw-folder` | `"O:/Mindoos/raw"` | Where the recordings go once they are over. |
 | `recodoo/staging-folder` | `"home:/AppData/Local/Mindoo/raw"` | Where they are recorded: on a fast disk that is always there. |
-| `recodoo/max-minutes` | `60` | A recording ends by itself after this many minutes. |
 | `recodoo/voice-chunk-minutes` | `4` | The voice goes to one hidden chat after the other, about this many minutes to each (cut at a pause, with a second of both). |
 | `recodoo/fps` | `10` | Pictures per second of the screen recording. |
 | `recodoo/audio` | `"default"` | The microphone that goes into `voice.flac`: `"default"` (the one that Windows uses), `"off"`, or the name of one. |
@@ -78,7 +77,7 @@ Claude Code chats without a window. They hear the voice in all modes.
 | `recodoo/whisper-language` | `"en"` | `"en"`, `"pt"`, `"es"` ... or `"auto"`. |
 | `recodoo/whisper-device` | `"auto"` | `"auto"` (the less busy graphics card with enough memory free, else the processor), `"cuda:0"`, `"cuda:1"` or `"cpu"`. |
 | `recodoo/whisper-align` | `false` | Whether WhisperX places the words instead. In a test, Whisper's own times were closer. |
-| `recodoo/whisper-timeout-minutes` | `20` | Whisper is stopped after this many minutes. |
+| `recodoo/whisper-timeout-minutes` | `20` | Whisper is stopped after this many minutes, or as many as the recording is long, if that is more. |
 | `recodoo/dual-stage` | `true` | On: AI1, a hidden chat, writes the task down, and AI2, a chat in a window, does it. Off: one AI does both, in a window (`scripts/ai1.ps1`). The menu keeps what was chosen there last. |
 | `recodoo/ai2-at-once` | `false` | With Dual Stage on: whether AI2 starts by itself once AI1 is done. Off: the recodoo waits, and `recodoo-<name>` goes to the clipboard for any chat to take it over. The menu keeps what was chosen there last. |
 | `recodoo/ai1-model` | `"opus"` | The model that writes the task down. The slider in the menu starts here. |

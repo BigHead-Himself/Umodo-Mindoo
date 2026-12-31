@@ -138,7 +138,8 @@ pub fn set_role(cid: &str, fields: &[(&str, String)]) {
     let _ = util::write_fields(&state_file(cid, "role"), &all);
 }
 
-/// Space into the chat's console every 30 ms until state\<id>.stop: voice mode records (`mindoo hold`).
+/// Space into the chat's console every 30 ms until state\<id>.stop: voice mode records (`mindoo hold`). `max_s`: the longest that
+/// goes on, 0 for as long as somebody records.
 pub fn start_holder(c: &Chat, max_s: f64) -> Option<Child> {
     let stop = state_file(&c.id, "stop");
     let _ = std::fs::remove_file(&stop);

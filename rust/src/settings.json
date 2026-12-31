@@ -3,7 +3,7 @@
   "of": "mindoo",
   "about": "Every setting of Mindoo as it comes. SETTINGS.md says what each is for. Whoever wants something else writes only that into a file of their own, %APPDATA%/Mindoo/settings.json.",
   "set": {
-    "chats/max-minutes": 10,
+    "chats/max-minutes": 0,
     "chats/ready": 1,
     "chats/max-age-minutes": 30,
     "tidydoo/model": "haiku",
@@ -15,7 +15,6 @@
     "recodoo/folder": "O:/Mindoos",
     "recodoo/raw-folder": "O:/Mindoos/raw",
     "recodoo/staging-folder": "home:/AppData/Local/Mindoo/raw",
-    "recodoo/max-minutes": 60,
     "recodoo/voice-chunk-minutes": 4,
     "recodoo/fps": 10,
     "recodoo/audio": "default",

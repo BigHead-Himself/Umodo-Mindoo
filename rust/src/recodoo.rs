@@ -333,7 +333,7 @@ impl Recodoo {
         pool.take(&c);
         s.chunk += 1;
         chats::set_role(&c.id, &[("role", "recodoo".into()), ("session", s.dir.display().to_string()), ("chunk", s.chunk.to_string())]);
-        let helper = chats::start_holder(&c, config::setting_num("recodoo/max-minutes") * 60.0 + 900.0);
+        let helper = chats::start_holder(&c, 0.0);
         if helper.is_none() {
             return false;
         }
@@ -359,16 +359,9 @@ impl Recodoo {
             }
         }
         if s.phase != SPhase::Stopping {
-            let rec_s = s.t0.elapsed().as_secs_f64() - s.paused_total.as_secs_f64() - s.paused_since.map(|p| p.elapsed().as_secs_f64()).unwrap_or(0.0);
-            let why = if s.cap.try_wait().ok().flatten().is_some() {
-                Some("the capture process ended by itself")
-            } else if rec_s > config::setting_num("recodoo/max-minutes") * 60.0 {
-                Some("it reached recodoo/max-minutes")
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                util::log(&format!("recodoo {}: {why}", s.id));
+            // Nothing but whoever records ends a recording, however long it takes.
+            if s.cap.try_wait().ok().flatten().is_some() {
+                util::log(&format!("recodoo {}: the capture process ended by itself", s.id));
                 notes.push((self.stop(false), 2.0));
                 return notes;
             }

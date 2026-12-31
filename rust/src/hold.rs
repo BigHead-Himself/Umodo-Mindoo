@@ -5,7 +5,7 @@
 //! input every 30 ms: voice mode starts after 5 events at most 120 ms apart and stops 200 ms after the last.
 //! The events go into that console only, not through Windows' keyboard input. Ends when the stop file appears
 //! (its text "cancel": Esc first, which drops the recording), when the console is gone (exit 5) or after max
-//! seconds (exit 4; default 600).
+//! seconds (exit 4), if there is such a number and it isn't 0.
 
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ fn key(h: F::HANDLE, vk: u16, scan: u16, ch: u16) -> bool {
 pub fn main(args: &[String]) -> i32 {
     let pid: u32 = args.first().and_then(|a| a.parse().ok()).unwrap_or(0);
     let Some(stop) = args.get(1).map(std::path::PathBuf::from) else { return 1 };
-    let max_s: f64 = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(600.0);
+    let max_s: f64 = args.get(2).and_then(|a| a.parse().ok()).filter(|s| *s > 0.0).unwrap_or(f64::INFINITY);
     unsafe {
         C::FreeConsole();
         if C::AttachConsole(pid) == 0 {

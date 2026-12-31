@@ -1120,9 +1120,6 @@ fn run(dir: &Path) -> i32 {
     let stop_file = dir.join("stop");
     let pause_file = dir.join("pause");
     let owner = std::env::var("MINDOO_OWNER").ok().and_then(|p| p.parse().ok()).map(win::Watch::new);
-    let max_s = config::setting_num("recodoo/max-minutes").max(1.0) * 60.0;
-    let mut paused_total = 0.0f64;
-    let mut paused_at: Option<Instant> = None;
     let mut last_flush = Instant::now();
     let mut told_voice = 0u32;
     loop {
@@ -1133,27 +1130,18 @@ fn run(dir: &Path) -> i32 {
             cap.log("Mindoo's daemon is gone: the recording ends here (the session stays in this folder, not processed)");
             break;
         }
-        let rec_s = cap.p0.elapsed().as_secs_f64() - paused_total - paused_at.map(|p| p.elapsed().as_secs_f64()).unwrap_or(0.0);
-        if rec_s > max_s + 30.0 {
-            cap.log("recodoo/max-minutes (+30 s) reached");
-            break;
-        }
         std::thread::sleep(Duration::from_millis(250));
         let want_pause = pause_file.exists();
         if want_pause != cap.paused.load(Ordering::SeqCst) {
             if want_pause {
                 cap.put("input", &json!({"t": cap.t(), "event": "pause"}), true);
                 cap.paused.store(true, Ordering::SeqCst);
-                paused_at = Some(Instant::now());
                 run.pauses.push(json!({"start": util::now_s(), "t": cap.t()}));
                 cap.log("pause (pause file)");
                 run.stop_segment();
             } else {
                 cap.paused.store(false, Ordering::SeqCst);
                 cap.resets.fetch_add(1, Ordering::SeqCst);
-                if let Some(p) = paused_at.take() {
-                    paused_total += p.elapsed().as_secs_f64();
-                }
                 if let Some(last) = run.pauses.last_mut() {
                     last["end"] = util::now_s().into();
                     last["t_end"] = cap.t().into();

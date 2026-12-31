@@ -155,6 +155,9 @@ struct Frame {
 const FRAMES_PER_MIN: usize = 20;
 const FRAMES_MIN: usize = 200;
 
+/// Two frames of a video less than this apart, in seconds, count as one: they have the same time.
+const SAME: f64 = 0.0005;
+
 fn frame_limit(ms: f64) -> usize {
     ((ms / 60000.0 * FRAMES_PER_MIN as f64).ceil() as usize).max(FRAMES_MIN)
 }
@@ -285,7 +288,8 @@ impl Session {
         let dev = if dev.is_empty() { "auto".to_string() } else { dev.to_lowercase() };
         let mut why = if dev != "auto" { format!("the setting whisper-device: {dev}") } else { String::new() };
         let mut dev = dev;
-        let limit = config::setting_num("recodoo/whisper-timeout-minutes").max(1.0) * 60.0;
+        // On the processor it can take about as long as somebody spoke.
+        let limit = (config::setting_num("recodoo/whisper-timeout-minutes").max(1.0) * 60.0).max(self.ended() - self.epoch0);
         for attempt in 0..2 {
             let mut c = Command::new(config::PYTHON);
             // faulthandler: a crash in Whisper's native code still leaves the Python stack in words.err.
@@ -918,7 +922,10 @@ impl Session {
             .as_array()
             .map(|a| a.iter().filter_map(|p| p["pts_time"].as_str().and_then(|s| s.parse().ok())).collect())
             .unwrap_or_default();
+        // The recorder sometimes gives two frames the same time. Only the first of them counts: ffmpeg hands over one picture for each
+        // time that is asked for (see select below), otherwise all pictures after it would be one behind.
         pts.sort_by(|a, b| a.total_cmp(b));
+        pts.dedup_by(|b, a| (*b - *a).abs() < SAME);
         if w == 0 || h == 0 || pts.is_empty() {
             return Err(format!("no frames in the video ({w}x{h}, {} packets)", pts.len()));
         }
@@ -939,9 +946,9 @@ impl Session {
         if uniq.is_empty() {
             return Ok(Vec::new());
         }
-        let expr: Vec<String> = uniq.iter().map(|k| format!("lt(abs(t-{:.6})\\,0.0005)", pts[*k])).collect();
+        let expr: Vec<String> = uniq.iter().map(|k| format!("lt(abs(t-{:.6})\\,{SAME})", pts[*k])).collect();
         let script = self.dir.join("frames").join("select.txt");
-        let _ = std::fs::write(&script, format!("select='{}',format=rgba", expr.join("+")));
+        let _ = std::fs::write(&script, format!("select='({})*(isnan(prev_selected_t)+gt(t-prev_selected_t\\,{SAME}))',format=rgba", expr.join("+")));
         let mut c = Command::new(config::FFMPEG);
         c.args(["-hide_banner", "-nostats", "-loglevel", "error", "-copyts", "-i"])
             .arg(video)
@@ -2038,6 +2045,40 @@ mod tests {
         assert_eq!(v.last().unwrap().t, 600_000.0);
         // a short one keeps all of its frames
         assert_eq!(thin((0..200).map(|i| fr(i as f64 * 400.0, 3)).collect(), frame_limit(80_000.0)).len(), 200);
+    }
+
+    /// A video whose frames get brighter one by one, every seventh with the time of the one before it: each picture has to be the one of
+    /// its own time, up to the end.
+    #[test]
+    fn pictures_keep_to_their_times() {
+        if !Path::new(config::FFMPEG).exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mindoo-frames-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("frames")).unwrap();
+        let video = dir.join("screen.mkv");
+        let mut c = Command::new(config::FFMPEG);
+        c.args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=64x48:r=10:d=6"]);
+        c.args(["-vf", "format=yuv420p,geq=lum='16+3*N':cb=128:cr=128,setpts='N-floor(N/7)'", "-fps_mode", "passthrough", "-c:v", "ffv1"]).arg(&video);
+        let (code, _, err) = util::run(c, Duration::from_secs(60)).unwrap();
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        let s = Session { dir: dir.clone(), info: json!({"id": "x"}), cap: json!({}), epoch0: 0.0, words: None, mouse: None };
+        // The numbers of the frames that have a time of their own, or are the first with it.
+        let first: Vec<usize> = (0..60).filter(|n| n % 7 != 0 || *n == 0).collect();
+        let want: Vec<Frame> = (0..first.len()).map(|i| Frame { t: i as f64 * 100.0 - 20.0, t0: 0.0, pri: 0, xy: None, items: Vec::new(), why: String::new() }).collect();
+        let got = s.grab(&video, 0.0, &want).unwrap();
+        assert_eq!(got.len(), want.len());
+        for (g, n) in got.iter().zip(&first) {
+            let data = skia_safe::Data::new_copy(&std::fs::read(dir.join(g["file"].as_str().unwrap())).unwrap());
+            let picture = skia_safe::Image::from_encoded(data).unwrap();
+            let light = picture.peek_pixels().map(|p| p.get_color((32, 24)).r()).unwrap_or_else(|| {
+                let mut on = skia_safe::surfaces::raster_n32_premul((64, 48)).unwrap();
+                on.canvas().draw_image(&picture, (0, 0), None);
+                on.peek_pixels().unwrap().get_color((32, 24)).r()
+            });
+            assert_eq!((light as f64 * 219.0 / 255.0 / 3.0).round() as usize, *n, "the picture at {}", g["t"]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
