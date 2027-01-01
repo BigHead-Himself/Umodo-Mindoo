@@ -16,6 +16,8 @@ pub enum Action {
     /// Start a mode (a start key or the menu's Start). `by_key`: a start key: the selection is copied once
     /// AutoHotkey says the keys are let go (command 18).
     Start { mode: Mode, by_key: bool, fg: isize },
+    /// Start a tidydoo whose text goes to Umodo's app.
+    Dictate,
     /// Send what runs.
     Send,
     Cancel,

@@ -1,9 +1,11 @@
 //! Mindoo: what is said and shown becomes text, or a task that an AI carries out.
 
 pub mod daemon;
+pub mod dictate;
 pub mod menu;
 pub mod reco;
 pub mod store;
+pub mod widget;
 
 use crate::daemon::{MODES, Phase, RECODOO, cmd};
 use crate::menu::{Menu, Wish};
@@ -24,7 +26,7 @@ use umodo_sdk::parts::{scroll_y, show};
 use umodo_sdk::parts::play::Played;
 use umodo_sdk::run::{App, View};
 use umodo_sdk::ui::Ui;
-use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting};
+use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Note, Panel, Run, Say, Section, SetBy, Setting};
 
 const STATES: &[(&str, &str, &str, f32)] = &[
     ("recording", "Recording", "circle-dot", 5.0),
@@ -60,6 +62,9 @@ pub struct Mindoo {
     /// The areas that only have the section Mindoo.
     menus: Vec<Area>,
     pub menu: Menu,
+    pub widget: widget::Widget,
+    /// What is dictated into a field.
+    dictation: Option<dictate::Dictation>,
     /// Where recodoos are: at home, and where the program that records puts them.
     folder: PathBuf,
 }
@@ -130,6 +135,8 @@ pub fn app() -> Box<dyn App> {
         last: None,
         menus: vec![],
         menu: Menu::default(),
+        widget: Default::default(),
+        dictation: None,
         folder: PathBuf::new(),
     })
 }
@@ -176,6 +183,38 @@ impl Mindoo {
             }
             Some(Wish::Start(p)) => self.begin(cx, &p),
             None => {}
+        }
+    }
+
+    /// Shows the menu beside the mouse, in front of whatever is used, or puts it away.
+    fn toggle(&mut self, cx: &mut Cx) {
+        match self.menus.first() {
+            Some(a) => cx.say(Say::Close(*a)),
+            None => cx.open("menu", How::PopUp, None, json!({"at": "mouse"})),
+        }
+    }
+
+    /// What the program that records would show, and what was dictated.
+    fn told(&mut self, cx: &mut Cx, all: Vec<Value>) {
+        for v in all {
+            let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            match v["kind"].as_str().unwrap_or("") {
+                "flash" => cx.say(Say::Note(Note { icon: "mic".into(), text: text("text"), seconds: v["seconds"].as_f64().map(|s| s as f32), ..Default::default() })),
+                "corner" => cx.say(Say::Note(Note { name: "corner".into(), icon: "bot".into(), text: text("text"), corner: true, ..Default::default() })),
+                "note" => {
+                    let what = json!({"icon": "mic", "title": text("title"), "text": text("text"), "open": v["open"]});
+                    if cx.call("remind", what).is_err() {
+                        cx.toast("mic", format!("{}, {}", text("title"), text("text")));
+                    }
+                }
+                "menu" => self.toggle(cx),
+                k => {
+                    if let Some(d) = &mut self.dictation {
+                        d.heard(k, &text("text"));
+                        cx.beat();
+                    }
+                }
+            }
         }
     }
 
@@ -240,6 +279,7 @@ impl App for Mindoo {
             c("cancel", "Cancel", "x", &["CapsLock+Delete"]).everywhere().when("mindoo:recording").about("Throws the recording away"),
             c("ai2", "AI2 at once: on or off", "fast-forward", &["CapsLock+Insert"]).everywhere().about("Without waiting for a look at the task"),
             c("pause", "Pause or go on", "pause", &[]).everywhere().when("mindoo:recording"),
+            c("dictate", "Dictate into a field", "mic", &[]).quiet().about("For other apps: what is said goes to the field that asks for it"),
             c("play", "Play or pause", "play", &["Space", "K"]).area("recodoo"),
             c("back", "5 seconds back", "rewind", &["Left", "J"]).area("recodoo"),
             c("on", "5 seconds on", "fast-forward", &["Right", "L"]).area("recodoo"),
@@ -268,6 +308,7 @@ impl App for Mindoo {
                     .panel(Panel::at(Edge::Right).with(Division::new(270.0, &["stages"])))
                     .panel(Panel::at(Edge::Bottom).with(Division::bar("strip"))),
                 AreaKind::new("menu", "Mindoo", "mic", "The menu, in a window of its own").hidden().sized(360.0, 560.0),
+                AreaKind::new("widget", "Mindoo", "mic", "What is recorded now, above all windows").hidden(),
             ],
             sections,
             commands,
@@ -290,6 +331,23 @@ impl App for Mindoo {
         }
         let of = |n: &str| cx.call("folder", json!({"of": n})).ok().and_then(|v| v.as_str().map(PathBuf::from));
         self.folder = of("recodoos").unwrap_or_else(|| cx.own().join("recodoos"));
+        self.widget.start(cx);
+        daemon::SHOWS.store(self.widget.can(), std::sync::atomic::Ordering::Relaxed);
+        let t = cx.teller.clone();
+        daemon::listen(move || t.tell("told", Value::Null));
+    }
+
+    fn event(&mut self, cx: &mut Cx, name: &str, with: &Value) {
+        match name {
+            // With something in it, it is what the program that records would have told: for tests.
+            "told" => {
+                let l = with.as_array().cloned().unwrap_or_else(daemon::told);
+                self.told(cx, l);
+                self.menu.again();
+            }
+            "over-moved" => self.widget.moved(with),
+            _ => {}
+        }
     }
 
     fn open(&mut self, cx: &mut Cx, a: Area, kind: &str, state: &Value) {
@@ -320,9 +378,18 @@ impl App for Mindoo {
 
     /// The contexts hold everywhere, whether somebody looks at Mindoo or not.
     fn beat(&mut self, cx: &mut Cx) -> Option<f64> {
+        self.menu.quick = self.dictation.is_some();
         self.menu.look(cx);
         self.look(cx);
         let n = self.menu.now;
+        if let Some(d) = &mut self.dictation
+            && !d.goes_on(cx, &n)
+        {
+            self.dictation = None;
+        }
+        // Whoever dictates into a field sees it there.
+        let on = n.phase != Phase::Idle && self.menus.is_empty() && self.dictation.is_none();
+        self.widget.show(cx, on, self.menu.is_hidden());
         if let Some(m) = n.mode.filter(|_| n.phase != Phase::Idle) {
             cx.context(&format!("recording/{}", MODES[m].0));
         }
@@ -336,7 +403,7 @@ impl App for Mindoo {
         if w > 0 {
             cx.context(&format!("waiting/{w}"));
         }
-        Some(if n.phase == Phase::Idle { 2.0 } else { 0.5 })
+        Some(if self.dictation.is_some() { 0.07 } else if n.phase == Phase::Idle { 2.0 } else { 0.5 })
     }
 
     fn tick(&mut self, cx: &mut Cx) {
@@ -347,6 +414,19 @@ impl App for Mindoo {
 
     fn view(&mut self, ui: &mut Ui, cx: &mut Cx, v: &View) {
         let a = v.area;
+        if v.kind == "widget" {
+            self.menu.look(cx);
+            ui.ctx().request_repaint_after_secs(if self.menu.now.phase == Phase::Recording { 0.08 } else { 0.5 });
+            match self.widget.view(ui, &self.menu.now) {
+                Some(widget::Did::Pause) => {
+                    self.menu.again();
+                    self.menu.send(cmd::PAUSE);
+                }
+                Some(widget::Did::Menu) => self.toggle(cx),
+                None => {}
+            }
+            return;
+        }
         self.look(cx);
         ui.ctx().request_repaint_after_secs(2.1);
         if self.menus.contains(&a) || v.section() == "mindoo" {
@@ -390,10 +470,15 @@ impl App for Mindoo {
 
     fn run(&mut self, cx: &mut Cx, r: &Run) -> bool {
         match r.command.as_str() {
-            "menu" => match self.menus.first() {
-                Some(a) => cx.say(Say::Close(*a)),
-                // Beside the mouse, in front of whatever is used.
-                None => cx.open("menu", How::PopUp, None, json!({"at": "mouse"})),
+            "menu" => self.toggle(cx),
+            "dictate" => match r.args.text("do") {
+                "send" => self.menu.send(cmd::SEND),
+                "cancel" => self.menu.cancel(),
+                _ => {
+                    self.dictation = Some(dictate::Dictation::new(r.args.get("for").clone()));
+                    self.menu.again();
+                    self.menu.send(cmd::DICTATE);
+                }
             },
             n if MODES.iter().any(|m| m.0 == n) => self.menu.start(MODES.iter().position(|m| m.0 == n).unwrap_or(RECODOO)),
             "send" => self.menu.send(cmd::SEND),

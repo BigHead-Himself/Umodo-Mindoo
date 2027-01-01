@@ -8,7 +8,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::{config, obsidian, util, win};
+use crate::{config, obsidian, umodo, util, win};
 
 /// The file's text, or None while another process still has it open.
 fn read_closed(path: &Path) -> Option<String> {
@@ -26,7 +26,12 @@ pub fn pending() -> Vec<PathBuf> {
     v
 }
 
-/// What was delivered: the tooltip text, and the chat id it came from.
+/// What this chat writes is for a field of Umodo.
+pub fn for_umodo(chat: &str) {
+    let _ = std::fs::write(config::state().join(format!("{chat}.umodo")), "");
+}
+
+/// What was delivered: the tooltip text (none if Umodo's app has it), and the chat id it came from.
 pub fn deliver(path: &Path) -> Option<(String, String)> {
     let name = win::file_name(path);
     let text = read_closed(path)?;
@@ -44,6 +49,15 @@ pub fn deliver(path: &Path) -> Option<(String, String)> {
     std::fs::remove_file(path).ok()?;
     let raw = name.contains("-raw");
     let cid = name.trim_start_matches("clip-").trim_end_matches(".txt").trim_end_matches("-raw").to_string();
+    let wanted = config::state().join(format!("{cid}.umodo"));
+    if wanted.exists() {
+        let _ = std::fs::remove_file(&wanted);
+        // Without Umodo by now, it goes to the clipboard as ever.
+        if umodo::there() {
+            umodo::tell(serde_json::json!({"kind": "dictated", "text": text, "raw": raw}));
+            return Some((String::new(), cid));
+        }
+    }
     let mut tip = util::wrap(&util::preview(&text, 200), 90);
     if raw {
         tip = format!("Mindoo couldn't work on it; as dictated:\n{tip}");

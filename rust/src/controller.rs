@@ -63,6 +63,8 @@ struct Pending {
     press: Instant,
     released: bool,
     copy: Option<Receiver<Option<Context>>>,
+    /// Its text goes to Umodo's app (`umodo::tell`).
+    umodo: bool,
 }
 
 /// A tidydoo or markodoo dictation: one chat records at a time; a pause hands its transcript in as a part and
@@ -86,6 +88,7 @@ struct Dictation {
     context: Option<PathBuf>,
     notice: bool,
     wait_from: Instant,
+    umodo: bool,
 }
 
 /// A chat let go: its release file is written once its holder has stopped.
@@ -168,6 +171,14 @@ impl Controller {
         match a {
             Action::Cmd(cmd, ahk) => self.command(cmd, ahk),
             Action::Start { mode, by_key, fg } => self.start(mode, by_key, fg),
+            Action::Dictate => {
+                let free = self.running().is_none();
+                self.start(Mode::Tidy, false, 0);
+                match &mut self.pending {
+                    Some(p) if free => p.umodo = true,
+                    _ => crate::umodo::tell(serde_json::json!({"kind": "dropped"})),
+                }
+            }
             Action::Send => {
                 if !self.send("the menu's Send") {
                     self.flash("Mindoo: nothing is running", 1.5);
@@ -269,7 +280,7 @@ impl Controller {
             self.shared.lock().unwrap().menu.push_back(MenuCmd::Reduced(mode));
         }
         let obsidian = win::window_exe(fg).eq_ignore_ascii_case("obsidian.exe");
-        self.pending = Some(Pending { mode, by_key, fg, obsidian, press: Instant::now(), released: !by_key, copy: None });
+        self.pending = Some(Pending { mode, by_key, fg, obsidian, press: Instant::now(), released: !by_key, copy: None, umodo: false });
         {
             let mut sh = self.shared.lock().unwrap();
             sh.run.mode = Some(mode);
@@ -294,7 +305,8 @@ impl Controller {
             let fg = p.fg;
             // A test instance leaves the window in front alone: no Ctrl+C into it (2026-12-03: a test run with
             // Obsidian in front typed a "c" into the open note).
-            let test = config::test();
+            // And what is dictated for a field of Umodo isn't about what is selected there.
+            let test = config::test() || p.umodo;
             std::thread::spawn(move || {
                 let _ = tx.send(if test { None } else { selection::copy(fg) });
             });
@@ -346,6 +358,7 @@ impl Controller {
                     context,
                     notice: false,
                     wait_from: Instant::now(),
+                    umodo: p.umodo,
                 });
                 self.try_start();
             }
@@ -404,6 +417,9 @@ impl Controller {
         self.pool.take(&c);
         let fields = self.role_fields(d, false);
         chats::set_role(&c.id, &fields);
+        if d.umodo {
+            deliver::for_umodo(&c.id);
+        }
         let max_s = config::setting_num("chats/max-minutes") * 60.0;
         let helper = chats::start_holder(&c, max_s);
         let d = self.dict.as_mut().unwrap();
@@ -456,8 +472,18 @@ impl Controller {
         let _ = std::fs::write(config::state().join(format!("{chat}.next")), what);
     }
 
-    fn end_dictation(&mut self, _cancelled: bool) {
-        self.dict = None;
+    fn end_dictation(&mut self, cancelled: bool) {
+        if self.dict.take().is_some_and(|d| d.umodo) && cancelled {
+            crate::umodo::tell(serde_json::json!({"kind": "dropped"}));
+        }
+        self.ended();
+    }
+
+    /// Nothing was recorded yet.
+    fn dropped(&mut self, p: Pending) {
+        if p.umodo {
+            crate::umodo::tell(serde_json::json!({"kind": "dropped"}));
+        }
         self.ended();
     }
 
@@ -479,7 +505,7 @@ impl Controller {
     fn send(&mut self, why: &str) -> bool {
         if let Some(p) = self.pending.take() {
             self.flash(format!("{}: nothing recorded yet, dropped", p.mode.name()), 1.5);
-            self.ended();
+            self.dropped(p);
             return true;
         }
         if let Some(d) = &self.dict {
@@ -537,7 +563,7 @@ impl Controller {
     fn cancel(&mut self, why: &str) {
         if let Some(p) = self.pending.take() {
             self.flash(format!("{}: cancelled", p.mode.name()), 1.5);
-            self.ended();
+            self.dropped(p);
             return;
         }
         if let Some(d) = &self.dict {
@@ -660,7 +686,7 @@ impl Controller {
         if now >= self.next_deliver {
             self.next_deliver = now + Duration::from_millis(250);
             for path in deliver::pending() {
-                if let Some((tip, _)) = deliver::deliver(&path) {
+                if let Some((tip, _)) = deliver::deliver(&path).filter(|d| !d.0.is_empty()) {
                     self.flash(tip, 3.0);
                 }
             }
@@ -731,10 +757,11 @@ impl Controller {
 
 /// Dictation parts and contexts older than an hour (they may hold private text).
 fn clean_old_files() {
+    crate::umodo::clean();
     let Ok(rd) = std::fs::read_dir(config::state()) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.contains(".part-") || name.contains(".context.") || name.ends_with(".next") {
+        if name.contains(".part-") || name.contains(".context.") || name.ends_with(".next") || name.ends_with(".umodo") {
             let old = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(3600)).unwrap_or(false);
             if old {
                 let _ = std::fs::remove_file(e.path());

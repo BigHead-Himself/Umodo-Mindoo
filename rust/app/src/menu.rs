@@ -28,11 +28,13 @@ pub struct Menu {
     /// Umodo knows whether recordings of the screen show Mindoo's windows, as it is to be.
     recorded: Option<bool>,
     wrong: (Sender<String>, Receiver<String>),
+    /// Somebody dictates into a field, and sees there how loud it is.
+    pub quick: bool,
 }
 
 impl Default for Menu {
     fn default() -> Self {
-        Menu { now: Now::default(), asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, sure: None, naming: false, recorded: None, wrong: channel() }
+        Menu { now: Now::default(), asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, sure: None, naming: false, recorded: None, wrong: channel(), quick: false }
     }
 }
 
@@ -48,7 +50,7 @@ impl Menu {
         while let Ok(e) = self.wrong.1.try_recv() {
             cx.toast("triangle-alert", e);
         }
-        let often = if self.now.phase == Phase::Recording { 0.07 } else { 0.6 };
+        let often = if self.now.phase == Phase::Recording || self.quick { 0.07 } else { 0.6 };
         if self.asked.is_some_and(|t| t.elapsed().as_secs_f32() < often) {
             return;
         }
@@ -81,6 +83,16 @@ impl Menu {
                 (self.read, self.c) = (Some(at), c);
             }
         }
+    }
+
+    /// Recordings of the screen leave Mindoo's windows out.
+    pub fn is_hidden(&self) -> bool {
+        self.recorded == Some(false)
+    }
+
+    /// It is asked again at the next look.
+    pub fn again(&mut self) {
+        self.asked = None;
     }
 
     pub fn send(&self, what: usize) {

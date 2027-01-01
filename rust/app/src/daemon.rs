@@ -3,10 +3,18 @@
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Tests leave a program that runs alone.
 pub static OFF: AtomicBool = AtomicBool::new(false);
+
+/// What tests have the program answer when it is asked how it is.
+pub static SAYS: Mutex<Option<usize>> = Mutex::new(None);
+
+/// Umodo shows the menu, the small widget and the tooltips. Then the program that records shows none, and tells them here, for
+/// as long as it is asked how it is.
+pub static SHOWS: AtomicBool = AtomicBool::new(false);
 
 pub mod cmd {
     pub const HELLO: usize = 0;
@@ -22,6 +30,8 @@ pub mod cmd {
     pub const SAY: usize = 36;
     /// And 42 for a markodoo, 43 for a recodoo.
     pub const START: usize = 41;
+    /// A tidydoo whose text comes here (`told`), and doesn't go to the clipboard.
+    pub const DICTATE: usize = 44;
 }
 
 pub const MODES: [(&str, &str, &str); 3] = [("tidydoo", "Tidydoo", "brush-cleaning"), ("markodoo", "Markodoo", "hash"), ("recodoo", "Recodoo", "bot")];
@@ -75,8 +85,8 @@ pub fn can() -> bool {
 #[cfg(windows)]
 mod sys {
     use std::path::PathBuf;
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject};
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW};
 
     fn window() -> Option<HWND> {
@@ -85,9 +95,23 @@ mod sys {
         (!w.is_null()).then_some(w)
     }
 
-    pub fn ask(what: usize) -> Option<usize> {
+    pub fn ask(what: usize, with: isize) -> Option<usize> {
         let mut answer = 0;
-        (unsafe { SendMessageTimeoutW(window()?, 0x8531, what, 0, SMTO_ABORTIFHUNG, 150, &mut answer) } != 0).then_some(answer)
+        (unsafe { SendMessageTimeoutW(window()?, 0x8531, what, with, SMTO_ABORTIFHUNG, 150, &mut answer) } != 0).then_some(answer)
+    }
+
+    /// Rings each time that the program has told something, for as long as this app runs.
+    pub fn listen(ring: impl Fn() + Send + 'static) {
+        let name: Vec<u16> = if super::test() { "Local\\Mindoo.Told.Test\0" } else { "Local\\Mindoo.Told\0" }.encode_utf16().collect();
+        let e = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) } as isize;
+        if e == 0 {
+            return;
+        }
+        std::thread::spawn(move || {
+            while unsafe { WaitForSingleObject(e as _, INFINITE) } == WAIT_OBJECT_0 {
+                ring();
+            }
+        });
     }
 
     /// Where the program is that runs.
@@ -110,20 +134,47 @@ mod sys {
 
 #[cfg(not(windows))]
 mod sys {
-    pub fn ask(_: usize) -> Option<usize> {
+    pub fn ask(_: usize, _: isize) -> Option<usize> {
         None
     }
+    pub fn listen(_: impl Fn() + Send + 'static) {}
     pub fn exe() -> Option<std::path::PathBuf> {
         None
     }
 }
 
 pub fn ask(what: usize) -> Option<usize> {
-    if off() { None } else { sys::ask(what) }
+    if off() { None } else { sys::ask(what, 0) }
 }
 
 pub fn now() -> Now {
-    ask(cmd::STATE).map_or(Now::default(), Now::read)
+    if let Some(n) = *SAYS.lock().unwrap() {
+        return Now::read(n);
+    }
+    if off() {
+        return Now::default();
+    }
+    sys::ask(cmd::STATE, SHOWS.load(Ordering::Relaxed) as isize).map_or(Now::default(), Now::read)
+}
+
+/// Rings each time that the program has told something (`told`).
+pub fn listen(ring: impl Fn() + Send + 'static) {
+    if can() {
+        sys::listen(ring);
+    }
+}
+
+/// What the program has told since the last time, the oldest first: what is to be shown, and what was dictated. `../src/umodo.rs`
+/// says what there is.
+pub fn told() -> Vec<Value> {
+    let Some(dir) = state().map(|s| s.join("told")) else { return vec![] };
+    let mut l: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    l.sort();
+    l.iter().filter_map(|p| {
+        let v = std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok());
+        // What can't be taken away would come again and again.
+        std::fs::remove_file(p).ok().and(v)
+    }).collect()
 }
 
 /// Whether recordings of the screen show Mindoo's windows: "Record Mindoo", which the program keeps. None: nobody says so.

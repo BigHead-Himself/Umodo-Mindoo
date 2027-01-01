@@ -8,6 +8,7 @@ use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
+use serde_json::json;
 use windows_sys::Win32::Foundation as F;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell as S;
@@ -18,7 +19,7 @@ use crate::menuwin::{self, MenuWin, Mouse};
 use crate::modes::Mode;
 use crate::shared::{Action, SharedRef};
 use crate::tooltip::Tooltip;
-use crate::{config, util, win};
+use crate::{config, umodo, util, win};
 
 const WM_TRAY: u32 = 0x8533;
 const TIMER_MS: u32 = 33;
@@ -64,7 +65,7 @@ unsafe extern "system" fn main_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, 
             return 1;
         }
         // Umodo's app Mindoo (umodo.rs)
-        WM_CMD if wparam == 34 => return crate::umodo::state(),
+        WM_CMD if wparam == 34 => return crate::umodo::state(lparam == 1),
         WM_CMD => push(Ev::Cmd(wparam as u32, lparam)),
         WM_REFRESH => push(Ev::Refresh),
         W::WM_TIMER => push(Ev::Timer),
@@ -86,6 +87,8 @@ struct Ui {
     flash_until: Option<Instant>,
     tray: bool,
     balloon_open: Option<String>,
+    /// What Umodo was told for the line in the corner.
+    told: Option<String>,
 }
 
 impl Ui {
@@ -93,7 +96,11 @@ impl Ui {
         match e {
             Ev::Cmd(17, ahk) => {
                 let _ = self.tx.send(Action::Cmd(0, ahk));
-                self.menu.toggle();
+                if umodo::there() {
+                    umodo::tell(json!({"kind": "menu"}));
+                } else {
+                    self.menu.toggle();
+                }
             }
             Ev::Cmd(9, _) => {
                 util::log("quit (command 9)");
@@ -105,6 +112,9 @@ impl Ui {
             Ev::Cmd(c @ 41..=43, _) => {
                 let mode = [Mode::Tidy, Mode::Marko, Mode::Reco][c as usize - 41];
                 let _ = self.tx.send(Action::Start { mode, by_key: false, fg: win::foreground() });
+            }
+            Ev::Cmd(44, _) => {
+                let _ = self.tx.send(Action::Dictate);
             }
             Ev::Cmd(c, ahk) => {
                 let _ = self.tx.send(Action::Cmd(c, ahk));
@@ -151,6 +161,10 @@ impl Ui {
         for c in cmds {
             self.menu.command(c);
         }
+        if umodo::there() {
+            return self.tell(flashes, balloons, corner);
+        }
+        self.told = None;
         let (mx, my) = win::cursor();
         for (text, secs) in flashes {
             if text.is_empty() {
@@ -175,6 +189,26 @@ impl Ui {
         for (title, text, open) in balloons {
             self.balloon(&title, &text, open);
         }
+        self.menu.tick();
+    }
+
+    /// Umodo shows all of it.
+    fn tell(&mut self, flashes: VecDeque<(String, f32)>, notes: VecDeque<(String, String, Option<String>)>, corner: Option<String>) {
+        self.flash.hide();
+        self.flash_until = None;
+        self.corner.hide();
+        for (text, secs) in flashes {
+            umodo::flash(&text, secs);
+        }
+        for (title, text, open) in notes {
+            umodo::tell(json!({"kind": "note", "title": title, "text": text, "open": open}));
+        }
+        if corner != self.told {
+            umodo::tell(json!({"kind": "corner", "text": corner}));
+            self.told = corner;
+        }
+        umodo::watch();
+        self.menu.leave();
         self.menu.tick();
     }
 
@@ -250,6 +284,7 @@ pub fn run(hwnd: isize, tx: Sender<Action>, shared: SharedRef) {
         flash_until: None,
         tray: false,
         balloon_open: None,
+        told: None,
     };
     let mut msg: W::MSG = unsafe { std::mem::zeroed() };
     'outer: loop {

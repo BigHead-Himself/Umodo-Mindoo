@@ -45,3 +45,22 @@ fn both_sides_show_the_same_choices() {
     daemon::choose(&was).unwrap();
     wait("the choice from before", || daemon::chosen().filter(|g| g.1.dual == was.dual && g.1.mode == was.mode));
 }
+
+#[test]
+#[ignore = "needs a mindoo.exe --test that runs"]
+fn umodo_is_told_what_it_would_show() {
+    assert!(std::env::var_os("MINDOO_TEST").is_some(), "only with one that was started for tests");
+    daemon::SHOWS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (rings, rang) = std::sync::mpsc::channel();
+    daemon::listen(move || {
+        let _ = rings.send(());
+    });
+    assert!(daemon::now().there);
+    daemon::told();
+    while rang.try_recv().is_ok() {}
+    daemon::ask(cmd::MENU).unwrap();
+    rang.recv_timeout(std::time::Duration::from_secs(3)).expect("it rings");
+    let all = wait("what it told", || Some(daemon::told()).filter(|l| !l.is_empty()));
+    assert!(all.iter().any(|v| v["kind"] == "menu"), "{all:?}");
+    assert!(!daemon::now().menu, "its own menu stays away");
+}

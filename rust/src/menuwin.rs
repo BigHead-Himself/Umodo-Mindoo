@@ -666,7 +666,7 @@ impl MenuWin {
             MenuCmd::Reduced(mode) => {
                 self.mode = mode;
                 self.by_key = true;
-                if self.form == Form::Hidden {
+                if self.form == Form::Hidden && !crate::umodo::there() {
                     self.form = Form::Reduced;
                     self.redraw(true);
                 }
@@ -687,6 +687,13 @@ impl MenuWin {
                 self.by_key = false;
                 self.dirty = true;
             }
+        }
+    }
+
+    /// Umodo shows the menu from now on.
+    pub fn leave(&mut self) {
+        if self.form != Form::Hidden {
+            self.close();
         }
     }
 
