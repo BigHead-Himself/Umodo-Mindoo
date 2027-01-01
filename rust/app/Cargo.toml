@@ -13,20 +13,17 @@ name = "umodo-mindoo"
 path = "src/main.rs"
 
 [dependencies]
-umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "dd61b11bed56a422f0b16dc422d6508be65027d8" }
-umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "dd61b11bed56a422f0b16dc422d6508be65027d8" }
-umodo-explore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "dd61b11bed56a422f0b16dc422d6508be65027d8" }
-metalcore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "dd61b11bed56a422f0b16dc422d6508be65027d8" }
-egui = "0.37"
+# What an app is made with, and nothing that the core has already: it draws, searches, plays and shows pictures.
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "4f0b206be7d28dfc0ffe7f795740107a92bbff95" }
+umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "4f0b206be7d28dfc0ffe7f795740107a92bbff95" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
-windows = { version = "0.62", features = ["Foundation", "Media_Core", "Media_Playback"] }
 
 [dev-dependencies]
-umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "dd61b11bed56a422f0b16dc422d6508be65027d8" }
-umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "dd61b11bed56a422f0b16dc422d6508be65027d8" }
+umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "4f0b206be7d28dfc0ffe7f795740107a92bbff95" }
+umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "4f0b206be7d28dfc0ffe7f795740107a92bbff95" }
 
 # As in Umodo-Core, so that both share what they build.
 [profile.dev]

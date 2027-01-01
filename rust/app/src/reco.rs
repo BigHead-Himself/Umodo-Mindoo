@@ -2,60 +2,58 @@
 
 use crate::daemon;
 use crate::store::{Reco, Session, State};
-use crate::voice::Voice;
-use egui::text::{LayoutJob, LayoutSection};
-use egui::{Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
-use metalcore::lanes::{Lane, LaneDid, Lanes, Span, duration};
-use metalcore::time::clock;
-use metalcore::{Btn, Drop, Field, Slide, Tips, flow, icons, md, nest, show, th};
 use serde_json::{Value, json};
-use std::cell::RefCell;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Instant, SystemTime};
-use umodo_explore::pictures::Pictures;
-use umodo_sdk::{Cx, View};
+use umodo_formats::md;
+use umodo_formats::words::{duration, pretty, watch};
+use umodo_sdk::color::theme;
+use umodo_sdk::node::Group;
+use umodo_sdk::parts::kit::{Lane, LaneDid, Lanes, Span};
+use umodo_sdk::parts::play::{Film, Link, Player, Reader, film, reader};
+use umodo_sdk::parts::{Btn, Field, ends, nest, scroll_y, show, split};
+use umodo_sdk::run::View;
+use umodo_sdk::ui::Ui;
+use umodo_sdk::{Cx, How};
 
-const SECOND: i64 = 1_000_000;
-
-/// A line of the task: what it says, which picture it shows, and which moment each of its sentences comes from.
-pub struct Part {
-    md: String,
-    picture: Option<PathBuf>,
-    pub says: Vec<(Range<usize>, Option<i64>)>,
-}
+const SECOND: f64 = 1e6;
+/// A sentence stays lit for a while after it was said, not until the next one that the task has.
+const LIT: f64 = 12.0;
 
 pub struct Open {
     pub r: Reco,
     s: Option<Rc<Session>>,
     reading: Option<Receiver<Session>>,
     task: String,
-    pub parts: Vec<Part>,
+    /// The moment that each sentence of the task comes from, and each picture in it.
+    links: Vec<Link>,
     /// The task while it is changed by hand, and when it was typed in last.
     typed: Option<(String, Option<Instant>)>,
     read: Vec<Option<SystemTime>>,
     looked: Option<Instant>,
-    pub at: i64,
-    pub playing: Option<Instant>,
-    rate: f64,
-    voice: Option<Voice>,
-    loud: bool,
+    pub play: Player,
+    film: Film,
     view: (f64, f64),
     lanes: Vec<Lane>,
-    /// Which moment a piece in the lanes is, by its number.
-    moments: Vec<i64>,
-    /// For what the lanes were made: with words or sentences, dark or light.
-    made: Option<(bool, bool)>,
-    shares: Vec<f32>,
+    /// Which moment a piece in the lanes is, by its number, in seconds.
+    moments: Vec<f64>,
+    /// The lanes were made with sentences instead of words.
+    far: Option<bool>,
 }
 
 fn stamp(p: Option<PathBuf>) -> Option<SystemTime> {
     std::fs::metadata(p?).ok()?.modified().ok()
 }
 
-/// Its sentences: where they are in it.
+/// Microseconds as seconds.
+fn s(at: i64) -> f64 {
+    at as f64 / SECOND
+}
+
+/// The sentences of a text: where they are in it.
 fn sentences(t: &str) -> Vec<Range<usize>> {
     let b = t.as_bytes();
     let (mut l, mut from) = (vec![], 0);
@@ -71,49 +69,25 @@ fn sentences(t: &str) -> Vec<Range<usize>> {
     l
 }
 
-/// Puts a color behind some of a text.
-fn light(job: &mut LayoutJob, r: Range<usize>, c: Color32) {
-    let mut out: Vec<LayoutSection> = vec![];
-    for s in job.sections.drain(..) {
-        let (a, z) = (usize::from(s.byte_range.start), usize::from(s.byte_range.end));
-        for (from, to, lit) in [(a, z.min(r.start), false), (a.max(r.start), z.min(r.end), true), (a.max(r.end), z, false)] {
-            if from < to {
-                let mut x = s.clone();
-                x.byte_range = from.into()..to.into();
-                if from > a {
-                    x.leading_space = 0.0;
-                }
-                if lit {
-                    x.format.background = c;
-                }
-                out.push(x);
-            }
-        }
-    }
-    job.sections = out;
-}
-
 impl Open {
     pub fn new(state: &Value) -> Option<Open> {
         let r = Reco::read(state["path"].as_str()?.as_ref())?;
+        let mut play = Player::new(s(r.length().max(1_000_000)));
+        play.go(state["at"].as_f64().map_or(0.0, |at| at / SECOND));
         let mut o = Open {
             s: None,
             reading: None,
             task: String::new(),
-            parts: vec![],
+            links: vec![],
             typed: None,
             read: vec![],
             looked: None,
-            at: state["at"].as_i64().unwrap_or(0),
-            playing: None,
-            rate: 1.0,
-            voice: None,
-            loud: true,
-            view: (0.0, r.length().max(SECOND) as f64),
+            film: Film::default(),
+            view: (0.0, r.length().max(1_000_000) as f64),
             lanes: vec![],
             moments: vec![],
-            made: None,
-            shares: vec![1.0, 1.0],
+            far: None,
+            play,
             r,
         };
         o.take();
@@ -121,7 +95,7 @@ impl Open {
     }
 
     pub fn state(&self) -> Value {
-        json!({"path": self.r.folder.to_string_lossy(), "at": self.at})
+        json!({"path": self.r.folder.to_string_lossy(), "at": (self.play.at() * SECOND) as i64})
     }
 
     fn take(&mut self) {
@@ -130,39 +104,55 @@ impl Open {
         self.find();
     }
 
-    fn long(&self) -> i64 {
-        self.s.as_ref().map_or(self.r.length(), |s| s.long).max(SECOND)
-    }
-
     /// Looks where each part of the task comes from.
     fn find(&mut self) {
-        let s = self.s.clone();
-        let folder = self.r.folder.clone();
+        self.links.clear();
+        let Some(of) = self.s.clone() else { return };
         let mut code = false;
-        self.parts = self.task.lines().map(|l| {
+        for (line, l) in self.task.lines().enumerate() {
             if l.trim_start().starts_with("```") {
                 code = !code;
+                continue;
             }
-            let picture = l.trim().strip_prefix("![").and_then(|x| x.split_once("](")).and_then(|x| x.1.strip_suffix(')')).map(|p| folder.join(p));
-            let text = if code { l.to_string() } else { md::plain(l) };
-            let says = match (&s, &picture) {
-                (Some(s), Some(p)) => vec![(0..1, p.file_stem().and_then(|n| s.moment_of(&n.to_string_lossy())))],
-                (Some(s), None) if !l.starts_with('#') => sentences(&text).into_iter().map(|r| (r.clone(), s.moment_of(&text[r]))).collect(),
-                _ => vec![],
+            let picture = l.trim().strip_prefix("![").and_then(|x| x.split_once("](")).and_then(|x| x.1.strip_suffix(')'));
+            let mut link = |r: Range<usize>, at: Option<i64>, says: &str| {
+                if let Some(at) = at {
+                    self.links.push(Link { line, from: r.start, to: r.end, at: Some(s(at)), tip: format!("{says}, {}", watch(at / 1_000_000)) });
+                }
             };
-            Part { md: l.to_string(), picture, says }
-        }).collect();
+            if let Some(p) = picture.filter(|_| !code) {
+                let name = PathBuf::from(p).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                link(0..1, of.moment_of(&name), "Goes to its moment");
+            } else if !l.starts_with('#') {
+                let text = if code { l.to_string() } else { md::plain(l) };
+                for r in sentences(&text) {
+                    link(r.clone(), of.moment_of(&text[r]), "Goes to where it was said");
+                }
+            }
+        }
     }
 
     /// Reads the recording in the background, and what an AI has changed in the meantime.
     fn look(&mut self, ui: &Ui, cx: &Cx) {
-        if let Some(s) = self.reading.as_ref().and_then(|r| r.try_recv().ok()) {
+        if let Some(l) = self.reading.as_ref().and_then(|r| r.try_recv().ok()) {
             self.reading = None;
-            self.voice = s.voice.as_ref().and_then(|v| Voice::open(&v.0));
-            self.view = (0.0, s.long as f64);
-            self.s = Some(Rc::new(s));
-            self.made = None;
+            self.view = (0.0, l.long as f64);
+            self.play.set(s(l.long), l.pauses.iter().map(|p| (s(p.0), s(p.1))).collect());
+            let [x, y, w, h] = l.area;
+            self.film = Film {
+                pictures: l.frames.iter().map(|f| (s(f.0), f.1.to_string_lossy().into_owned())).collect(),
+                points: if w > 0.0 && h > 0.0 { l.mouse.iter().map(|m| (s(m.0), (m.1 - x) / w, (m.2 - y) / h)).collect() } else { vec![] },
+                says: l.said.iter().map(|m| (s(m.at), s(m.at + m.long), m.text.clone())).collect(),
+                icon: "image-off".into(),
+                text: "No pictures were kept".into(),
+            };
+            self.s = Some(Rc::new(l));
+            self.far = None;
             self.find();
+        }
+        if self.s.is_none() {
+            let (icon, text) = if self.r.raw.is_some() { ("loader", "Reading the recording") } else { ("image-off", "There is no recording") };
+            self.film = Film { icon: icon.into(), text: text.into(), ..Default::default() };
         }
         if self.s.is_none() && self.reading.is_none() && let Some(raw) = self.r.raw.clone() {
             let (say, done) = channel();
@@ -218,178 +208,117 @@ impl Open {
 
     // ---- Playing.
 
-    fn sound(&self) {
-        let Some(v) = &self.voice else { return };
-        let Some(s) = &self.s else { return };
-        if self.playing.is_some() && self.loud {
-            let from = s.voice.as_ref().map_or(0, |v| v.1);
-            v.play(self.at - from - s.paused(from, self.at), self.rate);
-        } else {
-            v.stop();
-        }
+    pub fn toggle(&mut self) {
+        self.play.play(!self.play.is_on());
     }
 
-    pub fn play(&mut self) {
-        if self.playing.take().is_none() {
-            if self.at >= self.long() - SECOND / 10 {
-                self.at = 0;
-            }
-            self.playing = Some(Instant::now());
-        }
-        self.sound();
-    }
-
-    pub fn go(&mut self, at: i64) {
-        self.at = at.clamp(0, self.long());
-        let (a, b) = self.view;
-        if !(a..=b).contains(&(self.at as f64)) {
-            let half = (b - a) / 2.0;
-            let from = (self.at as f64 - half).clamp(0.0, (self.long() as f64 - 2.0 * half).max(0.0));
-            self.view = (from, from + 2.0 * half);
-        }
-        self.sound();
+    /// So many seconds on, or back.
+    pub fn by(&mut self, seconds: f64) {
+        self.play.go(self.play.at() + seconds);
     }
 
     /// To the next sentence that was said, or the one before.
     pub fn step(&mut self, on: bool) {
-        let Some(s) = self.s.clone() else { return };
-        let to = if on { s.said.iter().map(|m| m.at).find(|a| *a > self.at) } else { s.said.iter().rev().map(|m| m.at).find(|a| *a < self.at - SECOND) };
-        self.go(to.unwrap_or(if on { self.long() } else { 0 }));
-    }
-
-    fn on(&mut self, ui: &Ui) {
-        let Some(t) = &mut self.playing else { return };
-        self.at += (t.elapsed().as_micros() as f64 * self.rate) as i64;
-        *t = Instant::now();
-        if let Some(s) = &self.s && let Some(p) = s.pauses.iter().find(|p| (p.0..p.1).contains(&self.at)) {
-            self.at = p.1;
-        }
-        if self.at >= self.long() {
-            self.at = self.long();
-            self.playing = None;
-            self.sound();
-        }
-        let (a, b) = self.view;
-        if self.at as f64 > b - (b - a) * 0.05 && b < self.long() as f64 {
-            let to = (self.at as f64 + (b - a) * 0.8).min(self.long() as f64);
-            self.view = (to - (b - a), to);
-        }
-        ui.ctx().request_repaint();
-    }
-
-    /// The sentence of the task that belongs to this moment: its line, and its place in it.
-    pub fn lit(&self) -> Option<(usize, usize)> {
-        let l = self.parts.iter().enumerate().flat_map(|(n, p)| p.says.iter().enumerate().filter_map(move |(k, s)| Some((s.1?, n, k))));
-        l.filter(|x| x.0 <= self.at && p_near(self.at - x.0)).max_by_key(|x| (x.0, std::cmp::Reverse(x.1))).map(|x| (x.1, x.2))
+        let Some(of) = self.s.clone() else { return };
+        let (at, mut all) = (self.play.at(), of.said.iter().map(|m| s(m.at)));
+        let to = if on { all.find(|a| *a > at + 1e-3) } else { all.rfind(|a| *a < at - 1.0) };
+        self.play.go(to.unwrap_or(if on { self.play.long() } else { 0.0 }));
     }
 
     // ---- What is seen.
 
-    pub fn main(&mut self, ui: &mut Ui, cx: &mut Cx, pics: &Rc<RefCell<Pictures>>) {
+    pub fn main(&mut self, ui: &mut Ui, cx: &mut Cx) {
         self.look(ui, cx);
-        self.on(ui);
         self.keep(false);
-        let all = ui.available_rect_before_wrap();
-        let t = th(ui);
-        self.lanes(ui);
-        let below = (self.lanes.iter().map(|l| l.high.max(22.0)).sum::<f32>() + 26.0).min(all.height() * 0.45);
-        let (top, low) = all.split_top_bottom_at_y(all.max.y - if self.lanes.is_empty() { 0.0 } else { below + 6.0 });
-        let mut shares = std::mem::take(&mut self.shares);
-        let mut to = None;
-        flow::within(ui, top, "top", |ui| {
-            let high = ui.available_height();
-            let mut f = |ui: &mut Ui, n: usize| if n == 0 { self.text(ui, &mut to, pics) } else { self.picture(ui, pics) };
-            if ui.available_width() > 560.0 {
-                flow::split(ui, "task and picture", &mut shares, 220.0, f);
+        if let Some(s) = self.play.left() {
+            // It is known then that it doesn't play any more.
+            ui.ctx().request_repaint_after_secs(s as f32 + 0.05);
+        }
+        let (wide, high) = (ui.available_width(), ui.available_height());
+        self.lanes(wide);
+        let below = if !self.lanes.is_empty() {
+            (self.lanes.iter().map(|l| l.high.max(22.0)).sum::<f32>() + 26.0).min(high * 0.45)
+        } else if self.r.raw.is_none() {
+            20.0
+        } else {
+            0.0
+        };
+        let top = (high - below - 8.0).max(60.0);
+        self.play.clone().show(ui, |ui| {
+            if let Some(v) = self.s.as_ref().and_then(|s| s.voice.clone()) {
+                self.play.sound(ui, v.0.to_string_lossy(), s(v.1));
+            }
+            ui.gap(6.0, 6.0);
+            if wide > 560.0 {
+                ui.group(Group::default().how("col").high(top), |ui| split(ui, "task and picture", &[1.0, 1.0], 220.0, |ui, n| if n == 0 { self.text(ui) } else { self.picture(ui) }));
             } else {
                 // The picture goes above the task where it is tight.
-                let r = ui.available_rect_before_wrap();
-                let (a, b) = r.split_top_bottom_at_y(r.min.y + (r.width() * 0.6).min(high * 0.45));
-                flow::within(ui, a, "picture", |ui| f(ui, 1));
-                flow::within(ui, b.with_min_y(b.min.y + 6.0), "task", |ui| f(ui, 0));
+                let of = (wide * 0.6).min(top * 0.45);
+                ui.group(Group::default().how("col").high(of), |ui| self.picture(ui));
+                ui.group(Group::default().how("col").high(top - of - 6.0), |ui| self.text(ui));
             }
-        });
-        self.shares = shares;
-        if let Some(to) = to {
-            self.go(to);
-        }
-        if !self.lanes.is_empty() {
-            let mut view = self.view;
-            let did = flow::within(ui, low.with_min_y(low.min.y + 6.0), "lanes", |ui| {
-                let chosen = self.s.as_ref().and_then(|s| s.says(self.at)).map(|n| n as u64);
-                Lanes::new("recodoo", &self.lanes, &mut view, (0.0, self.long() as f64)).head(self.at as f64).chosen(chosen).left(if low.width() > 520.0 { 118.0 } else { 30.0 }).within().played().show(ui).did
-            });
-            self.view = view;
+            if self.lanes.is_empty() {
+                if self.r.raw.is_none() {
+                    show::entry(ui, "info", "Its recording was thrown away", theme().small(), theme().c.muted);
+                }
+                return;
+            }
+            let did = Lanes::new("recodoo", &self.lanes, &mut self.view, (0.0, self.play.long() * SECOND)).plays().left(if wide > 520.0 { 118.0 } else { 30.0 }).within().played().show(ui).did;
             match did {
-                Some(LaneDid::Clicked { id, .. } | LaneDid::Double { id, .. }) => if let Some(at) = self.moments.get(id as usize).copied() { self.go(at) },
-                Some(LaneDid::Empty { at, .. } | LaneDid::Ruler(at)) => self.go(at as i64),
+                Some(LaneDid::Clicked { id, .. } | LaneDid::Double { id, .. }) => if let Some(at) = self.moments.get(id as usize).copied() { self.play.go(at) },
+                Some(LaneDid::Empty { at, .. } | LaneDid::Ruler(at)) => self.play.go(at / SECOND),
                 _ => {}
             }
-        } else if self.r.raw.is_none() {
-            flow::within(ui, low, "none", |ui| show::entry(ui, "info", "Its recording was thrown away", t.small(), t.c.muted));
-        }
+        });
     }
 
     /// The lanes of what happened. Far away, whole sentences stand for their words.
-    fn lanes(&mut self, ui: &Ui) {
-        let Some(s) = &self.s else { return };
-        let t = th(ui);
-        let far = (self.view.1 - self.view.0) / ui.available_width().max(1.0) as f64 > 13_000.0 || s.words.is_empty();
-        let want = (far, t.dark);
-        if self.made == Some(want) {
+    fn lanes(&mut self, wide: f32) {
+        let Some(of) = self.s.clone() else { return };
+        let far = (self.view.1 - self.view.0) / wide.max(1.0) as f64 > 13_000.0 || of.words.is_empty();
+        if self.far.replace(far) == Some(far) {
             return;
         }
-        self.made = Some(want);
+        let t = theme();
         let (mut moments, mut lanes) = (vec![], vec![]);
-        // The numbers of the sentences come first, so that one can be found by its own.
-        moments.extend(s.said.iter().map(|m| m.at));
         let c = t.hue(265.0);
-        let mut voice = vec![];
-        for (n, m) in s.said.iter().enumerate().filter(|_| far) {
-            voice.push(Span { id: n as u64, from: m.at as f64, to: (m.at + m.long) as f64, text: m.text.clone(), color: c, about: String::new(), ..Default::default() });
+        let said = if far { &of.said } else { &of.words };
+        let mut spans = |l: &[crate::store::Moment], icon: &str, color| {
+            let one = |m: &crate::store::Moment| {
+                moments.push(s(m.at));
+                Span { id: moments.len() as u64 - 1, from: m.at as f64, to: (m.at + m.long) as f64, text: m.text.clone(), icon: if m.long == 0 { icon.into() } else { String::new() }, color, about: m.about.clone(), ..Default::default() }
+            };
+            l.iter().map(one).collect::<Vec<Span>>()
+        };
+        let back: Vec<_> = of.pauses.iter().map(|p| (p.0 as f64, p.1 as f64, t.c.text.gamma_multiply(0.08))).collect();
+        if !said.is_empty() {
+            lanes.push(Lane { title: "Voice".into(), icon: "mic".into(), color: Some(c), spans: spans(said, "", c), high: 26.0, back: back.clone(), fixed: true, ..Default::default() });
         }
-        for m in s.words.iter().filter(|_| !far) {
-            voice.push(Span { id: moments.len() as u64, from: m.at as f64, to: (m.at + m.long) as f64, text: m.text.clone(), color: c, ..Default::default() });
-            moments.push(m.at);
-        }
-        let back: Vec<_> = s.pauses.iter().map(|p| (p.0 as f64, p.1 as f64, t.c.text.gamma_multiply(0.08))).collect();
-        if !voice.is_empty() {
-            lanes.push(Lane { title: "Voice".into(), icon: "mic".into(), color: Some(c), spans: voice, high: 26.0, back: back.clone(), fixed: true, ..Default::default() });
-        }
-        for x in &s.streams {
+        for x in &of.streams {
             let c = t.hue(x.hue);
-            let spans = x.l.iter().map(|m| {
-                moments.push(m.at);
-                Span { id: moments.len() as u64 - 1, from: m.at as f64, to: (m.at + m.long) as f64, text: m.text.clone(), icon: if m.long == 0 { x.icon.into() } else { String::new() }, color: c, about: m.about.clone(), ..Default::default() }
-            }).collect();
-            lanes.push(Lane { title: x.name.into(), icon: x.icon.into(), color: Some(c), spans, high: 22.0, back: back.clone(), fixed: true, ..Default::default() });
+            lanes.push(Lane { title: x.name.into(), icon: x.icon.into(), color: Some(c), spans: spans(&x.l, x.icon, c), high: 22.0, back: back.clone(), fixed: true, ..Default::default() });
         }
         (self.moments, self.lanes) = (moments, lanes);
     }
 
-    fn text(&mut self, ui: &mut Ui, to: &mut Option<i64>, pics: &Rc<RefCell<Pictures>>) {
-        let t = th(ui);
-        ui.horizontal(|ui| {
-            show::entry(ui, "file-text", if self.r.title.is_empty() { "The task" } else { &self.r.title }, t.strong(), t.c.text_strong);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let on = self.typed.is_some();
-                let tip = if self.is_open() { "Change the task, before AI2 starts" } else { "It can only be changed before AI2 starts" };
-                if ui.add_enabled(self.is_open() || on, Btn::new("").icon(if on { "check" } else { "pencil" }).on(on).tip(tip)).clicked() {
-                    self.keep(true);
-                    self.edit();
-                }
-            });
-        });
+    fn text(&mut self, ui: &mut Ui) {
+        let on = self.typed.is_some();
+        let title = if self.r.title.is_empty() { "The task".to_string() } else { self.r.title.clone() };
+        let tip = if self.is_open() { "Change the task, before AI2 starts" } else { "It can only be changed before AI2 starts" };
+        let edit = ends(ui, |ui| ui.strong_ent("file-text", &title), |ui| ui.add_enabled(self.is_open() || on, Btn::new("").icon(if on { "check" } else { "pencil" }).on(on).tip(tip)).clicked()).1;
+        if edit {
+            self.keep(true);
+            self.edit();
+        }
         if let Some((s, at)) = &mut self.typed {
-            let lines = ((ui.available_height() - 12.0) / t.row()) as usize;
-            flow::scroll_y(ui, "typing", |ui| {
-                if Field::new(s).lines(lines.max(4)).font(t.mono()).show(ui).response.changed() {
-                    *at = Some(Instant::now());
-                }
-            });
+            let high = (ui.available_height() - 8.0).max(80.0);
+            if Field::new(s).lines(4).high(high).font(theme().mono()).show(ui).response.changed() {
+                *at = Some(Instant::now());
+                ui.ctx().request_repaint_after_secs(0.7);
+            }
             return;
         }
-        if self.parts.is_empty() {
+        if self.task.is_empty() {
             let (title, about) = match self.r.state {
                 State::Recording => ("It is being recorded", "The task comes once it was sent."),
                 State::Writing => ("The first AI is writing the task", "It is there in a few minutes."),
@@ -398,167 +327,33 @@ impl Open {
             };
             return show::nothing(ui, self.r.state.icon(), title, about);
         }
-        let lit = self.lit();
-        flow::scroll_y(ui, "task", |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let w = ui.available_width() - 6.0;
-            let mut code = false;
-            for (n, p) in self.parts.iter().enumerate() {
-                if let Some(f) = &p.picture {
-                    let path = f.to_string_lossy().to_string();
-                    let Some(tex) = pics.borrow_mut().get(ui.ctx(), &path, 800.0) else { continue };
-                    let size = tex.size_vec2();
-                    let size = size * (w.min(420.0) / size.x).min(220.0 / size.y);
-                    ui.add_space(4.0);
-                    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-                    ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    let is = lit.is_some_and(|l| l.0 == n);
-                    ui.painter().rect_stroke(r, 2.0, Stroke::new(if is { 2.0 } else { 1.0 }, if is { t.c.accent } else { t.c.border }), egui::StrokeKind::Inside);
-                    let at = p.says.first().and_then(|s| s.1);
-                    if resp.clicked() && at.is_some() {
-                        *to = at;
-                    }
-                    if let Some(at) = at {
-                        resp.tip(format!("Goes to its moment, {}", clock(at / 1000, false)));
-                    }
-                    ui.add_space(4.0);
-                    continue;
-                }
-                if p.md.trim_start().starts_with("```") {
-                    code = !code;
-                    continue;
-                }
-                if p.md.trim().is_empty() {
-                    ui.add_space(6.0);
-                    continue;
-                }
-                let mut job = if code { md::job(&t, &format!("```\n{}", p.md), t.font(), t.c.text) } else { md::job(&t, &p.md, t.font(), t.c.text) };
-                if let Some(l) = lit.filter(|l| l.0 == n) {
-                    light(&mut job, p.says[l.1].0.clone(), t.c.accent.gamma_multiply(0.28));
-                }
-                job.wrap.max_width = w;
-                if p.md.starts_with('#') {
-                    ui.add_space(4.0);
-                }
-                let g = ui.fonts_mut(|f| f.layout_job(job));
-                let (r, resp) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, g.text()));
-                let at = |q: egui::Pos2| {
-                    let c = g.cursor_from_pos(q - r.min).index;
-                    let b = g.text().char_indices().nth(usize::from(c)).map_or(g.text().len(), |x| x.0);
-                    p.says.iter().find(|s| s.0.contains(&b)).and_then(|s| s.1)
-                };
-                let over = resp.hover_pos().and_then(at);
-                ui.painter().galley(r.min, g.clone(), t.c.text);
-                if let Some(at) = over {
-                    if resp.clicked() {
-                        *to = Some(at);
-                    }
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    resp.tip(format!("Goes to where it was said, {}", clock(at / 1000, false)));
-                }
-            }
-            ui.add_space(20.0);
-        });
+        let r = Reader { text: self.task.clone(), folder: self.r.folder.to_string_lossy().into_owned(), links: self.links.clone(), stays: LIT };
+        if let Some(at) = scroll_y(ui, "task", |ui| reader(ui, r)).and_then(|n| self.links.get(n)).and_then(|l| l.at) {
+            self.play.go(at);
+        }
     }
 
     /// The screen at this moment.
-    fn picture(&mut self, ui: &mut Ui, pics: &Rc<RefCell<Pictures>>) {
-        let t = th(ui);
-        let room = ui.available_rect_before_wrap();
-        let resp = ui.allocate_rect(room, Sense::click());
-        ui.painter().rect_filled(room, t.round_small(), t.c.inset);
-        let say = |icon: &str, s: &str| {
-            icons::beside(ui.painter(), room.center(), egui::Align2::CENTER_CENTER, icon, s, t.size.text, t.c.muted);
-        };
-        let Some(s) = &self.s else { return say("loader", if self.r.raw.is_some() { "Reading the recording" } else { "There is no recording" }) };
-        let Some(f) = s.frame(self.at) else { return say("image-off", "No pictures were kept") };
-        let path = f.1.to_string_lossy().to_string();
-        let mut p = pics.borrow_mut();
-        let Some(tex) = p.get(ui.ctx(), &path, 1600.0) else {
-            if p.is_none(&path) {
-                say("image-off", "This picture is gone");
-            }
-            return;
-        };
-        // The next one is there when it is needed.
-        if let Some(n) = s.frames.get(s.frames.partition_point(|x| x.0 <= self.at)) {
-            let _ = p.get(ui.ctx(), &n.1.to_string_lossy(), 1600.0);
-        }
-        let size = tex.size_vec2();
-        let k = (room.width() / size.x).min(room.height() / size.y);
-        let r = Rect::from_center_size(room.center(), size * k);
-        ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        if let (Some((x, y)), [l, o, w, h]) = (s.pointer(self.at), s.area) && w > 0.0 && h > 0.0 {
-            let at = pos2(r.min.x + (x - l) / w * r.width(), r.min.y + (y - o) / h * r.height());
-            if r.contains(at) {
-                icons::paint(ui.painter(), at + vec2(6.5, 8.5), "mouse-pointer-2", 19.0, Color32::BLACK);
-                icons::paint(ui.painter(), at + vec2(6.0, 8.0), "mouse-pointer-2", 16.0, Color32::WHITE);
-            }
-        }
-        // What is being said, as below a film.
-        if let Some(m) = s.says(self.at).and_then(|n| s.said.get(n)) {
-            let g = ui.painter().layout(m.text.clone(), t.font(), Color32::WHITE, (r.width() - 40.0).max(80.0));
-            let b = Rect::from_center_size(pos2(r.center().x, r.max.y - g.size().y / 2.0 - 12.0), g.size() + vec2(16.0, 8.0));
-            ui.painter().rect_filled(b, 4.0, Color32::from_black_alpha(190));
-            ui.painter().galley(b.min + vec2(8.0, 4.0), g, Color32::WHITE);
-        }
-        if self.playing.is_none() && resp.hovered() {
-            ui.painter().circle_filled(r.center(), 26.0, Color32::from_black_alpha(150));
-            icons::paint(ui.painter(), r.center(), "play", 26.0, Color32::WHITE);
-        }
-        let clicked = resp.clicked();
-        resp.tip("Play or pause (Space)");
-        drop(p);
-        if clicked {
-            self.play();
+    fn picture(&mut self, ui: &mut Ui) {
+        if film(ui, self.film.clone()).tip("Play or pause (Space)").clicked() {
+            self.toggle();
         }
     }
 
     pub fn strip(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let long = self.long();
-        ui.horizontal(|ui| {
-            let t = th(ui);
-            if ui.add(Btn::new("").icon("skip-back").flat().tip("To the start").hot("Home")).clicked() {
-                self.go(0);
-            }
-            if ui.add(Btn::new("").icon("rewind").flat().tip("5 seconds back").hot("Left")).clicked() {
-                self.go(self.at - 5 * SECOND);
-            }
-            let on = self.playing.is_some();
-            if ui.add(Btn::new("").icon(if on { "pause" } else { "play" }).on(on).tip(if on { "Pause" } else { "Play" }).hot("Space")).clicked() {
-                self.play();
-            }
-            if ui.add(Btn::new("").icon("fast-forward").flat().tip("5 seconds on").hot("Right")).clicked() {
-                self.go(self.at + 5 * SECOND);
-            }
-            show::entry(ui, "", &format!("{} of {}", clock(self.at / 1000, false), clock(long / 1000, false)), t.font(), t.c.text);
-            let film = self.s.as_ref().and_then(|s| s.video.clone());
-            let rest = 74.0 + 32.0 * (self.voice.is_some() as u8 + film.is_some() as u8) as f32;
-            let w = (ui.available_width() - rest).max(40.0);
-            let mut at = self.at;
-            if ui.add(Slide::new(&mut at, 0.0, long as f64).step(100_000.0).long(w).name("Moment")).changed() {
-                self.go(at);
-            }
-            let mut n = [1.0, 1.5, 2.0, 3.0].iter().position(|r| *r == self.rate);
-            let was = n;
-            Drop::new(["1x", "1.5x", "2x", "3x"]).tip("Speed").wide(60.0).show(ui, &mut n);
-            if n != was {
-                self.rate = [1.0, 1.5, 2.0, 3.0][n.unwrap_or(0)];
-                self.sound();
-            }
-            if self.voice.is_some() && ui.add(Btn::new("").icon(if self.loud { "volume-2" } else { "volume-off" }).flat().tip("The voice: on or off")).clicked() {
-                self.loud = !self.loud;
-                self.sound();
-            }
-            if let Some(f) = film && ui.add(Btn::new("").icon("film").flat().tip("Open the film in another program")).clicked() {
-                open(cx, &f.0.to_string_lossy());
-            }
+        let film = self.s.as_ref().and_then(|s| s.video.clone());
+        let mut open_it = false;
+        let more = if film.is_some() { 32.0 } else { 0.0 };
+        self.play.strip(ui, self.s.is_some(), more, |ui| {
+            open_it = film.is_some() && ui.add(Btn::new("").icon("film").flat().tip("Open the film in another program")).clicked();
         });
+        if let Some(f) = film.filter(|_| open_it) {
+            open(cx, &f.0.to_string_lossy());
+        }
     }
 
     pub fn stages(&mut self, ui: &mut Ui, cx: &mut Cx) {
-        let t = th(ui);
+        let t = theme();
         let now = cx.now().at;
         let v = self.r.v.clone();
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -569,7 +364,7 @@ impl Open {
         let mark = |on: State| if st == on { "loader" } else { "check" };
         let long = |a: Option<i64>, b: Option<i64>| a.zip(b).filter(|x| x.1 > x.0).map(|x| duration((x.1 - x.0) as f64)).unwrap_or_default();
 
-        nest(mark(State::Recording), "Recording").id("stage-rec").info(&duration(self.r.length() as f64)).show(ui, |ui| {
+        nest(mark(State::Recording), "Recording").id("stage-rec").info(duration(self.r.length() as f64)).show(ui, |ui| {
             if let Some(s) = &self.s {
                 done(ui, &format!("{} words, {} screenshots", s.words.len(), s.frames.len()));
             }
@@ -578,12 +373,12 @@ impl Open {
                     open(cx, &raw.to_string_lossy());
                 }
                 if let Some(d) = &self.r.v["mindoo:drawdoo"].as_str().or(self.r.v["drawdoos"][0].as_str()).map(str::to_string) && ui.add(Btn::new("Its drawdoo").icon("pencil").tip("What was drawn meanwhile")).clicked() {
-                    cx.open_file(&self.r.folder.join(d).to_string_lossy(), umodo_sdk::How::Tab, None);
+                    cx.open_file(&self.r.folder.join(d).to_string_lossy(), How::Tab, None);
                 }
             });
         });
         let ai: Vec<(String, String)> = v["ai"].as_array().into_iter().flatten().map(|a| (text(&a["model"]), text(&a["effort"]))).collect();
-        let who = |n: usize| ai.get(n).map(|a| format!("{} {}", metalcore::theme::pretty(&a.0), a.1).trim().to_string()).filter(|s| !s.is_empty());
+        let who = |n: usize| ai.get(n).map(|a| format!("{} {}", pretty(&a.0), a.1).trim().to_string()).filter(|s| !s.is_empty());
         let dual = self.r.dual();
         let has = !self.task.is_empty();
         let filed = at("mindoo:created");
@@ -593,23 +388,21 @@ impl Open {
             State::Failed => "triangle-alert",
             _ => "check",
         };
-        nest(icon, if dual { "AI1: Filter" } else { "AI" }).id("stage-ai1").info(&long(Some(self.r.to), filed)).show(ui, |ui| {
+        nest(icon, if dual { "AI1: Filter" } else { "AI" }).id("stage-ai1").info(long(Some(self.r.to), filed)).show(ui, |ui| {
             if let Some(w) = who(0) {
                 small(ui, &w);
             }
             if has {
                 done(ui, &format!("A task of {} words", self.task.split_whitespace().count()));
             }
-            ui.horizontal_wrapped(|ui| {
-                if daemon::can() && let Some(raw) = self.r.raw.clone() && matches!(st, State::Failed | State::Waits) && let Some(p) = daemon::program() {
-                    if ui.add(Btn::new("Run it again").icon("rotate-cw").tip("The first AI writes another recodoo out of the same recording")).clicked() {
-                        match daemon::quiet(&p, &["process", &raw.to_string_lossy(), "--again"]).spawn() {
-                            Ok(_) => cx.toast("rotate-cw", "The first AI is at work. The new one is there in a few minutes"),
-                            Err(e) => cx.toast("triangle-alert", e.to_string()),
-                        }
-                    }
+            if daemon::can() && let Some(raw) = self.r.raw.clone() && matches!(st, State::Failed | State::Waits) && let Some(p) = daemon::program()
+                && ui.add(Btn::new("Run it again").icon("rotate-cw").tip("The first AI writes another recodoo out of the same recording")).clicked()
+            {
+                match daemon::quiet(&p, &["process", &raw.to_string_lossy(), "--again"]).spawn() {
+                    Ok(_) => cx.toast("rotate-cw", "The first AI is at work. The new one is there in a few minutes"),
+                    Err(e) => cx.toast("triangle-alert", e.to_string()),
                 }
-            });
+            }
         });
         if dual {
             let icon = match st {
@@ -618,7 +411,7 @@ impl Open {
                 _ => "clock",
             };
             let since = at("mindoo:ai2-since").filter(|_| st != State::Done).map(|t| super::menu::ago(t, now)).unwrap_or_default();
-            nest(icon, "AI2: Task").id("stage-ai2").info(&since).show(ui, |ui| {
+            nest(icon, "AI2: Task").id("stage-ai2").info(since).show(ui, |ui| {
                 if let Some(w) = who(1) {
                     small(ui, &w);
                 }
@@ -626,10 +419,10 @@ impl Open {
                 for d in v["done"].as_array().into_iter().flatten() {
                     small(ui, &text(&d["about"]));
                 }
+                if !has {
+                    return;
+                }
                 ui.horizontal_wrapped(|ui| {
-                    if !has {
-                        return;
-                    }
                     if daemon::can() && ui.add(if st == State::Waits { Btn::new("Start").icon("play").main() } else { Btn::new("Run it again").icon("rotate-cw") }.tip("In a new chat")).clicked() {
                         start(cx, &self.r);
                     }
@@ -648,7 +441,7 @@ impl Open {
         }
         let issues = self.r.issues();
         if !issues.is_empty() {
-            nest("circle-dot", "Issues").id("stage-issues").info(&issues.len().to_string()).show(ui, |ui| {
+            nest("circle-dot", "Issues").id("stage-issues").info(issues.len().to_string()).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for i in &issues {
                         let name = i.rsplit('/').next().filter(|n| n.parse::<u32>().is_ok()).map_or(i.clone(), |n| format!("#{n}"));
@@ -682,11 +475,6 @@ impl Open {
     }
 }
 
-/// A sentence stays lit for a while after it was said, not until the next one that the task has.
-fn p_near(d: i64) -> bool {
-    d < 12 * SECOND
-}
-
 pub fn open(cx: &mut Cx, what: &str) {
     if let Err(e) = cx.call("open", json!({"path": what})) {
         cx.toast("triangle-alert", e);
@@ -704,11 +492,11 @@ pub fn start(cx: &mut Cx, r: &Reco) {
     }
 }
 
-/// Draws a part of the area.
-pub fn view(o: &mut Open, ui: &mut Ui, cx: &mut Cx, v: &View, pics: &Rc<RefCell<Pictures>>) {
+/// Describes a part of the area.
+pub fn view(o: &mut Open, ui: &mut Ui, cx: &mut Cx, v: &View) {
     match v.section() {
         "strip" => o.strip(ui, cx),
         "stages" => o.stages(ui, cx),
-        _ => o.main(ui, cx, pics),
+        _ => o.main(ui, cx),
     }
 }

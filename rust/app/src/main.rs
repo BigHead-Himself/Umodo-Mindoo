@@ -1,3 +1,3 @@
 fn main() {
-    umodo_sdk::serve(umodo_mindoo::app);
+    umodo_sdk::run::serve(umodo_mindoo::app);
 }

@@ -4,13 +4,11 @@ pub mod daemon;
 pub mod menu;
 pub mod reco;
 pub mod store;
-pub mod voice;
 
 use crate::daemon::{MODES, Phase, RECODOO, cmd};
 use crate::menu::{Menu, Wish};
 use crate::reco::Open;
 use crate::store::{Reco, State};
-use egui::Ui;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -18,10 +16,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
-use umodo_explore::{Action, Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
 use umodo_formats::time::utc_text;
 use umodo_formats::types::info::ViewKind;
-use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, View};
+use umodo_formats::words::pretty;
+use umodo_sdk::explore::{Action, Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
+use umodo_sdk::parts::{scroll_y, show};
+use umodo_sdk::parts::play::Played;
+use umodo_sdk::run::{App, View};
+use umodo_sdk::ui::Ui;
+use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting};
 
 const STATES: &[(&str, &str, &str, f32)] = &[
     ("recording", "Recording", "circle-dot", 5.0),
@@ -88,7 +91,7 @@ fn seeks() -> Vec<Saved> {
 }
 
 fn item(r: &Reco) -> Item {
-    let ai = r.v["ai"].as_array().into_iter().flatten().filter_map(|a| Some(format!("{} {}", metalcore::theme::pretty(a["model"].as_str()?), a["effort"].as_str().unwrap_or("")))).collect::<Vec<_>>().join(", ");
+    let ai = r.v["ai"].as_array().into_iter().flatten().filter_map(|a| Some(format!("{} {}", pretty(a["model"].as_str()?), a["effort"].as_str().unwrap_or("")))).collect::<Vec<_>>().join(", ");
     let mut i = Item::new("recodoo", r.folder.to_string_lossy(), &r.title, r.state.icon())
         .info("status", word(r.state))
         .info("project", json!(r.project))
@@ -109,9 +112,8 @@ pub fn app() -> Box<dyn App> {
     let l: Shared = Rc::new(RefCell::new(list()));
     let shared = l.clone();
     Box::new(Mindoo {
-        ex: Explores::new(&["explore"], move |_, shelf, pics| {
-            let mut e = Explorer::new(Box::new(shared.clone()), shelf, pics);
-            e.nothing = ("Nothing recorded yet".into(), "Say and show what you want, and it becomes a task that an AI carries out.".into());
+        ex: Explores::new(&["explore"], seeks(), move |_| {
+            let mut e = Explorer::new(&shared).nothing("Nothing recorded yet", "Say and show what you want, and it becomes a task that an AI carries out.");
             e.actions = vec![
                 Action::new("start-ai2", "play", "Start AI2", "Ctrl+Enter"),
                 Action::new("copy-name", "copy", "Copy its name for a chat", ""),
@@ -220,17 +222,16 @@ impl Mindoo {
 
 impl App for Mindoo {
     fn manifest(&self) -> Manifest {
-        let mut sections = umodo_explore::sections();
         let mut mindoo = Section::new("mindoo", "Mindoo", "mic", "Records what you say and show, and says who makes something of it");
         // There is only one microphone.
         mindoo.single = true;
-        sections.extend([
+        let sections = vec![
             mindoo,
             Section::new("strip", "Playing", "play", "The recording, from its start to its end").bare(),
             Section::new("stages", "Stages", "list-checks", "How far it is, and who does what"),
-        ]);
+        ];
         let c = |name: &str, title: &str, icon: &str, keys: &[&str]| Command::new(name, title, icon, keys).group("Mindoo");
-        let mut commands = vec![
+        let commands = vec![
             c("menu", "Show or hide the menu", "mic", &["CapsLock+Space"]).everywhere().about("The section Mindoo in a small window, wherever you are"),
             c("tidydoo", "Tidydoo: start or stop", MODES[0].2, &["CapsLock+LCtrl"]).everywhere().about("What you say, with its mistakes corrected"),
             c("markodoo", "Markodoo: start or stop", MODES[1].2, &["CapsLock+LWin"]).everywhere().about("What you say, as a text with headings and lists"),
@@ -244,25 +245,24 @@ impl App for Mindoo {
             c("on", "5 seconds on", "fast-forward", &["Right", "L"]).area("recodoo"),
             c("start", "To the start", "skip-back", &["Home"]).area("recodoo"),
             c("end", "To the end", "skip-forward", &["End"]).area("recodoo"),
+            c("again", "Over and over", "repeat", &["Ctrl+L"]).area("recodoo"),
             c("before", "To the sentence before", "arrow-up", &["Up"]).area("recodoo"),
             c("next", "To the next sentence", "arrow-down", &["Down"]).area("recodoo"),
             c("edit", "Change the task", "pencil", &["E"]).area("recodoo").about("As long as AI2 hasn't started"),
             c("start-ai2", "Start AI2", "play", &["Ctrl+Enter"]).area("recodoo"),
             c("copy-name", "Copy its name for a chat", "copy", &["Ctrl+Shift+C"]).area("recodoo"),
         ];
-        let not = ["item-new", "item-rename", "item-duplicate", "item-tags", "item-toggle", "item-copy", "item-cut", "item-paste"];
-        commands.extend(umodo_explore::commands(&["explore"]).into_iter().filter(|c| !not.contains(&c.name.as_str()) && !c.name.starts_with("rate-")));
-        let mut contexts = umodo_explore::contexts();
-        contexts.extend([
+        let contexts = vec![
             Context::new("mindoo:recording", "Something is being recorded, or paused", "Its value is the mode, such as recodoo"),
             Context::new("mindoo:paused", "The recording is paused", ""),
             Context::new("mindoo:menu", "The menu is in sight", ""),
             Context::new("mindoo:waiting", "Recodoos wait for AI2", "Its value is how many"),
             Context::new("mindoo:playing", "A recodoo is played back", ""),
-        ]);
+        ];
         Manifest {
             areas: vec![
-                umodo_explore::area("explore", "Explore", "mic", "Everything that was recorded, and how far it is", &[], &["mindoo"]),
+                umodo_sdk::explore::area("explore", "Explore", "mic", "Everything that was recorded, and how far it is", &[], &["mindoo"])
+                    .lacks(&["item-new", "item-rename", "item-duplicate", "item-tags", "item-toggle", "item-copy", "item-cut", "item-paste", "rate-"]),
                 AreaKind::new("recodoo", "Recodoo", "bot", "What one holds, and how far it is")
                     .hidden()
                     .panel(Panel::at(Edge::Right).with(Division::new(270.0, &["stages"])))
@@ -290,7 +290,6 @@ impl App for Mindoo {
         }
         let of = |n: &str| cx.call("folder", json!({"of": n})).ok().and_then(|v| v.as_str().map(PathBuf::from));
         self.folder = of("recodoos").unwrap_or_else(|| cx.own().join("recodoos"));
-        self.ex.shelve(of("stuff").map(|s| s.join("assets/seeks/mindoo")).as_deref(), seeks());
     }
 
     fn open(&mut self, cx: &mut Cx, a: Area, kind: &str, state: &Value) {
@@ -304,11 +303,9 @@ impl App for Mindoo {
                 None => cx.toast("triangle-alert", "This recodoo is gone"),
             },
             _ => {
-                self.ex.open(a, kind, state);
-                if let Some(s) = state["seek"].as_str()
-                    && let (Some(e), Some(s)) = (self.ex.get(a), seeks().into_iter().find(|x| x.name == s))
-                {
-                    e.take(&s);
+                self.ex.open(cx, a, kind);
+                if let Some(s) = state["seek"].as_str() {
+                    self.ex.show(a, s);
                 }
             }
         }
@@ -317,16 +314,13 @@ impl App for Mindoo {
     fn close(&mut self, _: &mut Cx, a: Area) {
         if let Some(mut o) = self.open.remove(&a) {
             o.keep(true);
-            if o.playing.is_some() {
-                o.play();
-            }
         }
         self.menus.retain(|m| *m != a);
         self.ex.close(a);
     }
 
     fn save(&self, a: Area) -> Value {
-        self.open.get(&a).map_or_else(|| self.ex.save(a), Open::state)
+        self.open.get(&a).map_or(Value::Null, Open::state)
     }
 
     /// The contexts hold everywhere, whether somebody looks at Mindoo or not.
@@ -351,7 +345,7 @@ impl App for Mindoo {
     }
 
     fn tick(&mut self, cx: &mut Cx) {
-        if self.open.values().any(|o| o.playing.is_some()) {
+        if self.open.values().any(|o| o.play.is_on()) {
             cx.context("playing");
         }
     }
@@ -362,21 +356,21 @@ impl App for Mindoo {
         ui.ctx().request_repaint_after_secs(2.1);
         if self.menus.contains(&a) || v.section() == "mindoo" {
             if v.is_main() {
-                return metalcore::flow::scroll_y(ui, "mindoo", |ui| self.section(ui, cx));
+                return scroll_y(ui, "mindoo", |ui| self.section(ui, cx));
             }
             return self.section(ui, cx);
         }
         if v.kind == "recodoo" {
             let Some(o) = self.open.get_mut(&a) else {
-                return metalcore::show::nothing(ui, "triangle-alert", "It can't be opened", "Its folder is gone, or it holds no recodoo.");
+                return show::nothing(ui, "triangle-alert", "It can't be opened", "Its folder is gone, or it holds no recodoo.");
             };
             if v.focus {
                 self.last = Some(a);
             }
-            return reco::view(o, ui, cx, v, &self.ex.pictures);
+            return reco::view(o, ui, cx, v);
         }
-        self.ex.view(ui, cx, v);
-        for (area, d) in self.ex.did(cx) {
+        self.ex.view(ui, v);
+        for (area, d) in self.ex.did() {
             match d {
                 Did::Open(i, how) => cx.open("recodoo", how, Some(area), json!({"path": i.id})),
                 Did::Act(n, l) => self.act(cx, &n, &l),
@@ -417,13 +411,14 @@ impl App for Mindoo {
             }
             n => {
                 let at = r.area.filter(|a| self.open.contains_key(a)).or(self.last.filter(|a| self.open.contains_key(a)));
-                let Some(o) = at.and_then(|a| self.open.get_mut(&a)) else { return self.ex.run(cx, r) };
+                let Some(o) = at.and_then(|a| self.open.get_mut(&a)) else { return false };
                 match n {
-                    "play" => o.play(),
-                    "back" => o.go(o.at - 5_000_000),
-                    "on" => o.go(o.at + 5_000_000),
-                    "start" => o.go(0),
-                    "end" => o.go(i64::MAX / 4),
+                    "play" => o.toggle(),
+                    "back" => o.by(-5.0),
+                    "on" => o.by(5.0),
+                    "start" => o.play.go(0.0),
+                    "end" => o.play.go(f64::MAX),
+                    "again" => o.play.did(Played::Again(!o.play.now().again)),
                     "before" => o.step(false),
                     "next" => o.step(true),
                     "edit" => {
@@ -435,7 +430,7 @@ impl App for Mindoo {
                         cx.copy(o.r.word());
                         cx.toast("copy", "Paste it into a chat, and it takes the task over");
                     }
-                    _ => return self.ex.run(cx, r),
+                    _ => return false,
                 }
             }
         }
