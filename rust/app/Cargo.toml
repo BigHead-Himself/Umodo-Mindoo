@@ -14,16 +14,16 @@ path = "src/main.rs"
 
 [dependencies]
 # What an app is made with, and nothing that the core has already: it draws, searches, plays and shows pictures.
-umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "4f0b206be7d28dfc0ffe7f795740107a92bbff95" }
-umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "4f0b206be7d28dfc0ffe7f795740107a92bbff95" }
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "9c3eaf93bd1471412304298924db990dc8fcc4a7" }
+umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "9c3eaf93bd1471412304298924db990dc8fcc4a7" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "4f0b206be7d28dfc0ffe7f795740107a92bbff95" }
-umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "4f0b206be7d28dfc0ffe7f795740107a92bbff95" }
+umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "9c3eaf93bd1471412304298924db990dc8fcc4a7" }
+umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "9c3eaf93bd1471412304298924db990dc8fcc4a7" }
 
 # As in Umodo-Core, so that both share what they build.
 [profile.dev]

@@ -302,12 +302,7 @@ impl App for Mindoo {
                 }
                 None => cx.toast("triangle-alert", "This recodoo is gone"),
             },
-            _ => {
-                self.ex.open(cx, a, kind);
-                if let Some(s) = state["seek"].as_str() {
-                    self.ex.show(a, s);
-                }
-            }
+            _ => drop(self.ex.open(cx, a, kind)),
         }
     }
 
