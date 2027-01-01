@@ -52,10 +52,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging as W;
 use crate::screen::{Recorder, Segment};
 use crate::{behind, config, drawdoo, explorer, files, screen, selection, uia, util, win};
 
-/// Drawdoo's windows (its see-through layers, its message window) and Mindoo's menu / widget: never the active
+/// Drawdoo's windows (its see-through layers, its message window), Umodo's panels over them, and Mindoo's menu / widget: never the active
 /// window, never listed.
-const SKIP_CLASSES: [&str; 8] =
-    ["DrawdooLayer", "Drawdoo", "Mindoo_Menu", "Mindoo_MenuTip", "Progman", "WorkerW", "Shell_TrayWnd", "tooltips_class32"];
+const SKIP_CLASSES: [&str; 10] =
+    ["DrawdooLayer", "Drawdoo", "UmodoOver", "UmodoOverSeen", "Mindoo_Menu", "Mindoo_MenuTip", "Progman", "WorkerW", "Shell_TrayWnd", "tooltips_class32"];
 const BROWSERS: [&str; 7] = ["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe", "arc.exe"];
 const STREAMS: [&str; 8] = ["input", "mouse", "windows", "browser", "explorer", "clipboard", "drawdoo", "behind"];
 const BUTTONS: [(u16, &str, &str); 10] = [

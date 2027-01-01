@@ -23,8 +23,8 @@ use crate::{uia, util, win};
 
 pub type Rect = [i32; 4];
 
-/// The classes that are never "behind": Drawdoo's and Mindoo's own, tooltips.
-const NOT: [&str; 5] = ["DrawdooLayer", "Drawdoo", "Mindoo_Menu", "Mindoo_MenuTip", "tooltips_class32"];
+/// The classes that are never "behind": Drawdoo's and Mindoo's own, Umodo's panels over the screen, tooltips.
+const NOT: [&str; 6] = ["DrawdooLayer", "Drawdoo", "UmodoOver", "Mindoo_Menu", "Mindoo_MenuTip", "tooltips_class32"];
 /// A look takes at most this long, a window at most that; and at most so many elements are visited and kept.
 const LOOK: Duration = Duration::from_millis(4000);
 const PER_WINDOW: Duration = Duration::from_millis(2500);
@@ -122,7 +122,7 @@ pub fn windows(covers: &[Rect]) -> Vec<Win> {
         }
         out.push(Win { hwnd: h, title: util::cut(&win::title(h), 300), exe: win::window_exe(h), class, rect, seen: Vec::new() });
     }
-    out.retain(|w| !["drawdoo.exe", "mindoo.exe"].contains(&w.exe.to_lowercase().as_str()));
+    out.retain(|w| !["umodo-drawdoo.exe", "drawdoo.exe", "mindoo.exe"].contains(&w.exe.to_lowercase().as_str()));
     let seen = shown(covers, &out.iter().map(|w| (w.rect, true)).collect::<Vec<_>>());
     for (w, s) in out.iter_mut().zip(seen) {
         w.seen = s;

@@ -139,14 +139,15 @@ pub fn data_dir() -> Option<PathBuf> {
     [PathBuf::from(r"O:\Mindoos\Drawdoos"), crate::config::home().join(r"Documents\Drawdoos")].into_iter().find(|p| p.is_dir())
 }
 
-/// drawdoo.exe (for --describe): the one that wrote the newest track, else where it is installed or built.
+/// The program of Drawdoo (for --describe): the one that wrote the newest track, else where it is installed or built. Free mode
+/// was a program of its own until 2027.
 pub fn exe() -> Option<PathBuf> {
     let at = app_dir().join("tracks").join(tracks::device()).join(r"drawdoo\draw.view");
     let newest = std::fs::read_dir(at).into_iter().flatten().flatten().map(|e| e.path()).max();
     let mut c: Vec<PathBuf> = newest.and_then(|p| Some(files::source(&p)?["exe"].as_str()?.into())).into_iter().collect();
-    c.push(app_dir().join("drawdoo.exe"));
-    c.push(PathBuf::from(r"C:\WORKSPACE\UMOD\apps\drawdoo\target\release\drawdoo.exe"));
-    c.push(PathBuf::from(r"C:\WORKSPACE\UMOD\apps\drawdoo\target\debug\drawdoo.exe"));
+    for dir in [app_dir(), PathBuf::from(r"C:\WORKSPACE\UMOD\apps\drawdoo\target\release"), PathBuf::from(r"C:\WORKSPACE\UMOD\apps\drawdoo\target\debug")] {
+        c.extend(["umodo-drawdoo.exe", "drawdoo.exe"].map(|n| dir.join(n)));
+    }
     c.into_iter().find(|p| p.is_file())
 }
 
@@ -253,7 +254,7 @@ pub fn later(draw: &Path, ms: f64) -> usize {
 }
 
 /// The drawing as it was at until_ms (later steps taken back), with what each object looked like and pointed at,
-/// written to `out` by drawdoo.exe --describe. Without the program: as it is now.
+/// written to `out` by Drawdoo's program (--describe). Without that: as it is now.
 pub fn describe(draw: &Path, until_ms: f64, out: &Path) -> bool {
     if let Some(x) = exe() {
         let mut c = std::process::Command::new(x);
