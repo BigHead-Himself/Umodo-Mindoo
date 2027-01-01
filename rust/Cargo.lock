@@ -626,6 +626,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "umodo-formats"
 version = "0.1.0"
+source = "git+https://github.com/BigHead-Himself/Umodo-Core?rev=a1828c422a7c99bcbeb325554f5e756f3f9e8ab1#a1828c422a7c99bcbeb325554f5e756f3f9e8ab1"
 dependencies = [
  "jiff",
  "memchr",
@@ -797,91 +798,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "bindcore"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "boxcore"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "draw-core"
-version = "0.5.0"
-
-[[patch.unused]]
-name = "mediacore"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "metalcore"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "seekore"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "tmec"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "trakore"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodex"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-apps"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-core"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-daemon"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-demo"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-desktop"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-explore"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-keys"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-kit"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-pack"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-sdk"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-shell"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "umodo-try"
-version = "0.1.0"
