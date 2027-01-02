@@ -1,6 +1,6 @@
 //! The section Mindoo: what to make of the next recording, who does it, and the recording while it runs.
 
-use crate::daemon::{self, Choices, MODES, Now, Pair, Phase, RECODOO, Starts, Where, cmd};
+use crate::daemon::{self, Choices, MODES, Now, PRIORITIES, Pair, Phase, RECODOO, Starts, Where, cmd};
 use crate::store::{Reco, State};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -29,12 +29,16 @@ pub struct Menu {
     looked: Option<Instant>,
     /// What the program has said that is chosen, until it is taken over.
     said: Option<Choices>,
+    /// It has said so at least once, or written it down. Before that, nothing here is what somebody has chosen.
+    known: bool,
     /// When something was chosen here. What the program said just then doesn't know it yet.
     handed: Option<Instant>,
     /// Cancel was clicked once.
     sure: Option<Instant>,
     /// The name is being typed: it is handed over when that is done.
     naming: bool,
+    /// When the program was told last that "Selected projects are suggestions." has changed.
+    told: Option<(bool, Instant)>,
     /// Umodo knows whether recordings of the screen show Mindoo's windows, as it is to be.
     recorded: Option<bool>,
     wrong: (Sender<String>, Receiver<String>),
@@ -44,7 +48,7 @@ pub struct Menu {
 
 impl Default for Menu {
     fn default() -> Self {
-        Menu { now: Now::default(), linked: false, heard: false, umodo: None, asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, said: None, handed: None, sure: None, naming: false, recorded: None, wrong: channel(), quick: false }
+        Menu { now: Now::default(), linked: false, heard: false, umodo: None, asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, said: None, known: false, handed: None, sure: None, naming: false, told: None, recorded: None, wrong: channel(), quick: false }
     }
 }
 
@@ -65,7 +69,7 @@ impl Menu {
             cx.toast("triangle-alert", e);
         }
         if !self.naming && self.handed.is_none_or(|t| t.elapsed() > OURS) && let Some(c) = self.said.take() {
-            self.c = c;
+            (self.c, self.known) = (c, true);
         }
         let often = if self.now.phase == Phase::Recording || self.quick { 0.07 } else { 0.6 };
         if self.asked.is_some_and(|t| self.linked || t.elapsed().as_secs_f32() < often) {
@@ -88,7 +92,7 @@ impl Menu {
                 daemon::ask(cmd::SAY);
             }
             if at.is_some() && at != self.read && let Some((at, c)) = daemon::chosen() {
-                (self.read, self.c) = (Some(at), c);
+                (self.read, self.c, self.known) = (Some(at), c, true);
             }
         }
     }
@@ -123,6 +127,11 @@ impl Menu {
     /// The program says what is chosen.
     pub fn chosen(&mut self, with: &Value) {
         self.said = Some(Choices::read(with));
+    }
+
+    /// It has said something that isn't taken over yet.
+    pub fn has_news(&self) -> bool {
+        self.said.is_some()
     }
 
     /// Recordings of the screen leave Mindoo's windows out.
@@ -168,6 +177,16 @@ impl Menu {
         }
     }
 
+    /// What Umodo's settings say goes to the program too. One that is older than this setting doesn't know it, and is only told
+    /// now and then.
+    pub fn suggest(&mut self, on: bool) {
+        if self.c.suggestions != on && self.known && self.now.there && self.told.is_none_or(|(was, t)| was != on || t.elapsed().as_secs() > 20) {
+            self.told = Some((on, Instant::now()));
+            self.c.suggestions = on;
+            self.hand_over();
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx, waits: &[Reco]) -> Option<Wish> {
         self.look(cx);
         let before = self.c.clone();
@@ -192,21 +211,26 @@ impl Menu {
             let short = room < 420.0;
             ui.horizontal_wrapped(|ui| {
                 let b = |ui: &mut Ui, on: &mut bool, can: bool, icon: &str, name: &str, tip: &str| {
-                    let name = if short && matches!(name, "Issues" | "Screenshots") { "" } else { name };
+                    let name = if short && name == "Issues" { "" } else { name };
                     if ui.add_enabled(can, Btn::new(name).icon(icon).tip(tip).on(*on && can)).clicked() {
                         *on = !*on;
                     }
                 };
-                b(ui, &mut self.c.dual, true, "bot", "Dual stage", "AI1 turns the recording into a task, and AI2 carries it out");
-                b(ui, &mut self.c.ai2, self.c.dual, "fast-forward", "AI2 at once", if self.c.dual { "Without waiting for a look at the task (CapsLock+Insert)" } else { "There is only one AI without Dual stage" });
-                b(ui, &mut self.c.issues, self.c.filing, "circle-dot", "Issues", if self.c.filing { "The task is filed as GitHub issues" } else { "Issues: only for a project with a repository" });
-                b(ui, &mut self.c.screenshots, self.c.filing && self.c.issues, "image", "Screenshots", "Screenshots go into the issues");
+                let filed = self.c.only_files();
+                // With "File only", what was chosen here comes back once that is off.
+                b(ui, &mut self.c.dual, !filed, "bot", "Dual stage", if filed { "Not with File only: nobody carries the task out right after its issues are filed" } else { "AI1 turns the recording into a task, and AI2 carries it out" });
+                let two = self.c.dual && !filed;
+                b(ui, &mut self.c.ai2, two, "fast-forward", "AI2 at once", if two { "Without waiting for a look at the task (CapsLock+Insert)" } else { "There is only one AI without Dual stage" });
+                b(ui, &mut self.c.issues, self.c.filing, "circle-dot", "Issues", if self.c.filing { "The task is filed as GitHub issues. Their settings are below" } else { "Issues: only for a project with a repository" });
                 if ui.add(Btn::new("").icon("disc").tip("What of Drawdoo and Mindoo shows in the recording")).clicked() {
                     cx.run("drawdoo", "recordings", Value::Null);
                 }
             });
         }
-        self.minds(ui, room, reco && self.c.dual);
+        if self.c.files() {
+            self.issues(ui);
+        }
+        self.minds(ui, room, reco);
         if reco {
             self.places(ui);
             let f = Field::new(&mut self.c.name).icon("case-sensitive").faint("Name, or let AI choose").tip("The recodoo's name").show(ui);
@@ -233,8 +257,39 @@ impl Menu {
         wish
     }
 
-    /// Which AI does it, and how hard it thinks; with `two`, one that writes the task, and one that carries it out.
-    fn minds(&mut self, ui: &mut Ui, room: f32, two: bool) {
+    /// What becomes of the issues of the next recodoo.
+    fn issues(&mut self, ui: &mut Ui) {
+        let c = &mut self.c;
+        seg().raised().tint(140.0).badge("circle-dot", "GitHub issues").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut b = |on: &mut bool, icon: &str, name: &str, tip: &str| {
+                    if ui.add(Btn::new(name).icon(icon).tip(tip).on(*on)).clicked() {
+                        *on = !*on;
+                    }
+                };
+                b(&mut c.screenshots, "image", "Screenshots", "The issues include screenshots from the recording");
+                b(&mut c.file_only, "archive", "File only", "The issues are filed, but not worked on immediately, only later");
+                let tip = if c.review { "On: the issues are filed once you have read them and choose \"File its issues\" for that recodoo" } else { "Off: AI1 files the issues immediately after the recording stops" };
+                b(&mut c.review, "scan-eye", "Manual review", tip);
+            });
+            let (usual, mut k) = (c.usual_priority, Some(c.priority));
+            let mut back = false;
+            let mut reset = || back = true;
+            let tips = ["Before all else", "The next one", "Soon", "When there is time"];
+            Setv::new("flag", "Priority").tip("How important the issues of this recodoo are. AI1 gives one of them another priority when what you said calls for it").share(0.3).resets(true).show(
+                ui,
+                (c.priority != usual).then_some(&mut reset as &mut dyn FnMut()),
+                |ui, w| Drop::new(PRIORITIES.iter().zip(tips).map(|(p, t)| Choice::new("", *p).tip(t)).collect::<Vec<_>>()).wide(w).show(ui, &mut k).changed(),
+            );
+            c.priority = if back { usual } else { k.unwrap_or(usual) };
+        });
+    }
+
+    /// Which AI does it, and how hard it thinks: for a recodoo mostly one that writes the task, and one that carries it out. If the issues
+    /// are only filed, there is nothing to carry out yet.
+    fn minds(&mut self, ui: &mut Ui, room: f32, reco: bool) {
+        let only = self.c.only_files();
+        let two = reco && self.c.dual && !only;
         let (usual, c) = (Choices::default(), &mut self.c);
         let m = c.mode.min(2);
         let pretty = |l: &[String]| l.iter().map(|n| pretty(n)).collect::<Vec<_>>();
@@ -246,6 +301,10 @@ impl Menu {
             });
         };
         let was = [usual.model[m], usual.effort[m]];
+        if only {
+            let [a, b] = &mut c.ai1;
+            return ai(ui, 270.0, "funnel", "AI1: Filter", a, b, usual.ai1);
+        }
         if !two {
             return ai(ui, 160.0, "bot", "Solo AI", &mut c.model[m], &mut c.effort[m], was);
         }
@@ -391,7 +450,7 @@ pub fn waiting(ui: &mut Ui, waits: &[Reco], now: i64) -> Option<Wish> {
         ui.group(Group::default().how("col").wide(330.0), |ui| {
             for r in waits {
                 ui.push_id(&r.folder, |ui| {
-                    show::line(&r.title).icon("book-marked").right(ago(r.to, now)).show_with(ui, |ui| {
+                    let line = show::line(&r.title).icon("book-marked").right(ago(r.to, now)).show_with(ui, |ui| {
                         if ui.add(Btn::new("").icon("copy").flat().tip("Copy its name, to hand it to a chat")).clicked() {
                             wish = Some(Wish::Copy(r.word()));
                         }
@@ -399,6 +458,7 @@ pub fn waiting(ui: &mut Ui, waits: &[Reco], now: i64) -> Option<Wish> {
                             wish = Some(Wish::Start(r.folder.clone()));
                         }
                     });
+                    line.response.tip(&r.worked);
                 });
             }
         });

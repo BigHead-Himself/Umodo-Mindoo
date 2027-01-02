@@ -3,7 +3,7 @@
 # mindoo.exe (rust\src\ai2.rs) runs this in a new tab of the Windows Terminal window with the most tabs: for
 # start-ai2.cmd in each recodoo folder (O:\Mindoos\<PROJECT>[_<PROJECT>...]__<name>, `mindoo.exe ai2 <folder>`), for the
 # menu's list of recodoos that wait for AI2, and by itself after a recodoo session with the menu's "AI2 at once" button on:
-#   wt -w 0 nt -p "PowerShell 7" -d <start> pwsh -NoExit -File ai2.ps1 <recodoo folder> <start>
+#   wt -w 0 nt -p "PowerShell 7" -d <start> pwsh -NoExit -File ai2.ps1 <recodoo folder> <start> [<account>]
 # <start>: the folder to work in, or with the setting recodoo/chat-start "default-folder" always the one of
 # recodoo/default-folder (every recodoo chat is then in /resume from that one folder); the prompt then names the folder to
 # work in. Everything else is in the recodoo's file, _.recodoo (Umodo's format recodoo/1).
@@ -12,7 +12,9 @@
 # left (as the hidden chats choose it). The prompt: the recodoo itself (screenshot links made absolute), or a pointer to
 # it when it is too long for a command line. A chat that is open already gets the same from `mindoo.exe recodoo <which>`
 # (rust\src\handover.rs, skills\recodoo): what is added to the prompt here belongs there too.
-param([Parameter(Mandatory)][string]$Folder, [string]$Start)
+# <account>: the one that mindoo.exe has asked, and that answered; without it, the one with the most usage left by what the
+# status line wrote down.
+param([Parameter(Mandatory)][string]$Folder, [string]$Start, [string]$Account)
 
 $Folder = (Resolve-Path -LiteralPath $Folder).Path
 $j = Get-Content -LiteralPath (Join-Path $Folder '_.recodoo') -Raw -Encoding utf8 | ConvertFrom-Json
@@ -30,7 +32,7 @@ function Get-UsageLeft([string]$Account) {
     }
     return 100 - $used
 }
-$acc = if ((Get-UsageLeft 'b') -gt (Get-UsageLeft 'c')) { 'b' } else { 'c' }
+$acc = if ($Account -in 'b', 'c') { $Account } elseif ((Get-UsageLeft 'b') -gt (Get-UsageLeft 'c')) { 'b' } else { 'c' }
 
 # The model and effort of the AI that does the task (none: the account's own defaults)
 $ai = $j.ai | Where-Object { $_.does -like '*do the task' } | Select-Object -First 1

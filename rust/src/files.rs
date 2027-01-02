@@ -32,8 +32,8 @@ const OTHERS: &str = "=";
 /// Mindoo's names with several words. In files they have hyphens.
 const NAMES: &[&str] = &[
     "ai1_branch", "ai1_effort", "ai1_model", "ai2_effort", "ai2_model", "ai2_since", "auto_ai2", "branch_text", "cached_same", "chat_words",
-    "checked_out", "drawdoo_info", "duration_s", "foreground_at_start", "image_error", "issues_switch", "list_ms", "lookup_ms",
-    "new_branch", "out_dir", "paused_s", "prompt_file", "screen_restarts", "start_local", "text_file", "video_start", "voice_start", "whisper_s", "window_at",
+    "checked_out", "drawdoo_info", "duration_s", "file_only", "foreground_at_start", "image_error", "issues_switch", "list_ms", "lookup_ms",
+    "manual_review", "new_branch", "starts_at", "out_dir", "paused_s", "prompt_file", "screen_restarts", "start_local", "text_file", "video_start", "voice_start", "whisper_s", "window_at",
     "work_branch",
 ];
 
@@ -132,7 +132,7 @@ pub fn now() -> Value {
 }
 
 /// Seconds since 1970 as files say them.
-fn moment(v: &Value) -> Value {
+pub fn moment(v: &Value) -> Value {
     v.as_f64().filter(|s| *s > 0.0).map_or(Value::Null, |s| utc_text(micros(s)).into())
 }
 
@@ -717,6 +717,7 @@ mod tests {
             "targets": [{"project": "UMOD-Core", "branch": "me/Core:round"}, {"project": "", "branch": "+new"}, {"project": "META", "branch": ""}],
             "status": "recording", "start_local": "2026-12-26 10:12:03", "raw": "O:\\Mindoos\\raw\\x", "monitors": [[0, 0, 2560, 1440]],
             "foreground_at_start": {"title": "a_b.rs", "app": "Code.exe"}, "auto_ai2": false, "issues": true,
+            "file_only": false, "manual_review": true, "priority": "High", "suggestions": false,
             "selection": {"from": "Code.exe", "chars": 12, "text_file": "selection.txt"},
             "dual_stage": true, "ai1_model": "opus", "ai1_effort": "xhigh", "ai2_model": "opus", "ai2_effort": "max",
         });
@@ -761,6 +762,7 @@ mod tests {
             "screenshots": ["001.png"], "files": ["log.txt"], "=issues": ["https://github.com/me/Core/issues/7"], "created": 1798276900.5, "name": "round-corners",
             "session": "2026", "raw": "O:\\raw", "ai2": "waits", "ai2_since": "2026-12-26T09:22:00Z", "github": {"repos": [{"repo": "me/Core", "issues": [{"number": 7, "url": "https://github.com/me/Core/issues/7"}], "new_branch": "x"}]},
             "chosen": {"targets": [{"project": "CORE", "branch": "me/Core:round"}], "name": "round-corners"}, "triggers": ["summary"], "chat_words": "ok",
+            "file_only": true, "skipped": {"projects": ["DRAW"], "choices": {"issues": true, "manual_review": true, "ai2_model": "opus"}}, "then": "ai2", "split": "DRAW__round",
             "dual_stage": true, "ai2_model": "opus", "ai2_effort": "max", "ai1": {"account": "b", "model": "opus", "effort": "high"},
         });
         let mut o = keys(v.clone());

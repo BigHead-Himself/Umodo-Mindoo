@@ -2,8 +2,8 @@
 //! skill uses too (2026-12-02).
 //!
 //! The repositories are the user's, `repositories` in their settings: `project` (one of their `projects`), `folder` (the
-//! local checkout), `issues` (true: filed straight away when the repository is private, shown to the user first when it
-//! is public; "ask": always shown first; false: never). GitHub is reached through the GitHub CLI (`gh`) logged in as the user: Mindoo keeps no token.
+//! local checkout), `issues` (true: filed straight away, unless the menu's "Manual review" is on; "ask": always shown to the
+//! user first; false: never). GitHub is reached through the GitHub CLI (`gh`) logged in as the user: Mindoo keeps no token.
 //!
 //! A recodoo with Issues on: AI1 sorts its requests into the ones done in the session (commits only) and the ones
 //! worth tracking, and lists those in _.recodoo `"github": {"issues": [...]}` by their number in recodoo.md's
@@ -15,6 +15,9 @@
 //! A recodoo with several project/branch pairs (targets.rs, 2026-12-25) has one repository entry for each pair whose
 //! project has one: _.recodoo `"github": {"repos": [...]}`, each with its own branch, issues and parent issue
 //! (`gh_repos`; before that date `"github"` was the one entry itself).
+//!
+//! An issue only goes to a repository of a project that the recodoo works on. When AI1 writes an entry for another one, it is
+//! not filed, rather than filed in the wrong place (`match_entries`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +29,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::targets::{self, Target};
+use crate::triage::{self, Set};
 use crate::{config, files, util, win};
 
 // --- the user's repositories --------------------------------------------------------------------------------
@@ -381,7 +385,7 @@ fn gh_exe() -> PathBuf {
 }
 
 /// The GitHub CLI: Ok(stdout) or Err(what it said).
-fn gh(args: &[String], input: Option<&str>, cwd: Option<&Path>) -> Result<String, String> {
+pub fn gh(args: &[String], input: Option<&str>, cwd: Option<&Path>) -> Result<String, String> {
     let mut c = Command::new(gh_exe());
     c.args(args).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env("NO_COLOR", "1").env("GH_SPINNER_DISABLED", "1");
     if let Some(d) = cwd {
@@ -1129,11 +1133,14 @@ fn mindoo_exe() -> String {
 pub fn ai1_text(info: &Value, raw: &Path) -> String {
     let issues = info["issues"].as_bool().unwrap_or(false);
     let ts = targets::of(info);
+    let suggestions = info["suggestions"].as_bool().unwrap_or(false);
     if !issues && ts.iter().all(|t| t.pick() == Pick::Auto) {
         return String::new();
     }
     let mut rs: Vec<Repo> = Vec::new();
-    for r in ts.iter().flat_map(|t| repos_of(&t.project)) {
+    // The selected projects are only suggestions: their repositories first, then all others.
+    let others = if suggestions { repos() } else { vec![] };
+    for r in ts.iter().flat_map(|t| repos_of(&t.project)).chain(others) {
         if !rs.contains(&r) {
             rs.push(r);
         }
@@ -1145,7 +1152,10 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
     let snap = snapshot_of(raw);
     let mut lines = Vec::new();
     let mut open = String::new();
-    for r in &rs {
+    // GitHub is asked about all of them at once: with every project to choose from, there can be many.
+    let ask = |r: &Repo| (issues && r.files_issues()).then(|| (visibility(&r.slug), open_issues(&r.slug)));
+    let asked: Vec<_> = std::thread::scope(|s| rs.iter().map(|r| s.spawn(move || ask(r))).collect::<Vec<_>>().into_iter().map(|t| t.join().ok().flatten()).collect());
+    for (r, known) in rs.iter().zip(asked) {
         let s = snap_repo(&snap, &r.slug);
         let mut l = format!("- `{}` (project {})", r.slug, if r.project.is_empty() { "?" } else { &r.project });
         if let Some(p) = &r.path {
@@ -1160,11 +1170,11 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
                 s["default"].as_str().unwrap_or("main")
             ));
         }
-        if issues && r.files_issues() {
-            if let Ok(v) = visibility(&r.slug) {
+        if let Some((seen_by, list)) = known {
+            if let Ok(v) = seen_by {
                 l.push_str(&format!("; {}", v.to_lowercase()));
             }
-            match open_issues(&r.slug) {
+            match list {
                 Ok(list) => {
                     open.push_str(&format!("## {} ({} open)\n\n", r.slug, list.len()));
                     for (n, t, labels) in list {
@@ -1180,7 +1190,7 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
         }
         lines.push(l);
     }
-    let branch = ai1_branches(&all, &ts);
+    let branch = ai1_branches(&all, &ts, suggestions);
     let issues_text = if issues {
         let f = raw.join("open-issues.md");
         let _ = std::fs::write(&f, format!("# Open issues (read {})\n\n{open}", util::local().stamp()));
@@ -1189,20 +1199,25 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
         } else {
             " without its screenshots (Screenshots is off: they stay on disk, so the text says what they show)"
         };
-        let several = if ts.len() > 1 { format!("\n{}", tpl(&all, "ai1-issues-several", &[])) } else { String::new() };
-        tpl(&all, "ai1-issues", &[("OPEN_ISSUES", &f.display().to_string()), ("SCREENSHOTS", shots)]) + &several
+        let mut t = tpl(&all, "ai1-issues", &[("OPEN_ISSUES", &f.display().to_string()), ("SCREENSHOTS", shots), ("PRIORITY", chosen_priority(&info["priority"]))]);
+        for (also, key) in [(ts.len() > 1 || suggestions, "ai1-issues-several"), (info["file_only"].as_bool().unwrap_or(false), "ai1-issues-file-only")] {
+            if also {
+                t += &format!("\n{}", tpl(&all, key, &[]));
+            }
+        }
+        t
     } else {
         String::new()
     };
-    let entries = tpl(&all, if ts.len() > 1 { "ai1-entries-several" } else { "ai1-entries-one" }, &[]);
+    let entries = tpl(&all, if suggestions { "ai1-entries-suggested" } else if ts.len() > 1 { "ai1-entries-several" } else { "ai1-entries-one" }, &[]);
     tpl(&all, "ai1", &[("REPOS", &lines.join("\n")), ("BRANCH", &branch), ("ISSUES", &issues_text), ("ENTRIES", &oneline(entries))])
 }
 
-/// What AI1 is told about the branch, or about each pair's.
-fn ai1_branches(all: &str, ts: &[Target]) -> String {
+/// What AI1 is told about the branch, or about each pair's. `more`: it can add projects of its own to them.
+fn ai1_branches(all: &str, ts: &[Target], more: bool) -> String {
     let auto = || tpl(all, "ai1-branch-auto", &[]);
     let new = || tpl(all, "ai1-branch-new", &[]);
-    if let [t] = ts {
+    if let ([t], false) = (ts, more) {
         return match t.pick() {
             Pick::Auto => auto(),
             Pick::New => new(),
@@ -1221,7 +1236,10 @@ fn ai1_branches(all: &str, ts: &[Target]) -> String {
         lines.push(format!("{}. {project}: {what}", i + 1));
     }
     let mut out = vec![tpl(all, "ai1-branch-several", &[("PAIRS", &lines.join("\n"))])];
-    if picks.contains(&Pick::Auto) {
+    if more {
+        out.push(tpl(all, "ai1-branch-others", &[]));
+    }
+    if more || picks.contains(&Pick::Auto) {
         out.push(format!("For AUTO: {}", tpl(all, "ai1-branch-auto-rule", &[])));
     }
     if picks.contains(&Pick::New) {
@@ -1231,6 +1249,11 @@ fn ai1_branches(all: &str, ts: &[Target]) -> String {
 }
 
 // --- after the recodoo's folder is made ---------------------------------------------------------------------
+
+/// Some of a finished recodoo's issues wait until the user has read them.
+pub fn waits_for_review(meta: &Value) -> bool {
+    gh_repos(&meta["github"]).iter().any(|g| g["status"] == "review")
+}
 
 const MARK_START: &str = "<!-- mindoo:github -->";
 const MARK_END: &str = "<!-- /mindoo:github -->";
@@ -1276,8 +1299,14 @@ fn set_gh_repos(meta: &mut Value, list: Vec<Value>) {
 /// of its project. Also the entries that go with no pair.
 fn match_entries(ts: &[Target], entries: &[Value]) -> (Vec<Value>, Vec<Value>) {
     let slug = |e: &Value| e["repo"].as_str().unwrap_or("").trim().to_string();
-    if let ([_], [e]) = (ts, entries) {
-        return (vec![e.clone()], Vec::new()); // one pair, one entry: which_repo sees to a wrong repository
+    if let ([t], [e]) = (ts, entries) {
+        // One pair, one entry: they belong together, also when AI1 misspelt the repository or left it out. But not when it is the
+        // one of another project: its issues would be filed here, where they don't belong.
+        let elsewhere = find(&slug(e)).is_some_and(|r| match t.pick() {
+            Pick::Branch { repo, .. } => !r.slug.eq_ignore_ascii_case(&repo),
+            _ => !r.project.eq_ignore_ascii_case(&t.project),
+        });
+        return if elsewhere { (vec![Value::Null], vec![e.clone()]) } else { (vec![e.clone()], Vec::new()) };
     }
     let fits = |t: &Target, e: &Value| match t.pick() {
         Pick::Branch { repo, .. } => slug(e).eq_ignore_ascii_case(&repo),
@@ -1382,6 +1411,27 @@ fn recodoo_title(md: &str, meta: &Value) -> String {
 /// button: yes, as then).
 fn screenshots_on(g: &Value) -> bool {
     g["screenshots"].as_bool().unwrap_or(true)
+}
+
+/// The priority chosen for the recodoo in the menu (one from before that: the usual one).
+fn chosen_priority(v: &Value) -> &'static str {
+    v.as_str().and_then(triage::priority).unwrap_or_else(triage::usual)
+}
+
+/// What a new issue of a recodoo gets: the priority that AI1 gave it, else the recodoo's, and whether it is to be done now or
+/// some day. A status that says more is for who works on it. `filed`: the recodoo's issues are only filed.
+fn sorted(e: &Value, g: &Value, filed: bool) -> (&'static str, &'static str) {
+    let p = e["priority"].as_str().and_then(triage::priority).unwrap_or_else(|| chosen_priority(&g["priority"]));
+    let later = filed || e["later"].as_bool().unwrap_or(false);
+    let s = e["status"].as_str().and_then(triage::status).filter(|s| [triage::TODO, triage::BACKLOG].contains(s));
+    (p, s.unwrap_or(if later { triage::BACKLOG } else { triage::TODO }))
+}
+
+/// The parent of a recodoo's issues is as important as the most important of them.
+fn sorted_parent(entries: &[Value], g: &Value, filed: bool) -> (&'static str, &'static str) {
+    let all: Vec<_> = entries.iter().filter(|e| e["existing"].is_null()).map(|e| sorted(e, g, filed)).collect();
+    let p = all.iter().map(|x| x.0).min_by_key(|p| triage::rank(Some(p))).unwrap_or_else(|| chosen_priority(&g["priority"]));
+    (p, if all.iter().any(|x| x.1 == triage::TODO) { triage::TODO } else { triage::BACKLOG })
 }
 
 /// What a recodoo's issues share, when no parent issue holds it: the Summary and the parent section (GitHub layout),
@@ -1499,6 +1549,7 @@ pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
             }
         }
     }
+    link_branches(folder);
     if failed.is_empty() { Ok(lines) } else { Err(failed.join("; ")) }
 }
 
@@ -1513,11 +1564,15 @@ fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
     let label = config::setting("github/label");
     ensure_label(&slug, &label);
     let mut lines = Vec::new();
+    let only_filed = meta["file_only"].as_bool().unwrap_or(false);
+    let mut sets: Vec<Set> = Vec::new();
     let mut parent = g["parent"]["number"].as_u64();
     if parent.is_none() {
         if let Some(d) = parent_draft(folder, &meta, &g, new_ones, &mut shortened) {
             let (n, url) = file(&slug, &d, Some(folder))?;
-            g["parent"] = json!({"number": n, "url": url, "title": d.title});
+            let (p, s) = sorted_parent(&issue_entries(&g), &g, only_filed);
+            sets.push(Set { number: n, priority: Some(p), status: Some(s) });
+            g["parent"] = json!({"number": n, "url": url, "title": d.title, "priority": p});
             lines.push(format!("issue: #{n} {url} (the recodoo, parent of the ones below)"));
             parent = Some(n);
             pause();
@@ -1539,13 +1594,18 @@ fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
         match file(&slug, &d, Some(folder)) {
             Ok((n, url)) => {
                 if d.existing.is_some() {
+                    // Only what was said about it now: it has been sorted before.
+                    sets.push(Set { number: n, priority: e["priority"].as_str().and_then(triage::priority), status: None });
                     e2["comment"] = url.clone().into();
                     lines.push(format!("issue: #{n} commented {url} (request {r}, already open)"));
                 } else {
                     e2["number"] = n.into();
                     e2["url"] = url.clone().into();
+                    let (p, s) = sorted(&e, &g, only_filed);
+                    sets.push(Set { number: n, priority: Some(p), status: Some(s) });
+                    e2["priority"] = p.into();
                     let later = if e["later"].as_bool().unwrap_or(false) { ", for later" } else { "" };
-                    lines.push(format!("issue: #{n} {url} (request {r}{later})"));
+                    lines.push(format!("issue: #{n} {url} (request {r}, {}{later})", p.to_lowercase()));
                 }
             }
             Err(why) => {
@@ -1555,6 +1615,11 @@ fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
         }
         posted.push(e2);
         pause();
+    }
+    // All at once: they are filed, whatever comes of this.
+    for w in triage::set(&slug, &sets) {
+        util::log(&format!("github: {w}"));
+        lines.push(format!("issue-note: {w}"));
     }
     // keep the ones drafts left out (a request with no text) as they were
     for e in issue_entries(&g) {
@@ -1577,7 +1642,7 @@ fn post_repo(folder: &Path, i: usize) -> Result<Vec<String>, String> {
 /// issues.md: the drafts as they would be filed, for the user to read first. `gs`: the repositories' entries to show.
 fn write_drafts_md(folder: &Path, meta: &Value, gs: &[Value]) -> PathBuf {
     let slugs: Vec<&str> = gs.iter().filter_map(|g| g["repo"].as_str()).collect();
-    let mut t = format!("# Issues to file in {}\n\nDrafted by Mindoo from this recodoo; not filed yet. To file them as they are: `post-issues.cmd`, or `mindoo.exe gh post-recodoo \"{}\"`. Change them in _.recodoo (`github`, each repository's `issues`) and the recodoo's requests first if needed.\n\n", slugs.join(" and "), folder.display());
+    let mut t = format!("# Issues to file in {}\n\nDrafted by Mindoo from this recodoo; not filed yet. To file them as they are: `post-issues.cmd`, or `mindoo.exe gh post-recodoo \"{}\"`. Change them in _.recodoo (`github`, each repository's `issues`, with their `priority` and `status`) and the recodoo's requests first if needed.\n\n", slugs.join(" and "), folder.display());
     let mut sh = Vec::new();
     for g in gs {
         if gs.len() > 1 {
@@ -1586,15 +1651,19 @@ fn write_drafts_md(folder: &Path, meta: &Value, gs: &[Value]) -> PathBuf {
         let new_ones = new_count(&recodoo_drafts(folder, meta, g, false, &mut sh));
         let parent = parent_draft(folder, meta, g, new_ones, &mut sh);
         let has_parent = parent.is_some() || g["parent"]["number"].is_u64();
+        let filed = meta["file_only"].as_bool().unwrap_or(false);
         if let Some(p) = &parent {
-            t.push_str(&format!("## Parent: {}\n\n{}\n\n", p.title, p.body));
+            let (pr, s) = sorted_parent(&issue_entries(g), g, filed);
+            t.push_str(&format!("## Parent: {}\n\nPriority: {pr}. Status: {s}.\n\n{}\n\n", p.title, p.body));
         }
         for (e, d) in recodoo_drafts(folder, meta, g, !has_parent, &mut sh) {
             let what = match d.existing {
                 Some(n) => format!("Comment on #{n}"),
                 None => format!("{} · {}", d.title, if d.kind.is_empty() { "issue" } else { &d.kind }),
             };
-            t.push_str(&format!("## Request {}: {what}\n\n{}\n\n", e["request"], d.body));
+            let (pr, s) = sorted(&e, g, filed);
+            let how = if d.existing.is_none() { format!("Priority: {pr}. Status: {s}.\n\n") } else { String::new() };
+            t.push_str(&format!("## Request {}: {what}\n\n{how}{}\n\n", e["request"], d.body));
         }
     }
     if !sh.is_empty() {
@@ -1694,18 +1763,20 @@ fn repo_section(all: &str, folder: &Path, g: &Value) -> String {
         ],
     )];
     let issues = g["issues"].as_array().cloned().unwrap_or_default();
-    let done = tpl(all, "issues-done", &[("MINDOO", &exe), ("REPO", slug), ("PATH", path)]);
+    let done = ["issues-start", "issues-done"].map(|k| tpl(all, k, &[("MINDOO", &exe), ("REPO", slug), ("PATH", path)])).join("\n");
     match g["status"].as_str().unwrap_or("") {
         "filed" | "failed" => {
             let mut list = Vec::new();
             if let Some(p) = g["parent"]["number"].as_u64() {
-                list.push(format!("  - #{p} {} (the parent: this recodoo) {}", g["parent"]["title"].as_str().unwrap_or(""), g["parent"]["url"].as_str().unwrap_or("")));
+                let how = g["parent"]["priority"].as_str().map(|p| format!(", {}", p.to_lowercase())).unwrap_or_default();
+                list.push(format!("  - #{p} {} (the parent: this recodoo{how}) {}", g["parent"]["title"].as_str().unwrap_or(""), g["parent"]["url"].as_str().unwrap_or("")));
             }
             for e in &issues {
                 let r = e["request"].as_u64().unwrap_or(0);
                 if let Some(n) = e["number"].as_u64() {
                     let later = if e["later"].as_bool().unwrap_or(false) { ", filed for later: don't carry it out now" } else { "" };
-                    list.push(format!("  - #{n} {} (request {r}{later}) {}", e["title"].as_str().unwrap_or(""), e["url"].as_str().unwrap_or("")));
+                    let how = e["priority"].as_str().map(|p| format!(", {}", p.to_lowercase())).unwrap_or_default();
+                    list.push(format!("  - #{n} {} (request {r}{how}{later}) {}", e["title"].as_str().unwrap_or(""), e["url"].as_str().unwrap_or("")));
                 } else if let (Some(n), Some(c)) = (e["existing"].as_u64(), e["comment"].as_str()) {
                     list.push(format!("  - #{n} (request {r}: already open; the request was added to it as a comment) {c}"));
                 } else if let Some(err) = e["error"].as_str() {
@@ -1762,14 +1833,12 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
             g["status"] = if repo.files_issues() { "none" } else { "off" }.into();
             continue;
         }
-        let vis = visibility(&repo.slug).unwrap_or_else(|e| format!("unknown ({})", util::cut(&e, 80)));
-        g["visibility"] = vis.clone().into();
         if repo.issues == "ask" {
             g["status"] = "review".into();
             g["review"] = "the user's settings ask to see them first".into();
-        } else if vis != "PRIVATE" {
+        } else if info["manual_review"].as_bool().unwrap_or(false) {
             g["status"] = "review".into();
-            g["review"] = format!("the repository is {}: the user reads them first", vis.to_lowercase()).into();
+            g["review"] = "Manual review is on: the user reads them first".into();
         } else {
             file_now.push(i);
         }
@@ -1799,7 +1868,7 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
                 if let Some(sh) = gh_repos(&now()["github"]).get(i).and_then(|g| g["shortened"].as_array().cloned()) {
                     log(&format!("github: paths from this PC shortened in what was filed: {}", sh.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")));
                 }
-                summary.push(format!("{} issue(s) filed in {slug}", l.len()));
+                summary.push(format!("{} issue(s) filed in {slug}", l.iter().filter(|x| x.starts_with("issue: ")).count()));
                 lines.extend(l);
             }
             Err(why) => {
@@ -1823,21 +1892,27 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
             log(&format!("github: drafts for {slug}, not filed ({why})"));
         }
     }
-    // A new branch is linked to its repository's first issue
-    let mut m = now();
+    link_branches(folder);
+    summary.extend(notes.into_iter().filter(|n| n.contains("not filed")));
+    (lines, summary.join(" · "))
+}
+
+/// A new branch is linked to its repository's first issue: the recodoo's GitHub section says how, once there is one.
+fn link_branches(folder: &Path) {
+    let Some(mut m) = files::recodoo(folder) else { return };
+    let all = templates();
     let mut gs = gh_repos(&m["github"]);
     for g in &mut gs {
         let first = issue_entries(g).iter().find_map(|e| e["number"].as_u64());
-        if let (Some(n), Some(first)) = (g["new_branch"].as_str().map(String::from), first) {
+        let text = g["branch_text"].as_str().unwrap_or("").to_string();
+        if let (Some(n), Some(first), false) = (g["new_branch"].as_str().map(String::from), first, text.contains("gh issue develop")) {
             let link = tpl(&all, "branch-link", &[("FIRST", &first.to_string()), ("REPO", g["repo"].as_str().unwrap_or("")), ("NAME", &n), ("DEFAULT", g["default"].as_str().unwrap_or("main"))]);
-            g["branch_text"] = format!("{} {}", g["branch_text"].as_str().unwrap_or(""), oneline(link)).into();
+            g["branch_text"] = format!("{text} {}", oneline(link)).into();
         }
     }
     set_gh_repos(&mut m, gs);
     let _ = files::set_recodoo(folder, &m);
     write_section(folder, &m);
-    summary.extend(notes.into_iter().filter(|n| n.contains("not filed")));
-    (lines, summary.join(" · "))
 }
 
 /// The repository entries of a recodoo just made (nothing filed yet): for each of its pairs (_.recodoo `targets`)
@@ -1877,6 +1952,7 @@ fn repo_entries(all: &str, info: &Value, raw: &Path, meta: &Value, ai1_meta: &Va
             "dirty": co.dirty, "default": co.default, "pick": t.branch, "ai1_branch": ai1["branch"], "work_branch": work, "branch_text": text,
             "issues_switch": info["issues"].as_bool().unwrap_or(false), "issues": issue_entries(ai1),
             "screenshots": info["screenshots"].as_bool().unwrap_or_else(crate::modes::screenshots_default),
+            "priority": chosen_priority(&info["priority"]),
         });
         if let Some(n) = &new {
             g["new_branch"] = n.clone().into();
@@ -1965,12 +2041,15 @@ fn done_comment(path: Option<&Path>, slug: &str, since: Option<&str>, n: u64, no
 pub fn main(args: &[String]) -> i32 {
     let usage = "mindoo gh repos [--json]                      the user's repositories (of their settings) and their checkouts\n\
                  mindoo gh branches <PROJECT>                   the menu's Branch list for a project\n\
-                 mindoo gh issues --repo <owner/name>           its open issues\n\
+                 mindoo gh issues --repo <owner/name>           its open issues, with their priority and status\n\
+                 mindoo gh next [--repo <owner/name>] ...       the issues that can be taken, the next one first (all repositories, or these): open, with a priority, not waiting for another one, and nobody on them\n\
+                 mindoo gh start --repo <owner/name> <n> ... [--mine]  an AI starts on them: In progress; exit 6 = somebody else is on one (taken:), or it has no priority\n\
+                 mindoo gh set --repo <owner/name> <n> ... [--priority Urgent|High|Medium|Low] [--status Backlog|Todo|\"In progress\"|\"In review\"] [--approved]\n\
                  mindoo gh env [--path <checkout>] [--app <x>]  the environment line put in issues\n\
                  mindoo gh post <drafts.json> [--yes] [--checked]  files the issues of a drafts file (gh-i), numbers written back; exit 5 = a text names this PC's paths or 'the user' (nothing filed)\n\
-                 mindoo gh done <drafts.json> [n ...] [--note <text>] [--open]\n\
-                 mindoo gh done --repo <owner/name> [--path <checkout>] [--since <sha>] <n> ... [--note <text>] [--open]\n\
-                 \x20                                              comments (branch, commits, note) and closes (--open: only comments)\n\
+                 mindoo gh done <drafts.json> [n ...] [--note <text>] [--open | --review [--build <number>] | --worked [--build <number>]]\n\
+                 mindoo gh done --repo <owner/name> [--path <checkout>] [--since <sha>] <n> ... [--note <text>] [--open | --review [--build <number>] | --worked [--build <number>]]\n\
+                 \x20                                              comments (branch, commits, note) and closes (--review: In review, for somebody to try first; --worked: closes what was In review; --open: only comments)\n\
                  mindoo gh post-recodoo <recodoo folder>         files a recodoo's drafted issues (after the user read issues.md)\n\
                  mindoo gh drafts <recodoo folder>              writes issues.md: what a recodoo's issues look like on GitHub (nothing filed)";
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("");
@@ -2017,6 +2096,14 @@ pub fn main(args: &[String]) -> i32 {
                 say(usage);
                 return 2;
             };
+            if let Ok(mut l) = triage::open(&slug) {
+                l.sort_by_key(|i| std::cmp::Reverse(i.number));
+                for i in l {
+                    say(&format!("#{}\t{}\t[{}]", i.number, i.title, [i.priority.unwrap_or("no priority"), i.status.as_str()].join(", ")));
+                }
+                return 0;
+            }
+            // A GitHub without priorities and statuses.
             match open_issues(&slug) {
                 Ok(list) => {
                     for (n, t, l) in list {
@@ -2035,6 +2122,9 @@ pub fn main(args: &[String]) -> i32 {
             say(&environment(path.as_deref(), arg_val(rest, "--app").as_deref()));
             0
         }
+        "next" => triage::next(rest, &say),
+        "start" => triage::start(rest, &say),
+        "set" => triage::set_command(rest, &say),
         "post" => post_drafts(rest),
         "done" => done(rest),
         "drafts" => {
@@ -2081,7 +2171,9 @@ pub fn main(args: &[String]) -> i32 {
 /// mindoo gh post <drafts.json> [--yes]: the gh-i skill's issues. The file:
 /// `{"repo": "owner/name", "path": "<checkout>" (optional: the settings'), "by": "Claude Opus 5.5 (xhigh)", "app": "<name
 /// version>" (optional), "labels": [...] (optional, every issue), "issues": [{"title", "type", "body", "images":
-/// [paths], "labels": [...], "existing": n (a comment on #n instead), "later": bool}]}`.
+/// [paths], "labels": [...], "existing": n (a comment on #n instead), "later": bool, "priority": "Urgent" | "High" | "Medium" | "Low",
+/// "status": "Todo" | "Backlog"}]}`. Without a priority it is the usual one (`github/priority`). What isn't for later is In progress
+/// from the start: who files it goes on to do it.
 /// Each issue gets "number" and "url" (or "comment"), the file "head" and "branch" (for `done`). A public repository,
 /// or one set to issues=ask, needs --yes (the user has read the drafts); issues=off refuses. The texts go to GitHub
 /// depersonalized (2026-12-04): paths in the checkout made relative, the user's profile as %USERPROFILE% & co.; an
@@ -2105,6 +2197,13 @@ fn post_drafts(args: &[String]) -> i32 {
     if known.as_ref().is_some_and(|r| !r.files_issues()) {
         say(&format!("refused: issues are off for {slug} (in the settings)"));
         return 4;
+    }
+    for (i, e) in j["issues"].as_array().into_iter().flatten().enumerate() {
+        let bad = |k: &str, ok: fn(&str) -> Option<&'static str>| e[k].as_str().filter(|s| ok(s).is_none()).map(|s| format!("error: issue {} has the {k} \"{s}\", nothing filed", i + 1));
+        if let Some(why) = bad("priority", triage::priority).or_else(|| bad("status", triage::status)) {
+            say(&why);
+            return 1;
+        }
     }
     let path = j["path"].as_str().map(PathBuf::from).or_else(|| known.as_ref().and_then(|r| r.path.clone()));
     // the texts go to GitHub depersonalized: paths relative to the repository, nothing about the person who asked
@@ -2192,13 +2291,23 @@ fn post_drafts(args: &[String]) -> i32 {
         }
         match file(&slug, &d, None) {
             Ok((n, url)) => {
-                if existing.is_some() {
+                let said = e["priority"].as_str().and_then(triage::priority);
+                let s = e["status"].as_str().and_then(triage::status);
+                let set = if existing.is_some() {
                     j["issues"][i]["comment"] = url.clone().into();
                     say(&format!("#{n} commented: {url}"));
+                    // Somebody may be on it already: `start` tells.
+                    Set { number: n, priority: said, status: s }
                 } else {
                     j["issues"][i]["number"] = n.into();
                     j["issues"][i]["url"] = url.clone().into();
-                    say(&format!("#{n} {url} {}", d.title));
+                    let (p, s) = (said.unwrap_or_else(triage::usual), s.unwrap_or(if later.is_empty() { triage::DOING } else { triage::BACKLOG }));
+                    j["issues"][i]["priority"] = p.into();
+                    say(&format!("#{n} {url} {} ({p}, {s})", d.title));
+                    Set { number: n, priority: Some(p), status: Some(s) }
+                };
+                for w in triage::set(&slug, &[set]) {
+                    say(&format!("note: {w}"));
                 }
             }
             Err(why) => {
@@ -2217,10 +2326,14 @@ fn post_drafts(args: &[String]) -> i32 {
 }
 
 /// mindoo gh done: comments on finished issues (the branch, its commits that name them or that came after the
-/// drafts were filed, a note) and closes them (`--open`: only comments).
+/// drafts were filed, a note) and closes them. `--review`: somebody tries it first (`--build`: in which version), so it stays open and
+/// is In review; `done --worked` closes it once it works. `--open`: only comments.
 fn done(args: &[String]) -> i32 {
     let note = arg_val(args, "--note").unwrap_or_default();
-    let keep_open = args.iter().any(|a| a == "--open");
+    let review = args.iter().any(|a| a == "--review");
+    let keep_open = review || args.iter().any(|a| a == "--open");
+    let worked = !keep_open && args.iter().any(|a| a == "--worked");
+    let build = arg_val(args, "--build").unwrap_or_default();
     // the values of options are not issue numbers or files
     let mut free: Vec<&String> = Vec::new();
     let mut skip = false;
@@ -2229,7 +2342,7 @@ fn done(args: &[String]) -> i32 {
             skip = false;
             continue;
         }
-        if matches!(a.as_str(), "--note" | "--repo" | "--path" | "--since") {
+        if matches!(a.as_str(), "--note" | "--repo" | "--path" | "--since" | "--build") {
             skip = true;
             continue;
         }
@@ -2242,7 +2355,7 @@ fn done(args: &[String]) -> i32 {
     let mut j = file_arg.as_ref().and_then(|f| util::read_json(f));
     let slug = arg_val(args, "--repo").or_else(|| j.as_ref().and_then(|j| j["repo"].as_str().map(String::from))).unwrap_or_default();
     if !slug.contains('/') {
-        say("usage: mindoo gh done <drafts.json> [n ...] | --repo <owner/name> <n> ... [--path <checkout>] [--note <text>] [--open]");
+        say("usage: mindoo gh done <drafts.json> [n ...] | --repo <owner/name> <n> ... [--path <checkout>] [--note <text>] [--open | --review [--build <number>] | --worked [--build <number>]]");
         return 2;
     }
     let path = arg_val(args, "--path")
@@ -2268,7 +2381,16 @@ fn done(args: &[String]) -> i32 {
     }
     let mut code = 0;
     for (k, n) in targets.iter().enumerate() {
-        let body = done_comment(path.as_deref(), &slug, since.as_deref(), *n, &note);
+        // The commits are in the comment of when it came into review.
+        let mut body = if worked {
+            format!("Tried{}: it works.\n\n{}", if build.is_empty() { String::new() } else { format!(" in `{build}`") }, note.trim()).trim().to_string()
+        } else {
+            done_comment(path.as_deref(), &slug, since.as_deref(), *n, &note)
+        };
+        if review {
+            let build = if build.is_empty() { String::new() } else { format!(", in `{build}`") };
+            body = format!("{}\n\nReady to be tried{build}.", body);
+        }
         let r = if keep_open {
             gh(&strs(&["issue", "comment", &n.to_string(), "--repo", &slug, "--body-file", "-"]), Some(&body), None)
         } else {
@@ -2276,7 +2398,12 @@ fn done(args: &[String]) -> i32 {
         };
         match r {
             Ok(_) => {
-                say(&format!("#{n} {}", if keep_open { "commented" } else { "closed" }));
+                let wrong = if review { triage::set(&slug, &[Set { number: *n, priority: None, status: Some(triage::REVIEW) }]) } else { vec![] };
+                say(&format!("#{n} {}", if !keep_open { "closed" } else if review && wrong.is_empty() { "in review" } else { "commented" }));
+                for w in wrong {
+                    say(&format!("note: {w}"));
+                    code = 1;
+                }
                 if !keep_open {
                     if let Some(j) = j.as_mut() {
                         if let Some(a) = j["issues"].as_array_mut() {
@@ -2443,8 +2570,8 @@ mod tests {
         for k in [
             "ai1", "ai1-branch-auto", "ai1-branch-new", "ai1-branch-pick", "ai1-issues", "recodoo", "branch-pick", "branch-pick-default", "branch-new",
             "branch-auto-current", "branch-auto-new", "branch-auto-pick", "branch-switch", "branch-link", "issues-filed", "issues-failed", "issues-review",
-            "issues-none", "issues-done", "ai1-branch-several", "ai1-branch-auto-rule", "ai1-branch-new-rule", "ai1-issues-several",
-            "ai1-entries-one", "ai1-entries-several", "recodoo-several", "recodoo-same-repo",
+            "issues-none", "issues-start", "issues-done", "ai1-branch-several", "ai1-branch-auto-rule", "ai1-branch-new-rule", "ai1-issues-several",
+            "ai1-entries-one", "ai1-entries-several", "ai1-entries-suggested", "ai1-branch-others", "ai1-issues-file-only", "recodoo-several", "recodoo-same-repo",
         ] {
             assert!(!tpl(&real, k, &[]).is_empty(), "recodoo-github.md has no {k}");
         }
@@ -2495,6 +2622,22 @@ mod tests {
     /// Two projects with a repository each, from the menu's pairs to the recodoo's GitHub section and drafts, with no
     /// GitHub: both repositories ask first. With settings of the test's own, in a process of its own.
     #[test]
+    fn sorted_as_said() {
+        let g = json!({"priority": "Medium"});
+        let e = |v: Value| sorted(&v, &g, false);
+        assert_eq!((e(json!({})), e(json!({"later": true}))), (("Medium", "Todo"), ("Medium", "Backlog")));
+        assert_eq!((e(json!({"priority": "URGENT", "status": "backlog"})), e(json!({"later": true, "status": "Todo"}))), (("Urgent", "Backlog"), ("Medium", "Todo")));
+        // What makes no sense, or isn't AI1's to say, is as if it wasn't there.
+        assert_eq!(e(json!({"priority": "very", "status": "In review"})), ("Medium", "Todo"));
+        assert_eq!((sorted(&json!({}), &g, true), sorted(&json!({"status": "Todo"}), &g, true)), (("Medium", "Backlog"), ("Medium", "Todo")));
+        // One from before there were priorities.
+        assert_eq!(sorted(&json!({}), &json!({}), false).0, triage::usual());
+        let all = [json!({"priority": "Low"}), json!({"priority": "High", "later": true}), json!({"priority": "Urgent", "existing": 3})];
+        assert_eq!(sorted_parent(&all, &g, false), ("High", "Todo"));
+        assert_eq!((sorted_parent(&all[1..], &g, false), sorted_parent(&[], &g, true)), (("High", "Backlog"), ("Medium", "Backlog")));
+    }
+
+    #[test]
     fn several_repositories() {
         const KEY: &str = "MINDOO_TEST_SEVERAL";
         let Ok(dir) = std::env::var(KEY) else {
@@ -2526,12 +2669,12 @@ mod tests {
             0,
         );
         let ts = vec![Target::new("CORE", "me/Core:work"), Target::new("", ""), Target::new("META", "")];
-        let info = json!({"targets": targets::to_json(&ts), "issues": true, "screenshots": true});
+        let info = json!({"targets": targets::to_json(&ts), "issues": true, "screenshots": true, "priority": "Medium"});
         assert!(files_issues(&info));
         // AI1's projects fill the AUTO pair
         let ai1 = json!({"projects": ["CORE", "DRAW", "META"], "github": {"repos": [
             {"repo": "me/Draw", "branch": "new:draw-side", "issues": [{"request": 2, "title": "Draw it", "type": "Feature"}]},
-            {"repo": "me/Core", "issues": [{"request": 1, "title": "Serve it", "type": "Bug"}, {"request": 3, "title": "Third", "type": "Task", "later": true}]},
+            {"repo": "me/Core", "issues": [{"request": 1, "title": "Serve it", "type": "Bug"}, {"request": 3, "title": "Third", "type": "Task", "later": true, "priority": "high"}]},
         ]}});
         let resolved = targets::resolve(&ts, &targets::ai1_projects(&ai1), &crate::process::projects());
         std::fs::write(
@@ -2552,16 +2695,34 @@ mod tests {
         assert_eq!((gs[0]["work_branch"].as_str(), gs[1]["new_branch"].as_str()), (Some("work"), Some("draw-side")));
         let md = std::fs::read_to_string(dir.join("recodoo-00001.md")).unwrap();
         let sec = &md[md.find(MARK_START).unwrap()..md.find(MARK_END).unwrap()];
+        let back = gh_repos(&m["github"])[0]["priority"].clone();
+        assert_eq!(back, "Medium");
         assert!(sec.contains("### CORE (`work`)") && sec.contains("### DRAW (`draw-side`)") && sec.matches("## GitHub").count() == 1, "{sec}");
         assert!(md.find(MARK_END).unwrap() < md.find("# GitHub Content").unwrap());
         // two issues in Core: a parent there; one in Draw: none, it carries the context itself
         let d = std::fs::read_to_string(dir.join("issues.md")).unwrap();
         assert!(d.contains("# In me/Core") && d.contains("# In me/Draw") && d.matches("## Parent: Core and Draw").count() == 1, "{d}");
         assert!(d.contains("In a.rs.") && !d.contains("Fake"), "{d}");
+        // Each with a priority of its own: the menu's, unless AI1 gave it another one. The parent has the highest.
+        let how = |title: &str| d[d.find(title).unwrap()..].lines().nth(2).unwrap().to_string();
+        assert_eq!(
+            [how("## Parent: "), how("Serve it"), how("Third"), how("Draw it")],
+            ["Priority: High. Status: Todo.", "Priority: Medium. Status: Todo.", "Priority: High. Status: Backlog.", "Priority: Medium. Status: Todo."]
+        );
         assert_eq!(d.matches("<details><summary>Context</summary>").count(), 1);
         // two pairs of one repository: said how to do both
         let two = json!({"github": {"repos": [gs[0].clone(), {"repo": "me/Core", "project": "CORE", "work_branch": "other"}]}});
         assert!(section_text(&dir, &two).contains("worktree"));
+        // Only Core was selected, and AI1 wrote an entry for the other repository: nothing of it is filed in Core.
+        let core = [Target::new("CORE", "")];
+        let (m, left) = match_entries(&core, &[json!({"repo": "me/Draw", "issues": [{"request": 1}]})]);
+        assert!(m[0].is_null() && left.len() == 1, "{m:?}");
+        assert!(!match_entries(&core, &[json!({"repo": "me/core"})]).0[0].is_null() && !match_entries(&core, &[json!({"repo": "nobody/knows"})]).0[0].is_null());
+        // With the selected projects as suggestions, the other one is offered too.
+        let only = |suggestions: bool| ai1_text(&json!({"targets": targets::to_json(&[Target::new("CORE", "+new")]), "suggestions": suggestions}), &raw);
+        assert!(!only(false).contains("me/Draw") && only(false).contains("exactly one entry"));
+        let t = only(true);
+        assert!(t.contains("- `me/Core`") && t.contains("- `me/Draw`") && t.contains("1. `CORE`: a new branch") && t.contains("every other project that you add") && !t.contains("exactly one entry") && !t.contains("{{"), "{t}");
         // AI1's part of the prompt
         let _ = std::fs::write(raw.join("x"), "");
         let t = ai1_text(&json!({"targets": targets::to_json(&[ts[0].clone(), Target::new("", "+new")])}), &raw);

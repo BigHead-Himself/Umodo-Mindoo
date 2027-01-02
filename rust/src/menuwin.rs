@@ -19,6 +19,7 @@ use crate::meter::Meter;
 use crate::modes::{self, Choice, Mode};
 use crate::shared::{Action, MenuCmd, SharedRef};
 use crate::targets::{self, Target};
+use crate::triage;
 use crate::ui::{Ev, push};
 use crate::{config, drawdoo, files, github, recorded, util, win};
 
@@ -304,9 +305,18 @@ pub struct MenuWin {
     dual: bool,
     /// recodoo's AI2 at once button (state\menu.json).
     ai2: bool,
-    /// recodoo's Issues and Screenshots buttons (state\menu.json).
+    /// recodoo's Issues button and the settings for issues under it (state\menu.json).
     issues: bool,
     screenshots: bool,
+    file_only: bool,
+    review: bool,
+    /// How important the issues are (its place in `triage::PRIORITIES`): one recodoo's, as its name is, so the next one doesn't
+    /// become urgent by accident. Whether its list is open.
+    priority: usize,
+    priority_open: bool,
+    priority_hover: Option<usize>,
+    /// "Selected projects are suggestions.": set in Umodo's settings, not in this menu (state\menu.json).
+    suggestions: bool,
     /// recodoo's project/branch pairs, never none (one recodoo's, as the name is); the pair whose list is open.
     pairs: Vec<Pair>,
     branch_open: Option<usize>,
@@ -331,7 +341,7 @@ pub struct MenuWin {
     waiting: Vec<Waiting>,
     wait_open: bool,
     wait_scroll: usize,
-    /// recodoo's recording pop-up (the fifth button of the second row), the row under the pointer, and its rows
+    /// recodoo's recording pop-up (the last button of the second row), the row under the pointer, and its rows
     /// as last asked (Drawdoo is asked again every 400 ms while it is open).
     rec_open: bool,
     rec_hover: Option<usize>,
@@ -344,6 +354,11 @@ pub struct MenuWin {
     dirty: bool,
     last_sig: String,
     blink_t0: Instant,
+}
+
+/// What each recodoo starts with.
+fn usual_priority() -> usize {
+    triage::rank(Some(triage::usual()))
 }
 
 fn state_file() -> std::path::PathBuf {
@@ -367,6 +382,9 @@ impl MenuWin {
         let ai2 = saved["ai2"].as_bool().unwrap_or_else(modes::ai2_default);
         let issues = saved["issues"].as_bool().unwrap_or_else(modes::issues_default);
         let screenshots = saved["screenshots"].as_bool().unwrap_or_else(modes::screenshots_default);
+        let file_only = saved["file-only"].as_bool().unwrap_or_else(modes::file_only_default);
+        let review = saved["manual-review"].as_bool().unwrap_or_else(modes::review_default);
+        let suggestions = saved["suggestions"].as_bool().unwrap_or_else(modes::suggestions_default);
         let mut m = MenuWin {
             hwnd,
             tip_hwnd,
@@ -385,6 +403,12 @@ impl MenuWin {
             ai2,
             issues,
             screenshots,
+            file_only,
+            review,
+            priority: usual_priority(),
+            priority_open: false,
+            priority_hover: None,
+            suggestions,
             pairs: vec![Pair::default()],
             branch_open: None,
             branch_hover: None,
@@ -506,13 +530,13 @@ impl MenuWin {
     /// box, which a project with a repository brings).
     fn can_add(&self, scale: f32) -> bool {
         let [_, t, _, b] = win::work_area(self.pos.0 + 20, self.pos.1 + 20, false);
-        self.pairs.len() < targets::MAX && menu::panel_h(true, self.dual, &vec![true; self.pairs.len() + 1], !self.waiting.is_empty()) * scale + 8.0 <= (b - t) as f32
+        self.pairs.len() < targets::MAX && menu::panel_h(true, self.dual && !self.only_files(), self.filing(), &vec![true; self.pairs.len() + 1], !self.waiting.is_empty()) * scale + 8.0 <= (b - t) as f32
     }
 
     /// The panel's top, kept inside a screen's `t`..`b` with room below for the Branch boxes not shown yet, so that the
     /// menu stays where it is when one comes.
     fn top_inside(&self, v: &View, py: i32, ph: i32, t: i32, b: i32) -> i32 {
-        let most = (menu::panel_h(v.reco_rows(), v.dual, &vec![true; v.pairs.len()], !v.waiting.is_empty()) * v.scale).ceil() as i32;
+        let most = (menu::panel_h(v.reco_rows(), v.two(), v.filing(), &vec![true; v.pairs.len()], !v.waiting.is_empty()) * v.scale).ceil() as i32;
         py.min(b - ph.max(most) - 4).max(t + 4)
     }
 
@@ -528,21 +552,37 @@ impl MenuWin {
         self.publish();
     }
 
+    fn set_priority(&mut self, n: usize) {
+        self.priority = n.min(triage::PRIORITIES.len() - 1);
+        self.publish();
+    }
+
     fn set_branch(&mut self, pair: usize, branch: String) {
         let Some(p) = self.pairs.get_mut(pair) else { return };
         p.branch = branch;
         self.publish();
     }
 
+    /// There will be issues, so their settings show and count.
+    fn filing(&self) -> bool {
+        self.issues && self.issues_available()
+    }
+
+    /// They are filed, and nobody works on them yet: no Dual Stage then, whatever was chosen.
+    fn only_files(&self) -> bool {
+        self.filing() && self.file_only
+    }
+
     /// The choices into the shared state (the controller reads them at Start and Send).
     fn publish(&mut self) {
         let targets: Vec<Target> = self.pairs.iter().map(|p| Target::new(&p.project_name(), &p.branch)).collect();
-        let issues = self.issues && self.issues_available();
+        let (issues, only_files) = (self.filing(), self.only_files());
+        let dual = self.dual && !only_files;
         let mut ch: [Choice; 3] = Default::default();
         let chosen = |st: &Steps| if st.pos == st.default { String::new() } else { st.label().to_string() };
         // Dual Stage off: the one AI (AI1 in the processing: it files the recodoo and carries it out) takes the
         // SOLO AI sliders, which are AI2's.
-        let (a1m, a1e) = if self.dual {
+        let (a1m, a1e) = if dual || only_files {
             (chosen(&self.steps(Slot::Ai1, true)), chosen(&self.steps(Slot::Ai1, false)))
         } else {
             (self.steps_model(Mode::Reco).label().to_string(), self.steps_effort(Mode::Reco).label().to_string())
@@ -556,10 +596,14 @@ impl MenuWin {
                 name: if reco { self.name.trim().to_string() } else { String::new() },
                 ai1_model: if reco { a1m.clone() } else { String::new() },
                 ai1_effort: if reco { a1e.clone() } else { String::new() },
-                dual: reco && self.dual,
-                ai2: reco && self.dual && self.ai2,
+                dual: reco && dual,
+                ai2: reco && dual && self.ai2,
                 issues: reco && issues,
                 screenshots: reco && issues && self.screenshots,
+                file_only: reco && only_files,
+                review: reco && issues && self.review,
+                priority: if reco && issues { triage::PRIORITIES[self.priority].into() } else { String::new() },
+                suggestions: reco && self.suggestions,
             };
         }
         self.shared.lock().unwrap().choices = ch;
@@ -585,7 +629,8 @@ impl MenuWin {
             .collect();
         crate::umodo::write(&serde_json::json!({
             "mode": self.mode.name(), "dual": self.dual, "ai2": self.ai2, "issues": self.issues, "issues-possible": self.issues_available(),
-            "screenshots": self.screenshots, "name": self.name,
+            "screenshots": self.screenshots, "file-only": self.file_only, "manual-review": self.review, "suggestions": self.suggestions, "name": self.name,
+            "priority": triage::PRIORITIES[self.priority].to_lowercase(), "usual-priority": triage::usual().to_lowercase(),
             "models": self.steps_model(Mode::Reco).labels, "efforts": self.steps_effort(Mode::Reco).labels,
             "model": per(&|m| self.steps_model(m)), "effort": per(&|m| self.steps_effort(m)),
             "ai1-model": self.steps(Slot::Ai1, true).label(), "ai1-effort": self.steps(Slot::Ai1, false).label(),
@@ -598,8 +643,12 @@ impl MenuWin {
     pub fn take(&mut self, v: &serde_json::Value) {
         let on = |k: &str, was: bool| v[k].as_bool().unwrap_or(was);
         (self.dual, self.ai2, self.issues, self.screenshots) = (on("dual", self.dual), on("ai2", self.ai2), on("issues", self.issues), on("screenshots", self.screenshots));
+        (self.file_only, self.review, self.suggestions) = (on("file-only", self.file_only), on("manual-review", self.review), on("suggestions", self.suggestions));
         if let Some(s) = v["name"].as_str() {
             self.name = s.into();
+        }
+        if let Some(p) = v["priority"].as_str().and_then(triage::priority) {
+            self.priority = triage::rank(Some(p));
         }
         let place = |st: Steps, to: &serde_json::Value| to.as_str().and_then(|s| st.labels.iter().position(|l| l.eq_ignore_ascii_case(s)));
         for m in [Mode::Tidy, Mode::Marko, Mode::Reco] {
@@ -635,6 +684,7 @@ impl MenuWin {
 
     fn save(&self) {
         let mut j = serde_json::json!({"mode": self.mode.name(), "dual": self.dual, "ai2": self.ai2, "issues": self.issues, "screenshots": self.screenshots});
+        (j["file-only"], j["manual-review"], j["suggestions"]) = (self.file_only.into(), self.review.into(), self.suggestions.into());
         if let Some((x, y)) = self.widget_pos {
             j["widget"] = serde_json::json!([x, y]);
         }
@@ -675,8 +725,10 @@ impl MenuWin {
             MenuCmd::Ai2(on) => self.set_ai2(on),
             MenuCmd::Ended => {
                 self.cancel_armed = None;
-                // The project/branch pairs and the name belong to one recodoo.
+                // The project/branch pairs, the name and the priority belong to one recodoo.
                 self.pairs = vec![Pair::default()];
+                self.priority = usual_priority();
+                self.priority_open = false;
                 self.project_open = None;
                 self.branch_open = None;
                 self.name.clear();
@@ -755,6 +807,7 @@ impl MenuWin {
 
     fn reduce(&mut self) {
         self.end_edit(true);
+        self.priority_open = false;
         self.project_open = None;
         self.branch_open = None;
         self.wait_open = false;
@@ -787,6 +840,7 @@ impl MenuWin {
 
     pub fn close(&mut self) {
         self.end_edit(true);
+        self.priority_open = false;
         self.project_open = None;
         self.branch_open = None;
         self.rec_open = false;
@@ -839,6 +893,11 @@ impl MenuWin {
             issues: self.issues,
             issues_enabled: self.issues_available(),
             screenshots: self.screenshots,
+            file_only: self.file_only,
+            review: self.review,
+            priority: self.priority,
+            priority_open: self.priority_open,
+            priority_hover: self.priority_hover,
             pairs: self.pairs.iter().map(pair_view).collect(),
             can_add: self.can_add(scale),
             branch_open: self.branch_open,
@@ -898,15 +957,18 @@ impl MenuWin {
                     v.mode, v.phase, v.model.pos, v.effort.pos, v.can_add, v.hover, v.pressed, v.name, v.caret, v.project_hover, v.cancel_armed, v.timer, v.project_open, v.dot_on
                 ) + &format!("{}{}|{}|{}|{}", v.caret_on && v.name_editing, v.ai2, v.dual, v.ai1_model.pos, v.ai1_effort.pos)
                     + &format!(
-                        "|{}{}{}|{:?}|{:?}|{}|{}",
+                        "|{}{}{}{}{}|{:?}|{:?}|{}|{}",
                         v.issues,
                         v.issues_enabled,
                         v.screenshots,
+                        v.file_only,
+                        v.review,
                         v.branch_open,
                         v.branch_hover,
                         v.pairs.iter().map(|p| format!("{},{:?},{},{};", p.project, p.kind, p.branch, p.branches.len())).collect::<String>(),
                         github::generation()
                     )
+                    + &format!("|{}{}{:?}", v.priority, v.priority_open, v.priority_hover)
                     + &format!("|{}{}{}", v.wait_open, v.wait_scroll, v.waiting.iter().map(|w| format!("{},{};", w.label, w.note)).collect::<String>())
                     + &format!("|{}|{:?}|{}", v.rec_open, v.rec_hover, v.rec_items.iter().map(|i| format!("{}{}", i.on as u8, i.enabled as u8)).collect::<String>());
                 let live = matches!(v.phase, Phase::Recording | Phase::Starting);
@@ -1001,7 +1063,7 @@ impl MenuWin {
         let model = self.steps_for(mode, slot, true);
         let effort = self.steps_for(mode, slot, false);
         let whose = match (mode, slot) {
-            (Mode::Reco, Slot::Ai1) if self.dual => "AI1's (it filters the session into the recodoo)",
+            (Mode::Reco, Slot::Ai1) if self.dual || self.only_files() => "AI1's (it filters the session into the recodoo)",
             (Mode::Reco, Slot::Ai1) => "AI1's (it files the recodoo, then carries it out)",
             (Mode::Reco, Slot::Main) if self.dual => "AI2's (it carries the recodoo out)",
             (Mode::Reco, Slot::Main) => "SOLO AI's (it files the recodoo, then carries it out)",
@@ -1013,6 +1075,7 @@ impl MenuWin {
             Hit::Mode(Mode::Reco) => "recodoo: voice, screen and actions, written up as a task for AI2\n(CapsLock+LAlt starts one at once)".into(),
             Hit::Grip => "Drag to move the menu".into(),
             Hit::Eye => "Reduce to the widget\n(right-click it to come back; drag it to move it)".into(),
+            Hit::DualStage if self.only_files() => "Dual Stage: off, because File only is on\nthe issues are filed, and nobody works on them yet".into(),
             Hit::DualStage if self.dual => {
                 "Dual Stage: on\nAI1 filters the session into a recodoo, AI2 (another chat) carries it out\nclick: off (SOLO AI does both, in a visible chat)".into()
             }
@@ -1023,7 +1086,7 @@ impl MenuWin {
                 } else {
                     "off\nonce AI1 is done, recodoo-<name> is on the clipboard: any chat you\npaste it into carries it out (or start AI2 from this menu)\nclick: on (AI2 starts by itself, in a new chat)"
                 };
-                let note = if self.dual { "\n(CapsLock+Insert during a recodoo)" } else { "\n(counts only with Dual Stage on: SOLO AI always goes on by itself)" };
+                let note = if self.only_files() { "\n(doesn't count: File only is on)" } else if self.dual { "\n(CapsLock+Insert during a recodoo)" } else { "\n(counts only with Dual Stage on: SOLO AI always goes on by itself)" };
                 format!("AI2 at once: {state}{note}")
             }
             Hit::Waiting => "Recodoos that AI1 has finished and that AI2 hasn't got yet\nclick: their list".into(),
@@ -1045,7 +1108,7 @@ impl MenuWin {
                 if !self.issues_available() {
                     format!("Issues: {} has no GitHub repository that files issues\n(\"repositories\" in your settings names them)", self.projects_said())
                 } else if self.issues {
-                    "Issues: on\nAI1 picks the requests worth tracking, Mindoo files them as GitHub issues\n(private repository: at once; public: shown to you first)\nclick: off".into()
+                    "Issues: on\nAI1 picks the requests worth tracking, Mindoo files them as GitHub issues\n(at once, or after Manual review)\nclick: off".into()
                 } else {
                     "Issues: off (nothing goes to GitHub)\nclick: on (requests worth tracking become GitHub issues)".into()
                 }
@@ -1056,8 +1119,14 @@ impl MenuWin {
                 } else {
                     "off\nthe screenshots stay on disk; the issues describe them in words\nclick: on (the issues carry them)"
                 };
-                let note = if self.issues && self.issues_available() { "" } else { "\n(counts only with Issues on)" };
-                format!("Screenshots on GitHub: {state}{note}")
+                format!("Screenshots on GitHub: {state}")
+            }
+            Hit::FileOnly if self.file_only => "File only: on\nthe issues are filed, but not worked on yet, only later (no Dual Stage)\nclick: off".into(),
+            Hit::FileOnly => "File only: off\nthe issues are filed, and then worked on\nclick: on (they are only filed)".into(),
+            Hit::Review if self.review => "Manual review: on\nthe issues are filed once you have read them and say so\n(Umodo's Mindoo: right-click the recodoo, File its issues)\nclick: off".into(),
+            Hit::Review => "Manual review: off\nthe issues are filed as soon as AI1 has written them\nclick: on (you read them first)".into(),
+            Hit::Priority | Hit::PriorityItem(_) => {
+                "Priority of this recodoo's issues: what comes first\nAI1 gives one of them another priority when what you said calls for it\n(the next recodoo starts with the usual one again) · click or scroll".into()
             }
             Hit::Branch(_) | Hit::BranchItem(_) => {
                 "Branch to work on: AUTO = AI chooses (the checked-out one\nwhen the task continues it, else a new one; never the default\nbranch unless you pick it here) · click or scroll".into()
@@ -1161,6 +1230,12 @@ impl MenuWin {
                         _ => None,
                     };
                 }
+                if self.priority_open {
+                    self.priority_hover = match hit {
+                        Some(Hit::PriorityItem(i)) => Some(i),
+                        _ => None,
+                    };
+                }
                 if self.branch_open.is_some() {
                     self.branch_hover = match hit {
                         Some(Hit::BranchItem(i)) => Some(i),
@@ -1193,6 +1268,7 @@ impl MenuWin {
                     self.tip_for = None;
                     self.project_hover = None;
                     self.branch_hover = None;
+                    self.priority_hover = None;
                     self.rec_hover = None;
                     self.hide_tip();
                     self.dirty = true;
@@ -1210,7 +1286,11 @@ impl MenuWin {
                 let off_branch = self.branch_open.is_some_and(|i| !matches!(hit, Some(Hit::BranchItem(_))) && hit != Some(Hit::Branch(i)));
                 let off_rec = self.rec_open && !matches!(hit, Some(Hit::RecItem(_)) | Some(Hit::Recording) | Some(Hit::RecPanel));
                 let off_wait = self.wait_open && !matches!(hit, Some(Hit::Waiting | Hit::WaitRow(_) | Hit::WaitCopy(_) | Hit::WaitRun(_) | Hit::WaitPanel));
-                if off_project || off_branch || off_rec || off_wait {
+                let off_priority = self.priority_open && !matches!(hit, Some(Hit::Priority | Hit::PriorityItem(_)));
+                if off_project || off_branch || off_rec || off_wait || off_priority {
+                    if off_priority {
+                        self.priority_open = false;
+                    }
                     if off_project {
                         self.project_open = None;
                     }
@@ -1295,6 +1375,7 @@ impl MenuWin {
                         let now = self.pairs.get(pair).map(|p| p.project).unwrap_or(0) as i32;
                         self.set_project(pair, (now + step).clamp(0, n - 1) as usize);
                     }
+                    Some(Hit::Priority | Hit::PriorityItem(_)) => self.set_priority((self.priority as i32 + step).max(0) as usize),
                     Some(Hit::Branch(_) | Hit::BranchItem(_)) => {
                         let items = self.branch_items(pair);
                         let i = items.iter().position(|b| self.pairs.get(pair).is_some_and(|p| p.branch == b.value)).unwrap_or(0) as i32;
@@ -1370,13 +1451,17 @@ impl MenuWin {
                 self.set_pos(sl, false, d);
             }
             Hit::DualStage => {
-                self.dual = !self.dual;
-                self.save();
-                self.publish();
+                if self.only_files() {
+                    self.shared.lock().unwrap().flash("There is no Dual Stage while File only is on", 2.0);
+                } else {
+                    self.dual = !self.dual;
+                    self.save();
+                    self.publish();
+                }
                 self.tip_for = Some((Hit::DualStage, Instant::now()));
             }
             Hit::Ai2 => {
-                if self.dual {
+                if self.dual && !self.only_files() {
                     self.set_ai2(!self.ai2);
                 } else {
                     self.shared.lock().unwrap().flash("AI2 at once counts only with Dual Stage on", 2.0);
@@ -1416,15 +1501,25 @@ impl MenuWin {
                 }
                 self.tip_for = Some((Hit::Issues, Instant::now()));
             }
-            Hit::Screenshots => {
-                if self.issues && self.issues_available() {
-                    self.screenshots = !self.screenshots;
-                    self.save();
-                    self.publish();
-                } else {
-                    self.shared.lock().unwrap().flash("Screenshots go to GitHub only with Issues on", 2.0);
-                }
-                self.tip_for = Some((Hit::Screenshots, Instant::now()));
+            Hit::Screenshots | Hit::FileOnly | Hit::Review => {
+                let on = match hit {
+                    Hit::Screenshots => &mut self.screenshots,
+                    Hit::FileOnly => &mut self.file_only,
+                    _ => &mut self.review,
+                };
+                *on = !*on;
+                self.save();
+                self.publish();
+                self.tip_for = Some((hit, Instant::now()));
+            }
+            Hit::Priority => {
+                self.priority_open = !self.priority_open;
+                self.priority_hover = None;
+                (self.project_open, self.branch_open, self.rec_open, self.wait_open) = (None, None, false, false);
+            }
+            Hit::PriorityItem(i) => {
+                self.priority_open = false;
+                self.set_priority(i);
             }
             Hit::Recording => {
                 self.rec_open = !self.rec_open;

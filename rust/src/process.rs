@@ -42,6 +42,7 @@ use serde_json::{Map, Value, json};
 
 use crate::util::{cut, show, truthy};
 use crate::words::{fmt_t, match_words, norm};
+use crate::accounts::{Accounts, Wait};
 use crate::{accounts, ai2, behind, config, drawdoo, files, github, handover, screen, targets, util, win};
 
 /// Drawdoo operations that change what is drawn (a frame is taken once each is done)
@@ -1331,13 +1332,19 @@ fn move_to_raw(src: &Path) -> PathBuf {
 }
 
 /// What the menu chose for a session (ai1_model, ai1_effort, ai2_model, ai2_effort), else what the settings say.
-fn ai1_choice(info: &Value, key: &str) -> String {
+pub fn ai1_choice(info: &Value, key: &str) -> String {
     info[key].as_str().filter(|x| !x.trim().is_empty()).map(String::from).unwrap_or_else(|| config::setting(&format!("recodoo/{}", key.replace('_', "-"))))
 }
 
 /// Dual Stage (the session's _.recodoo dual_stage; a session from before the switch: on).
 fn dual_stage(info: &Value) -> bool {
     info["dual_stage"].as_bool().unwrap_or(true)
+}
+
+/// The issues are filed, and nobody works on them yet (the menu's "File only", with Issues on). AI1 then runs hidden and only
+/// writes, whatever Dual Stage says.
+pub fn file_only(info: &Value) -> bool {
+    truthy(&info["file_only"]) && github::files_issues(info)
 }
 
 /// One "=== <key>" section of prompts\recodoo-stages.md (the parts of AI1's prompt that differ between Dual Stage on
@@ -1442,11 +1449,12 @@ fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
         .replace("{{SCREENSHOTS}}", raw_part(shots).unwrap_or_default().trim());
     Ok(tpl
         .replace("{{STRUCTURE}}", &structure)
-        .replace("{{TARGETS}}", &targets::ai1_text(&targets::of(&s.info)))
+        .replace("{{TARGETS}}", &targets::ai1_text(&targets::of(&s.info), truthy(&s.info["suggestions"])))
         .replace("{{ROLE}}", &part("role")?)
         .replace("{{FINISH}}", &part("finish")?)
         .replace("{{TRIGGERS}}", &triggers_text(&triggers()))
         .replace("{{GITHUB}}", &github::ai1_text(&s.info, &s.dir))
+        .replace("{{OTHERS}}", &targets::ai1_others(&targets::of(&s.info), truthy(&s.info["suggestions"]), github::files_issues(&s.info)))
         .replace("{{MINDOO}}", &exe.display().to_string())
         .replace("{{RAW}}", &s.dir.display().to_string())
         .replace("{{OUT}}", &out.display().to_string())
@@ -1460,14 +1468,13 @@ fn ai1_prompt(s: &Session, out: &Path, single: bool) -> Result<String, String> {
 
 /// Dual Stage off: AI1 as a visible chat (scripts\ai1.ps1 in a new Terminal tab, as AI2's) that writes the recodoo,
 /// files it (`mindoo process --file`) and carries it out. Ok(where it runs).
-fn start_single(s: &Session) -> Result<String, String> {
+fn start_single(s: &Session, acct: &str) -> Result<String, String> {
     let out = s.dir.join("recodoo");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let prompt = ai1_prompt(s, &out, true)?;
     let prompt_file = s.dir.join("ai1-prompt.md");
     std::fs::write(&prompt_file, &prompt).map_err(|e| e.to_string())?;
-    let acct = accounts::best_account();
     let (model, effort) = (ai1_choice(&s.info, "ai1_model"), ai1_choice(&s.info, "ai1_effort"));
     let chosen = s.info["name"].as_str().unwrap_or("").trim().to_string();
     let t = util::local();
@@ -1481,9 +1488,9 @@ fn start_single(s: &Session) -> Result<String, String> {
     let mut info = files::session(&s.dir).unwrap_or_else(|| s.info.clone());
     info["chat"] = chat;
     files::set_session(&s.dir, &info).map_err(|e| e.to_string())?;
-    s.log(&format!("AI1 (single stage): {model} {effort} on account {acct} ({:.0} % left), a visible chat \"{name}\"", accounts::usage_left(&acct)));
+    s.log(&format!("AI1 (single stage): {model} {effort} on account {acct}, a visible chat \"{name}\""));
     let log = |w: &str| s.log(w);
-    let where_ = ai2::open_tab("AI1 (single stage)", &config::ai1_ps1(), &s.dir, &cwd, &log, true, false);
+    let where_ = ai2::open_tab("AI1 (single stage)", &config::ai1_ps1(), &[&s.dir.display().to_string()], &[], &cwd, &log, true, false);
     if where_.is_empty() { Err("its Windows Terminal tab did not open".into()) } else { Ok(where_) }
 }
 
@@ -1535,6 +1542,10 @@ fn file_single(raw: &Path) -> i32 {
             for l in &gh_lines {
                 say(l);
             }
+            let skipped = crate::after::skipped(&meta);
+            if !skipped.is_empty() {
+                say(&format!("skipped: {} (not selected, so their requests were left out)", skipped.join(", ")));
+            }
             for c in meta["commands"].as_array().map(|a| a.to_vec()).unwrap_or_default() {
                 if let Some(c) = c.as_str() {
                     say(&format!("command: {c}"));
@@ -1550,12 +1561,30 @@ fn file_single(raw: &Path) -> i32 {
     }
 }
 
-/// AI1: Ok(account) once it wrote recodoo.md, else Err(why).
-fn run_ai1(s: &Session) -> Result<String, String> {
+/// What kept AI1 from writing.
+enum NoAi1 {
+    /// No account can take it now.
+    Waits(Wait),
+    Failed(String),
+}
+
+/// AI1, on the account with the most usage left. One that runs out meanwhile hands over to the other. Ok(the account).
+fn run_ai1(s: &Session, who: &mut Accounts) -> Result<String, NoAi1> {
+    let log = |w: &str| s.log(w);
+    loop {
+        let acct = who.best().map_err(NoAi1::Waits)?;
+        let Err(why) = run_ai1_on(s, &acct) else { return Ok(acct) };
+        if !who.failed(&acct, &ai1_choice(&s.info, "ai1_model"), &why, &log) {
+            return Err(NoAi1::Failed(why));
+        }
+    }
+}
+
+/// Ok once it wrote recodoo.md, else Err(why).
+fn run_ai1_on(s: &Session, acct: &str) -> Result<(), String> {
     let out = s.dir.join("recodoo");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let acct = accounts::best_account();
     let prompt = ai1_prompt(s, &out, false)?;
     let (model, effort) = (ai1_choice(&s.info, "ai1_model"), ai1_choice(&s.info, "ai1_effort"));
     let mut c = Command::new(config::claude_exe());
@@ -1566,9 +1595,9 @@ fn run_ai1(s: &Session) -> Result<String, String> {
         .args(["--disallowedTools", "Bash", "PowerShell", "WebFetch", "WebSearch", "Agent", "Task", "NotebookEdit"])
         .args(["--output-format", "json", "--max-turns", "80"])
         .current_dir(&out);
-    accounts::clean_env(&mut c, &acct);
+    accounts::clean_env(&mut c, acct);
     c.env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1").env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
-    s.log(&format!("AI1: {model} {effort} on account {acct} ({:.0} % left)", accounts::usage_left(&acct)));
+    s.log(&format!("AI1: {model} {effort} on account {acct}"));
     let t0 = Instant::now();
     let limit = config::setting_num("recodoo/ai1-timeout-minutes").max(1.0) * 60.0;
     let (code, stdout, stderr) = util::run_input(c, Some(prompt.into_bytes()), Duration::from_secs_f64(limit)).ok_or("AI1 did not start")?;
@@ -1587,11 +1616,13 @@ fn run_ai1(s: &Session) -> Result<String, String> {
         show(&res["num_turns"]),
         show(&res["total_cost_usd"])
     ));
-    if !out.join("recodoo.md").exists() {
+    // (Cut off in between, it may have written the task without its file.)
+    let cut_off = res["is_error"] == true && accounts::says_limit(res["result"].as_str().unwrap_or("")) && !out.join(files::RECODOO).exists();
+    if cut_off || !out.join("recodoo.md").exists() {
         let why = res["result"].as_str().map(String::from).unwrap_or_else(|| util::tail(&String::from_utf8_lossy(&stderr), 300));
         return Err(format!("AI1 wrote no recodoo.md ({})", cut(&why, 300)));
     }
-    Ok(acct)
+    Ok(())
 }
 
 /// lower-case words joined by hyphens (8 words, 60 characters at most).
@@ -1692,17 +1723,39 @@ pub fn start_ai2_cmd(n: u32, project: &str, name: &str, cwd: &str) -> String {
     )
 }
 
+/// What a recodoo's folder is made of.
+pub struct Written<'a> {
+    /// What the menu chose for it: a session's `_.recodoo`, or what was kept of one for its skipped projects (after.rs).
+    pub info: &'a Value,
+    /// Where AI1 wrote recodoo.md and _.recodoo.
+    pub src: &'a Path,
+    /// Where its `frames/` are.
+    pub pictures: &'a Path,
+    /// The recording.
+    pub raw: &'a Path,
+    pub id: String,
+    pub end: f64,
+    pub account: &'a str,
+}
+
 fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
-    let src = s.dir.join("recodoo");
-    let meta = files::recodoo(&src).unwrap_or_else(|| json!({}));
+    make_folder(&Written { info: &s.info, src: &s.dir.join("recodoo"), pictures: &s.dir, raw: &s.dir, id: s.id(), end: s.ended(), account: acct })
+}
+
+pub fn make_folder(w: &Written) -> Result<PathBuf, String> {
+    let src = w.src;
+    let meta = files::recodoo(src).unwrap_or_else(|| json!({}));
+    let suggestions = truthy(&w.info["suggestions"]);
     let ps = projects();
     // The projects and the name chosen in Mindoo's menu win over AI1's, whose projects fill the AUTO pairs; spelt as
     // the user does in their settings (e.g. UMOD-Core), whatever the case AI1 wrote them in.
-    let chosen = targets::of(&s.info);
-    let pairs = targets::resolve(&chosen, &targets::ai1_projects(&meta), &ps);
+    // (Or, when the chosen ones are only suggestions, AI1's projects count, with the chosen ones first.)
+    let chosen = targets::of(w.info);
+    let which = if suggestions { targets::suggested } else { targets::resolve };
+    let pairs = which(&chosen, &targets::ai1_projects(&meta), &ps);
     let projects = targets::projects(&pairs);
     let project = targets::prefix(&projects);
-    let chosen_n = s.info["name"].as_str().unwrap_or("").trim().to_string();
+    let chosen_n = w.info["name"].as_str().unwrap_or("").trim().to_string();
     let name_src = if !chosen_n.is_empty() {
         chosen_n
     } else {
@@ -1732,7 +1785,7 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
             rel2 = r;
         }
         if rel2.starts_with("frames/") {
-            let p = s.dir.join(rel2.replace('/', "\\"));
+            let p = w.pictures.join(rel2.replace('/', "\\"));
             if p.exists() {
                 let _ = std::fs::create_dir_all(&shots);
                 let fname = win::file_name(&p);
@@ -1743,16 +1796,21 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
         }
         None
     });
-    let tail = format!(
+    let skipped = crate::after::keep_skipped(w, &folder, &projects, &ps);
+    let mut tail = format!(
         "\n\n---\n\nRaw stream (screen recording, voice, input, windows, URLs, Explorer, clipboard; timeline.md first): `{}`\n",
-        s.dir.display()
+        w.raw.display()
     );
+    let may = targets::said(&projects, &skipped, suggestions);
+    if !may.is_empty() {
+        tail += &format!("\n{may}\n");
+    }
     std::fs::write(folder.join(&md_name), format!("{}{tail}", text.trim_end())).map_err(|e| e.to_string())?;
     let mut extra = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&src) {
+    if let Ok(rd) = std::fs::read_dir(src) {
         for p in rd.flatten().map(|e| e.path()) {
             let fname = win::file_name(&p);
-            if fname == "recodoo.md" || fname == files::RECODOO {
+            if fname == "recodoo.md" || fname == files::RECODOO || fname == crate::after::SKIPPED || p == w.pictures.join("frames") {
                 continue;
             }
             let dst = folder.join(&fname);
@@ -1765,20 +1823,27 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     if !Path::new(&cwd).is_dir() {
         cwd = default_cwd;
     }
-    let pick = |k: &str| ai1_choice(&s.info, k);
+    let pick = |k: &str| ai1_choice(w.info, k);
     let info = json!({
         // project: the folder's first part; targets: the menu's pairs, their AUTO projects filled in
-        "recodoo": n, "start": s.info["start"], "end": s.ended(), "file": md_name, "project": project, "projects": projects, "targets": targets::to_json(&pairs), "name": name, "title": meta["title"].as_str().unwrap_or(""),
-        "summary": meta["summary"].as_str().unwrap_or(""), "cwd": cwd, "created": util::now_s(), "session": s.id(),
-        "raw": s.dir.display().to_string(), "screenshots": used, "files": extra,
-        "ai1": {"account": acct, "model": pick("ai1_model"), "effort": pick("ai1_effort")},
+        "recodoo": n, "start": w.info["start"], "end": w.end, "file": md_name, "project": project, "projects": projects, "targets": targets::to_json(&pairs), "name": name, "title": meta["title"].as_str().unwrap_or(""),
+        "summary": meta["summary"].as_str().unwrap_or(""), "cwd": cwd, "created": util::now_s(), "session": w.id,
+        "raw": w.raw.display().to_string(), "screenshots": used, "files": extra,
+        "ai1": {"account": w.account, "model": pick("ai1_model"), "effort": pick("ai1_effort")},
         // Dual Stage off: AI1 carried the recodoo out itself (in a visible chat)
-        "dual_stage": dual_stage(&s.info),
+        // (File only: nobody did, and AI2 still can)
+        "dual_stage": dual_stage(w.info) || file_only(w.info),
         // AI2's model and effort: the menu's, else those of the settings
         "ai2_model": pick("ai2_model"), "ai2_effort": pick("ai2_effort"),
-        "chosen": {"targets": targets::to_json(&chosen), "name": s.info["name"]},
+        "chosen": {"targets": targets::to_json(&chosen), "name": w.info["name"]},
     });
     let mut info = info;
+    if !skipped.is_empty() {
+        info["skipped"] = json!({"projects": skipped});
+    }
+    if file_only(w.info) {
+        info["file_only"] = true.into();
+    }
     // The user's trigger words AI1 heard, their commands (AI2's prompt starts with the first), and the user's words for
     // the end of the chat's prompt.
     let fired = fired(&meta, &triggers());
@@ -1787,14 +1852,14 @@ fn build_folder(s: &Session, acct: &str) -> Result<PathBuf, String> {
     info["chat_words"] = config::setting("recodoo/chat-words").into();
     let _ = files::set_recodoo(&folder, &info);
     let _ = std::fs::write(folder.join("start-ai2.cmd"), start_ai2_cmd(n, &project, &name, &cwd));
-    if !shortcut(&folder.join("raw stream.lnk"), &s.dir) {
-        let _ = std::fs::write(folder.join("raw stream.txt"), format!("{}\n", s.dir.display()));
+    if !shortcut(&folder.join("raw stream.lnk"), w.raw) {
+        let _ = std::fs::write(folder.join("raw stream.txt"), format!("{}\n", w.raw.display()));
     }
     Ok(folder)
 }
 
 /// ![alt](path) links: `f` gives the new path (None: the link stays).
-fn relink_images(text: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
+pub fn relink_images(text: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("![") {
@@ -1873,6 +1938,10 @@ pub fn main(args: &[String]) -> i32 {
     let Some(src) = args.first().map(PathBuf::from) else { return 2 };
     let no_ai1 = args.iter().any(|a| a == "--no-ai1");
     let again = args.iter().any(|a| a == "--again");
+    let queued = args.iter().any(|a| a == "--queued");
+    if queued && !crate::queue::waits_for_ai1(&src) {
+        return 0; // somebody had it written in the meantime
+    }
     win::dpi_aware();
     let mut s = Session::new(&src);
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> i32 {
@@ -1887,15 +1956,32 @@ pub fn main(args: &[String]) -> i32 {
         let dst = move_to_raw(&src);
         let s = Session::new(&dst);
         let mut info = files::session(&dst).unwrap_or_else(|| json!({}));
+        // An AI that isn't there now is waited for (queue.rs).
+        let wait = |wait: Wait| {
+            let why = crate::queue::add_ai1(&dst, wait);
+            s.log(&format!("AI1 waits: {why}"));
+            if !queued {
+                notify("recodoo: AI1 waits", &format!("{} — {why}", win::file_name(&dst)), Some(&dst));
+            }
+            0
+        };
+        let log = |w: &str| s.log(w);
+        let mut who = if no_ai1 { None } else { Some(Accounts::new(&log)) };
+        if let Some(Err(w)) = who.as_ref().map(Accounts::best) {
+            return wait(w);
+        }
         info["status"] = if no_ai1 { "processed-no-ai1" } else { "ai1" }.into();
+        if let Some(m) = info.as_object_mut() {
+            m.remove("starts_at");
+        }
         let _ = files::set_session(&dst, &info);
-        if no_ai1 {
+        let Some(who) = who.as_mut() else {
             notify("recodoo: session captured", &format!("{} (no AI1)", win::file_name(&dst)), Some(&dst));
             return 0;
-        }
-        if !dual_stage(&info) {
+        };
+        if !dual_stage(&info) && !file_only(&info) {
             // Single stage: AI1 in a visible chat files the recodoo and carries it out (no AI2).
-            match start_single(&s) {
+            match who.best().map_err(|_| "no account".to_string()).and_then(|a| start_single(&s, &a)) {
                 Ok(where_) => {
                     info = files::session(&dst).unwrap_or(info);
                     info["status"] = "ai1-single".into();
@@ -1917,9 +2003,10 @@ pub fn main(args: &[String]) -> i32 {
                 }
             }
         }
-        let acct = match run_ai1(&s) {
+        let acct = match run_ai1(&s, who) {
             Ok(a) => a,
-            Err(why) => {
+            Err(NoAi1::Waits(w)) => return wait(w),
+            Err(NoAi1::Failed(why)) => {
                 info["status"] = "ai1-failed".into();
                 info["error"] = why.clone().into();
                 let _ = files::set_session(&dst, &info);
@@ -1947,22 +2034,30 @@ pub fn main(args: &[String]) -> i32 {
         let num = meta["recodoo"].as_u64().unwrap_or(0);
         let title = cut(meta["title"].as_str().unwrap_or(""), 120);
         let title = if gh_summary.is_empty() { title } else { format!("{title} · {gh_summary}") };
+        let skipped = crate::after::skipped(&meta);
+        let title = if skipped.is_empty() { title } else { format!("{title} · skipped, as not selected: {}", skipped.join(", ")) };
         let fname = win::file_name(&folder);
+        let only_files = file_only(&info);
+        if github::waits_for_review(&meta) {
+            // The user reads the issues first. What comes after that is noted for `mindoo file` (after.rs).
+            crate::after::wait_for_review(&folder, if only_files { crate::after::NOTHING } else if truthy(&info["auto_ai2"]) { crate::after::AI2 } else { "" });
+            notify(&format!("Recodoo ready, its issues wait for your review: {fname}"), &format!("recodoo-{num:05}: {title} — in Mindoo, right-click it: File its issues"), Some(&folder));
+            return 0;
+        }
+        if only_files {
+            handover::mark(&folder, handover::LATER);
+            notify(&format!("Recodoo filed, for later: {fname}"), &format!("recodoo-{num:05}: {title}"), Some(&folder));
+            return 0;
+        }
         if truthy(&info["auto_ai2"]) {
             // AI2 by itself, in a tab of the busiest Windows Terminal window
-            let cwd = meta["cwd"].as_str().map(String::from).unwrap_or_else(|| config::setting_folder("recodoo/default-folder"));
             let log = |w: &str| s.log(w);
-            let where_ = ai2::launch(&folder, &config::chat_start_dir(&cwd), &log, None, false);
-            handover::mark(&folder, if where_.is_empty() { handover::WAITS } else { handover::STARTED });
-            if where_.is_empty() {
-                notify(
-                    &format!("Recodoo ready: {fname} (AI2 did not start)"),
-                    &format!("recodoo-{num:05}: {title} — start AI2 from Mindoo's menu or with start-ai2.cmd"),
-                    Some(&folder),
-                );
-            } else {
-                notify(&format!("Recodoo ready, AI2 started: {fname}"), &format!("recodoo-{num:05}: {title} — AI2 runs in {where_}"), Some(&folder));
-            }
+            let (how, then) = match ai2::start(&folder, &log, false) {
+                ai2::Began::At(at) => ("Recodoo ready, AI2 started", format!("AI2 runs in {at}")),
+                ai2::Began::Waits(why) => ("Recodoo ready, AI2 waits", why),
+                ai2::Began::No => ("Recodoo ready, AI2 did not start", "start AI2 from Mindoo's menu or with start-ai2.cmd".into()),
+            };
+            notify(&format!("{how}: {fname}"), &format!("recodoo-{num:05}: {title} — {then}"), Some(&folder));
             return 0;
         }
         // It waits for AI2: any chat that gets this name, or a new one from the menu's list or start-ai2.cmd.

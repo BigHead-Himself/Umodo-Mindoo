@@ -227,7 +227,9 @@ impl Controller {
             2 => self.cancel("CapsLock & Delete"),
             15 => {
                 let c = self.choice(Mode::Reco);
-                if self.reco.active() && !c.dual {
+                if self.reco.active() && c.file_only {
+                    self.flash("File only is on: the issues are filed, and nobody works on them yet", 2.5);
+                } else if self.reco.active() && !c.dual {
                     self.flash("Dual Stage is off: AI1 carries the recodoo out itself (no AI2)", 2.5);
                 } else if self.reco.active() {
                     self.shared.lock().unwrap().menu.push_back(MenuCmd::Ai2(!c.ai2));
@@ -663,6 +665,7 @@ impl Controller {
                 DPhase::Paused => {}
             }
         }
+        crate::queue::tick();
         let now = Instant::now();
         let mut i = 0;
         while i < self.releasing.len() {

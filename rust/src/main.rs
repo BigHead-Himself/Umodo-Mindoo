@@ -8,12 +8,15 @@
 //! mindoo.exe capture <session folder>                                 a recodoo session's capture (until <folder>\stop)
 //! mindoo.exe process <session folder> [--no-ai1] [--again]            a captured session -> AI1 -> the recodoo folder
 //! mindoo.exe ai2 <recodoo folder> [--script <x.ps1>]                  AI2 on a recodoo (start-ai2.cmd)
+//! mindoo.exe file <recodoo folder>                                    files its issues, which waited for a review
+//! mindoo.exe split <recodoo folder>                                   its skipped projects become a recodoo of their own
 //! mindoo.exe recodoo [<which>]                                       the recodoos that wait for AI2; a chat takes one over
 //! mindoo.exe gh <command> ...                                         GitHub: the user's repos, issues (`mindoo gh` lists)
 
 #![windows_subsystem = "windows"]
 
 mod accounts;
+mod after;
 mod ai2;
 mod behind;
 mod capture;
@@ -35,12 +38,14 @@ mod modes;
 mod obsidian;
 mod recorded;
 mod process;
+mod queue;
 mod recodoo;
 mod screen;
 mod selection;
 mod shared;
 mod targets;
 mod tooltip;
+mod triage;
 mod trust;
 mod uia;
 mod ui;
@@ -64,6 +69,8 @@ fn main() {
         Some("capture") => capture::main(&args[1..]),
         Some("process") => process::main(&args[1..]),
         Some("ai2") => ai2::main(&args[1..]),
+        Some("file") => after::file_main(&args[1..]),
+        Some("split") => after::split_main(&args[1..]),
         Some("recodoo") => handover::main(&args[1..]),
         Some("gh") => github::main(&args[1..]),
         _ => daemon(&args),
@@ -219,9 +226,12 @@ fn shot(args: &[String]) -> i32 {
         let kind = if project.is_empty() { menu::Kind::Auto } else if n > 2 { menu::Kind::Repo } else { menu::Kind::NoRepo };
         menu::PairView { project: project.into(), kind, branches: branches[..n].to_vec(), branch }
     };
-    let gh = View { issues: true, issues_enabled: true, screenshots: true, pairs: vec![pair("UMOD", 6, 2)], ..reco.clone() };
+    let gh = View { issues: true, issues_enabled: true, screenshots: true, priority: 3, pairs: vec![pair("UMOD", 6, 2)], ..reco.clone() };
     shots.push(("full-recodoo-issues", menu::full(&View { hover: Some(Hit::Issues), ..gh.clone() })));
     shots.push(("full-recodoo-issues-no-screenshots", menu::full(&View { screenshots: false, hover: Some(Hit::Screenshots), ..gh.clone() })));
+    shots.push(("full-recodoo-file-only", menu::full(&View { file_only: true, review: true, hover: Some(Hit::FileOnly), ..gh.clone() })));
+    shots.push(("full-recodoo-priority", menu::full(&View { priority: 0, hover: Some(Hit::Priority), ..gh.clone() })));
+    shots.push(("full-recodoo-priority-list", menu::full(&View { priority: 3, priority_open: true, priority_hover: Some(1), hover: Some(Hit::PriorityItem(1)), ..gh.clone() })));
     shots.push(("full-recodoo-branch-list", menu::full(&View { branch_open: Some(0), branch_hover: Some(3), ..gh.clone() })));
     // Several project/branch pairs (2026-12-25): the last one AUTO; a list open; the most there can be
     let two = View { pairs: vec![pair("UMOD-Core", 6, 2), pair("UMOD-Drawdoo", 6, 1)], hover: Some(Hit::AddPair), ..gh.clone() };

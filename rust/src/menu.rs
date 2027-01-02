@@ -11,6 +11,7 @@ use skia_safe::{
 };
 
 use crate::modes::Mode;
+use crate::triage::PRIORITIES;
 
 // --- theme --------------------------------------------------------------------------------------------------
 
@@ -72,6 +73,14 @@ pub mod icon {
     pub const ROBOT: char = '\u{E99A}';
     pub const COPY: char = '\u{E8C8}';
     pub const UP: char = '\u{E70E}';
+    pub const DOCUMENT: char = '\u{E8A5}';
+    pub const CHECKLIST: char = '\u{E9D5}';
+    pub const FLAG: char = '\u{E7C1}';
+}
+
+/// What a priority is shown with, by its place in `triage::PRIORITIES` (as GitHub shows them: pink, red, yellow, green).
+pub fn priority_color(n: usize) -> Color {
+    [rgb(0xff8fd0), rgb(0xff6b7a), rgb(0xffc857), rgb(0x42dbad)][n.min(3)]
 }
 
 pub fn mode_icon(m: Mode) -> char {
@@ -104,8 +113,14 @@ pub enum Hit {
     Ai2,
     /// recodoo: the Issues button (the third).
     Issues,
-    /// recodoo: the Screenshots button (the fourth): the recodoo's screenshots go to GitHub with its issues.
+    /// recodoo, in the row under those buttons, which is only there while Issues is on: the recodoo's screenshots go to GitHub
+    /// with its issues; the issues are only filed, for later; the user reads them before they are filed.
     Screenshots,
+    FileOnly,
+    Review,
+    /// recodoo, in the row under those, as long as it is there: how important its issues are, and the open list's items.
+    Priority,
+    PriorityItem(usize),
     /// recodoo: the Recording button (the fifth): a pop-up of what screen recordings, Drawdoo's magnifier and its
     /// snips show (2026-12-04; Drawdoo's F6 menu), its items, and its background.
     Recording,
@@ -220,8 +235,15 @@ pub struct View {
     /// recodoo: the Issues button, and whether it can be on (a project has a GitHub repository that files issues).
     pub issues: bool,
     pub issues_enabled: bool,
-    /// recodoo: the Screenshots button (the screenshots go to GitHub with the issues); it counts only with Issues on.
+    /// recodoo: the settings for issues (the screenshots go with them; they are only filed; the user reads them first). They
+    /// show and count only with Issues on.
     pub screenshots: bool,
+    pub file_only: bool,
+    pub review: bool,
+    /// How important the issues are (its place in `triage::PRIORITIES`), whether its list is open, the item under the pointer.
+    pub priority: usize,
+    pub priority_open: bool,
+    pub priority_hover: Option<usize>,
     /// recodoo: the project/branch pairs, one or more, and whether there is room for another.
     pub pairs: Vec<PairView>,
     pub can_add: bool,
@@ -259,6 +281,21 @@ pub struct View {
 impl View {
     pub fn reco_rows(&self) -> bool {
         self.mode == Some(Mode::Reco)
+    }
+
+    /// There will be issues, so their settings show.
+    pub fn filing(&self) -> bool {
+        self.reco_rows() && self.issues && self.issues_enabled
+    }
+
+    /// The issues are filed, and nobody works on them yet: there is no Dual Stage then, whatever was chosen.
+    pub fn only_files(&self) -> bool {
+        self.filing() && self.file_only
+    }
+
+    /// Dual Stage, as it counts.
+    pub fn two(&self) -> bool {
+        self.dual && !self.only_files()
     }
 }
 
@@ -434,7 +471,7 @@ const SEC_LABEL_W: f32 = 16.0;
 /// The sections' colours: AI1 (the filter) purple, AI2 (the task; SOLO AI with Dual Stage off) recodoo's mint.
 pub const AI1_COLOR: Color = rgb(0xb08bff);
 pub const AI2_COLOR: Color = rgb(0x42dbad);
-/// recodoo's on/off buttons (Dual Stage, AI2 at once, Issues, Screenshots) shine in this orange when on, as the chosen mode's
+/// recodoo's on/off buttons (Dual Stage, AI2 at once, Issues, those for issues) shine in this orange when on, as the chosen mode's
 /// button does in its colour: OKLCH lightness 0.75, chroma 0.16, hue 60 (the user's "60/360, 16 ... orange").
 pub const TOGGLE_COLOR: Color = rgb(0xf6922e);
 
@@ -448,13 +485,14 @@ const ADD_H: f32 = GRIP_H;
 
 /// The panel's height at 100 %: 195 for tidydoo / markodoo; recodoo 315, or 379 with Dual Stage on, 35 more for each
 /// project/branch pair after the first, 29 more for each pair with a Branch box, and 29 with the button for the recodoos
-/// that wait for AI2. `pairs`: whether each has a Branch box.
-pub fn panel_h(reco_rows: bool, dual: bool, pairs: &[bool], waiting: bool) -> f32 {
+/// that wait for AI2, and 58 with the settings for issues. `pairs`: whether each has a Branch box.
+pub fn panel_h(reco_rows: bool, dual: bool, issues: bool, pairs: &[bool], waiting: bool) -> f32 {
     let row = ROW_H + GAP;
     // the grip, the top row, and the line under it with a gap above and below
     let mut h = GAP + GRIP_H + GAP + TOP_H + GAP + GAP;
     if reco_rows {
-        h += row; // Dual Stage, AI2 at once, Issues, Screenshots, Recording
+        h += row; // Dual Stage, AI2 at once, Issues, Recording
+        h += if issues { 2.0 * row } else { 0.0 }; // Screenshots, File only, Manual review; Priority
         h += if dual { 2.0 } else { 1.0 } * (SEC_H + GAP);
         let pairs = if pairs.is_empty() { &[false] } else { pairs };
         h += pairs.iter().map(|repo| pair_h(*repo) + GAP).sum::<f32>() + ADD_H + GAP;
@@ -509,7 +547,7 @@ impl Ctx<'_> {
         centred(self.c, &glyph.to_string(), &icon_font(15.0 * self.s), col, r);
     }
 
-    /// One of recodoo's on/off buttons (Dual Stage, AI2 at once, Issues, Screenshots): an icon, no title; on, it shines orange as
+    /// One of recodoo's on/off buttons (Dual Stage, AI2 at once, Issues, those for issues): an icon, no title; on, it shines orange as
     /// the chosen mode's button does in its colour. Dim (and never shining) when it can't be on.
     fn toggle(&mut self, hit: Hit, r: [f32; 4], on: bool, enabled: bool) {
         let col = self.button_face(hit, r, TOGGLE_COLOR, on && enabled, enabled);
@@ -519,6 +557,8 @@ impl Ctx<'_> {
             Hit::Ai2 => centred(self.c, &icon::BOLT.to_string(), &icon_font(13.5 * s), col, r),
             Hit::Issues => issue_icon(self.c, r, col, s),
             Hit::Recording => record_icon(self.c, r, col, s),
+            Hit::FileOnly => centred(self.c, &icon::DOCUMENT.to_string(), &icon_font(13.5 * s), col, r),
+            Hit::Review => centred(self.c, &icon::CHECKLIST.to_string(), &icon_font(13.5 * s), col, r),
             _ => centred(self.c, &icon::CAMERA.to_string(), &icon_font(13.5 * s), col, r),
         }
     }
@@ -663,7 +703,7 @@ impl Ctx<'_> {
         centred(self.c, &glyph.to_string(), &icon_font(11.5 * s), if editing { tint } else { FAINT }, ir);
         let f = ui_font(12.5 * s);
         let x = r[0] + r[3] + 4.0 * s;
-        let listed = matches!(hit, Hit::Project(_) | Hit::Branch(_));
+        let listed = matches!(hit, Hit::Project(_) | Hit::Branch(_) | Hit::Priority);
         let w = r[2] - r[3] - 8.0 * s - if listed { 16.0 * s } else { 0.0 };
         let shown = fit(&f, text, w);
         text_left(self.c, &shown, &f, if placeholder { MUTED } else { TEXT }, x, r);
@@ -674,6 +714,9 @@ impl Ctx<'_> {
         }
         if matches!(hit, Hit::Branch(_)) {
             branch_icon(self.c, ir, if editing { tint } else { FAINT }, s);
+        }
+        if hit == Hit::Priority {
+            centred(self.c, &icon::FLAG.to_string(), &icon_font(11.5 * s), priority_color(self.v.priority), ir);
         }
         if listed {
             let cr = [r[0] + r[2] - 20.0 * s, r[1], 16.0 * s, r[3]];
@@ -904,7 +947,7 @@ pub fn full(v: &View) -> Picture {
     let s = v.scale.max(0.5);
     let reco = v.reco_rows();
     let has_branch: Vec<bool> = v.pairs.iter().map(|p| p.kind == Kind::Repo).collect();
-    let (pw, ph, m) = (PANEL_W * s, panel_h(reco, v.dual, &has_branch, !v.waiting.is_empty()) * s, MARGIN * s);
+    let (pw, ph, m) = (PANEL_W * s, panel_h(reco, v.two(), v.filing(), &has_branch, !v.waiting.is_empty()) * s, MARGIN * s);
     // recodoo's recording pop-up hangs under its button (the row under the top one), below the panel if it must.
     let rec_top = m + (GAP + GRIP_H + GAP + TOP_H + GAP + GAP + ROW_H) * s + 2.0 * s;
     let rec_bottom = if reco && v.rec_open { rec_top + (rec_popup_h(&v.rec_items) + 6.0) * s } else { 0.0 };
@@ -950,24 +993,39 @@ pub fn full(v: &View) -> Picture {
     x.c.draw_line((inner_x, y), (inner_x + inner_w, y), &stroke(BORDER, s));
     y += GAP * s;
 
-    // Model and effort: the writer's (tidydoo, markodoo); recodoo: the row of on/off buttons (Dual Stage ... Recording),
+    // Model and effort: the writer's (tidydoo, markodoo); recodoo: the row of on/off buttons (Dual Stage ... Recording), with
+    // Issues on the row of its settings,
     // then AI1's and AI2's in two framed sections, or (Dual Stage off: one AI files the recodoo and carries it out)
     // only the AI2 section, as SOLO AI.
     let row = |y: f32| [inner_x, y, inner_w, ROW_H * s];
+    let mut priority_box = None;
     if reco {
-        let bw = (inner_w - 4.0 * GAP * s) / 5.0;
-        let tr = |i: usize| [inner_x + i as f32 * (bw + GAP * s), y, bw, ROW_H * s];
-        x.toggle(Hit::DualStage, tr(0), v.dual, true);
-        x.toggle(Hit::Ai2, tr(1), v.ai2, v.dual);
-        x.toggle(Hit::Issues, tr(2), v.issues, v.issues_enabled);
-        x.toggle(Hit::Screenshots, tr(3), v.screenshots, v.issues && v.issues_enabled);
-        x.toggle(Hit::Recording, tr(4), v.rec_open, true);
+        let of = |n: usize, i: usize, y: f32| {
+            let bw = (inner_w - (n - 1) as f32 * GAP * s) / n as f32;
+            [inner_x + i as f32 * (bw + GAP * s), y, bw, ROW_H * s]
+        };
+        x.toggle(Hit::DualStage, of(4, 0, y), v.two(), !v.only_files());
+        x.toggle(Hit::Ai2, of(4, 1, y), v.ai2, v.two());
+        x.toggle(Hit::Issues, of(4, 2, y), v.issues, v.issues_enabled);
+        x.toggle(Hit::Recording, of(4, 3, y), v.rec_open, true);
         y += (ROW_H + GAP) * s;
+        if v.filing() {
+            x.toggle(Hit::Screenshots, of(3, 0, y), v.screenshots, true);
+            x.toggle(Hit::FileOnly, of(3, 1, y), v.file_only, true);
+            x.toggle(Hit::Review, of(3, 2, y), v.review, true);
+            y += (ROW_H + GAP) * s;
+            let r = row(y);
+            x.field(Hit::Priority, r, ' ', &format!("Priority: {}", PRIORITIES[v.priority.min(3)]), false, v.priority_open, priority_color(v.priority));
+            priority_box = Some(r);
+            y += (ROW_H + GAP) * s;
+        }
         let (a1m, a1e) = (v.ai1_model.clone(), v.ai1_effort.clone());
         let (m2, e2) = (v.model.clone(), v.effort.clone());
         let mut secs = vec![("AI2: Task", AI2_COLOR, Slot::Main, &m2, &e2)];
-        if v.dual {
+        if v.dual || v.only_files() {
             secs.insert(0, ("AI1: Filter", AI1_COLOR, Slot::Ai1, &a1m, &a1e));
+            // Nobody carries it out now.
+            secs.truncate(if v.only_files() { 1 } else { 2 });
         } else {
             secs[0].0 = "SOLO AI";
         }
@@ -1122,6 +1180,11 @@ pub fn full(v: &View) -> Picture {
     if let Some((i, bb)) = v.branch_open.and_then(|i| Some((i, boxes.get(i)?.1?))) {
         x.list(bb, &pairs[i].branches, pairs[i].branch, v.branch_hover, Hit::BranchItem, tint, m + ph, m);
     }
+    if let Some(r) = priority_box.filter(|_| v.priority_open) {
+        let notes = ["before all else", "next", "soon", "when there is time"];
+        let items: Vec<ListItem> = PRIORITIES.iter().zip(notes).map(|(p, n)| ListItem { label: p.to_string(), note: n.into(), ..Default::default() }).collect();
+        x.list(r, &items, v.priority, v.priority_hover, Hit::PriorityItem, priority_color(v.priority), m + ph, m);
+    }
     if reco && v.rec_open {
         let items = v.rec_items.clone();
         x.rec_popup(inner_x, rec_top, inner_w, &items, v.rec_hover);
@@ -1267,7 +1330,7 @@ mod tests {
             Hit::DualStage,
             Hit::Ai2,
             Hit::Issues,
-            Hit::Screenshots,
+            Hit::Recording,
             Hit::AddPair,
             Hit::ModelSlider(Slot::Ai1),
             Hit::EffortReset(Slot::Ai1),
@@ -1285,19 +1348,18 @@ mod tests {
         // The grip is two thirds of a row, on top.
         let g = p.region(Hit::Grip).unwrap();
         assert!((g[3] - 2.0 * ROW_H / 3.0).abs() < 0.01 && g[1] < p.region(Hit::Eye).unwrap()[1]);
-        // Dual Stage, AI2 at once, Issues and Screenshots: buttons a row high, side by side, a gap apart; the top row's
+        // Dual Stage, AI2 at once, Issues and Recording: buttons a row high, side by side, a gap apart; the top row's
         // line has a gap above and below it.
-        let (d, i, sc) = (p.region(Hit::DualStage).unwrap(), p.region(Hit::Issues).unwrap(), p.region(Hit::Screenshots).unwrap());
+        let (d, i, sc) = (p.region(Hit::DualStage).unwrap(), p.region(Hit::Issues).unwrap(), p.region(Hit::Recording).unwrap());
         let a2 = p.region(Hit::Ai2).unwrap();
         assert!(d[1] == i[1] && i[1] == sc[1] && a2[1] == d[1] && d[0] + d[2] < a2[0] && a2[0] + a2[2] < i[0] && i[0] + i[2] < sc[0]);
         assert!([d, i, sc].iter().all(|r| (r[3] - ROW_H).abs() < 0.01 && (r[2] - d[2]).abs() < 0.01));
         assert!((a2[0] - (d[0] + d[2]) - GAP).abs() < 0.01 && (i[0] - (a2[0] + a2[2]) - GAP).abs() < 0.01);
         let e = p.region(Hit::Eye).unwrap();
         assert!((d[1] - (e[1] + e[3]) - 2.0 * GAP).abs() < 0.01);
-        // The fifth: the recording pop-up's button (2026-12-04); open, its switches can be clicked, greyed ones
+        // The fourth: the recording pop-up's button (2026-12-04); open, its switches can be clicked, greyed ones
         // can't, and the picture grows to hold it.
-        let rb = p.region(Hit::Recording).unwrap();
-        assert!(rb[1] == sc[1] && sc[0] + sc[2] < rb[0] && (rb[2] - d[2]).abs() < 0.01);
+        let rb = sc;
         let rows = vec![
             RecItem { label: "Record Mindoo".into(), enabled: true, ..Default::default() },
             RecItem { label: "Recorded from Drawdoo".into(), level: 1, header: true, enabled: true, ..Default::default() },
@@ -1355,6 +1417,24 @@ mod tests {
         };
         let on = full(&View { issues: true, issues_enabled: true, screenshots: true, ..v.clone() });
         assert!(lit(&on, Hit::Issues) > 15 && lit(&on, Hit::Screenshots) > 15 && lit(&p, Hit::Issues) < 5, "{} {}", lit(&on, Hit::Issues), lit(&p, Hit::Issues));
+        // The settings for issues: a row of their own under those buttons, and only while there can be issues.
+        assert!(p.region(Hit::Screenshots).is_none() && full(&View { issues: true, ..v.clone() }).region(Hit::FileOnly).is_none());
+        let row = [Hit::Screenshots, Hit::FileOnly, Hit::Review].map(|h| on.region(h).unwrap());
+        assert!(row.iter().all(|r| r[1] == i[1] + ROW_H + GAP) && row[0][0] + row[0][2] < row[1][0] && row[1][0] + row[1][2] < row[2][0]);
+        // The priority under them, over the whole width, and its list under that.
+        let pr = on.region(Hit::Priority).unwrap();
+        assert!(pr[1] == row[0][1] + ROW_H + GAP && pr[0] == row[0][0] && pr[0] + pr[2] == row[2][0] + row[2][2] && p.region(Hit::Priority).is_none());
+        assert!((on.panel[3] - 379.0 - 2.0 * (ROW_H + GAP)).abs() < 0.01 && on.region(Hit::ModelSlider(Slot::Ai1)).unwrap()[1] > pr[1] + ROW_H);
+        let list = full(&View { issues: true, issues_enabled: true, priority: 3, priority_open: true, ..v.clone() });
+        for n in 0..4 {
+            let r = list.region(Hit::PriorityItem(n)).unwrap();
+            assert!(r[1] > pr[1] + pr[3] && list.hit(r[0] + 5.0, r[1] + 5.0) == Some(Hit::PriorityItem(n)));
+        }
+        assert!(on.region(Hit::PriorityItem(0)).is_none());
+        // File only: no Dual Stage, whatever was chosen, and only AI1.
+        let filed = full(&View { issues: true, issues_enabled: true, file_only: true, ..v.clone() });
+        assert!(lit(&on, Hit::DualStage) > 15 && lit(&filed, Hit::DualStage) < 5 && lit(&filed, Hit::FileOnly) > 15);
+        assert!(filed.region(Hit::ModelSlider(Slot::Ai1)).is_some() && filed.region(Hit::ModelSlider(Slot::Main)).is_none());
         // The corner is see-through (the shadow's margin), the panel is not.
         assert_eq!(p.pixels[3], 0);
         let (cx, cy) = ((p.panel[0] + 30.0) as usize, (p.panel[1] + p.panel[3] - 3.0) as usize);

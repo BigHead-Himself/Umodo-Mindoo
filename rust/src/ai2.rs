@@ -16,6 +16,9 @@
 //! here. The menu's list of recodoos that wait for AI2 runs `mindoo ai2 <folder> --menu`: the same, without a .cmd to wait
 //! for. Log: state\ai2.log.
 //!
+//! Before all that, the accounts are asked who has usage left. Nobody: the recodoo waits in the queue (queue.rs), which runs
+//! `mindoo ai2 <folder> --queued` later.
+//!
 //! No recodoo needs a chat opened here: any chat can take it over (handover.rs).
 
 use std::os::windows::process::CommandExt;
@@ -27,7 +30,8 @@ use windows_sys::Win32::Foundation as F;
 use windows_sys::Win32::System::Threading as T;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
 
-use crate::{config, files, handover, trust, util, win};
+use crate::accounts::Accounts;
+use crate::{config, files, handover, queue, trust, util, win};
 
 const WT_CLASS: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 
@@ -136,18 +140,36 @@ fn spawn_wt(args: &[String]) -> bool {
     Command::new(wt_exe()).args(args).creation_flags(win::CREATE_NO_WINDOW).spawn().is_ok()
 }
 
-/// Opens AI2 on the recodoo in folder; says where (for the balloon), "" when nothing was started. script: another
-/// .ps1 for the tab (tests). focus: leave the new tab selected and its window in front (a double-click on
-/// start-ai2.cmd) instead of giving the focus back.
-pub fn launch(folder: &Path, cwd: &str, log: &dyn Fn(&str), script: Option<&Path>, focus: bool) -> String {
-    let ps1 = script.map(PathBuf::from).unwrap_or_else(config::ai2_ps1);
-    open_tab("AI2", &ps1, folder, cwd, log, script.is_none(), focus)
+/// How a start went.
+#[derive(Debug, PartialEq)]
+pub enum Began {
+    /// It runs there (for the balloon).
+    At(String),
+    /// It waits in the queue: why, and until when.
+    Waits(String),
+    /// Nothing was started.
+    No,
+}
+
+/// Starts AI2 on the recodoo in folder, or puts it into the queue when no account can take it, and notes which. focus: leave the
+/// new tab selected and its window in front (a double-click on start-ai2.cmd) instead of giving the focus back.
+pub fn start(folder: &Path, log: &dyn Fn(&str), focus: bool) -> Began {
+    let meta = files::recodoo(folder).unwrap_or_default();
+    let cwd = meta["cwd"].as_str().map(String::from).unwrap_or_else(|| config::setting_folder("recodoo/default-folder"));
+    let account = match Accounts::new(log).best() {
+        Ok(a) => a,
+        Err(wait) => return Began::Waits(queue::add_ai2(folder, wait)),
+    };
+    let at = open_tab("AI2", &config::ai2_ps1(), &[&folder.display().to_string()], &[&account], &config::chat_start_dir(&cwd), log, true, focus);
+    handover::mark(folder, if at.is_empty() { handover::WAITS } else { handover::STARTED });
+    if at.is_empty() { Began::No } else { Began::At(at) }
 }
 
 /// A visible chat in a new tab of the Windows Terminal window with the most tabs (as AI2's): the tab runs
-/// `pwsh -File <ps1> <arg> <cwd>` in cwd (a profile may go elsewhere). Also recodoo's single-stage AI1 (scripts\ai1.ps1, Dual Stage off). trust: make
-/// cwd trusted first (not for test scripts).
-pub fn open_tab(who: &str, ps1: &Path, arg: &Path, cwd: &str, log: &dyn Fn(&str), trust: bool, focus: bool) -> String {
+/// `pwsh -File <ps1> <args> <cwd> <after>` in cwd (a profile may go elsewhere). Also recodoo's single-stage AI1 (scripts\ai1.ps1,
+/// Dual Stage off). trust: make cwd trusted first (not for test scripts).
+#[allow(clippy::too_many_arguments)]
+pub fn open_tab(who: &str, ps1: &Path, args: &[&str], after: &[&str], cwd: &str, log: &dyn Fn(&str), trust: bool, focus: bool) -> String {
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
@@ -164,7 +186,10 @@ pub fn open_tab(who: &str, ps1: &Path, arg: &Path, cwd: &str, log: &dyn Fn(&str)
     ]
     .iter()
     .map(|s| s.to_string())
-    .chain([ps1.display().to_string(), arg.display().to_string(), cwd.clone()])
+    .chain([ps1.display().to_string()])
+    .chain(args.iter().map(|a| a.to_string()))
+    .chain([cwd.clone()])
+    .chain(after.iter().map(|a| a.to_string()))
     .collect();
     let fg = win::foreground();
     let wins = terminal_windows();
@@ -249,6 +274,7 @@ fn wait_for_parent(limit: Duration) {
 
 /// mindoo ai2 <recodoo folder> [--script <test .ps1>] [--no-focus] [--menu]: start-ai2.cmd's launcher, and the menu's
 /// (--menu). Focus: the new tab stays in front; --no-focus, for tests: as when AI2 starts by itself, the focus goes back.
+/// --queued: from the queue, if the recodoo still waits in it. --unqueue: takes it out of the queue, and it waits as before.
 /// mindoo ai2 --probe: only logs the Terminal windows and their tabs (state\ai2.log).
 pub fn main(args: &[String]) -> i32 {
     let mut args = args.to_vec();
@@ -267,27 +293,53 @@ pub fn main(args: &[String]) -> i32 {
         return 0;
     }
     let focus = !args.iter().any(|a| a == "--no-focus");
-    let who = if args.iter().any(|a| a == "--menu") { "the menu" } else { "start-ai2.cmd" };
-    args.retain(|a| a != "--no-focus" && a != "--menu");
+    let (queued, unqueue) = (args.iter().any(|a| a == "--queued"), args.iter().any(|a| a == "--unqueue"));
+    let focus = focus && !queued;
+    let who = if queued { "the queue" } else if args.iter().any(|a| a == "--menu") { "the menu" } else { "start-ai2.cmd" };
+    args.retain(|a| !a.starts_with("--"));
     let Some(f) = args.first() else { return 2 };
     // "%~dp0." (the .cmd's folder): GetFullPathName drops the "\."
     let folder = std::path::absolute(f).unwrap_or_else(|_| PathBuf::from(f));
     win::dpi_aware();
-    say(&format!("{who}: {}", folder.display()));
+    say(&format!("{who}: {}{}", folder.display(), if unqueue { ", out of the queue" } else { "" }));
+    if (queued || unqueue) && !queue::waits_for_ai2(&folder) {
+        return 0; // a chat has it already, or somebody said that it is done
+    }
+    if unqueue {
+        return i32::from(!handover::mark(&folder, handover::WAITS));
+    }
     let res = (|| -> Result<String, String> {
         let info = files::recodoo(&folder).ok_or_else(|| format!("no _.recodoo in {}", folder.display()))?;
-        if who != "the menu" {
+        if who == "start-ai2.cmd" {
             wait_for_parent(Duration::from_secs(10));
             settle_windows(&say, Duration::from_secs(4));
         }
-        let where_ = launch(&folder, &config::chat_start_dir(info["cwd"].as_str().unwrap_or("")), &say, script.as_deref(), focus);
-        if where_.is_empty() {
-            return Err("no tab of Windows Terminal could be opened".into());
+        let no = "no tab of Windows Terminal could be opened";
+        if let Some(s) = &script {
+            let at = open_tab("AI2", s, &[&folder.display().to_string()], &[], &config::chat_start_dir(info["cwd"].as_str().unwrap_or("")), &say, false, focus);
+            return if at.is_empty() { Err(no.into()) } else { Ok(at) };
         }
-        if script.is_none() {
-            handover::mark(&folder, handover::STARTED);
+        let title = util::cut(info["title"].as_str().unwrap_or(""), 120);
+        match start(&folder, &say, focus) {
+            Began::At(at) => {
+                if queued {
+                    crate::process::notify(&format!("AI2 started: {}", win::file_name(&folder)), &format!("{title} — in {at}"), Some(&folder));
+                }
+                Ok(at)
+            }
+            Began::Waits(why) => {
+                // It was said when it came into the queue.
+                if !queued {
+                    crate::process::notify(&format!("AI2 waits: {}", win::file_name(&folder)), &format!("{title} — {why}"), Some(&folder));
+                }
+                Ok(format!("the queue: {why}"))
+            }
+            Began::No if queued => {
+                crate::process::notify(&format!("AI2 did not start: {}", win::file_name(&folder)), &format!("{title} — {no}"), Some(&folder));
+                Ok("no tab".into())
+            }
+            Began::No => Err(no.into()),
         }
-        Ok(where_)
     })();
     match res {
         Ok(where_) => {

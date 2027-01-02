@@ -34,7 +34,7 @@ Models are `"haiku"`, `"sonnet"`, `"opus"`, `"fable"` or the whole name of one; 
 | --- | --- | --- |
 | `projects` | `[]` | Your projects, in the order in which the menu shows them. Each has a name (`project`) and what AI1 should know to tell it from the others (`about`: what it is, its folders). AI1 chooses among them, and UNKW stands for "none that I can tell". A recodoo's folder begins with the name. |
 | `triggers` | `[]` | Words that you say to have something done with a recodoo. Each has a name (`trigger`), the ways in which you say it or speech recognition writes it (`said`), what it asks for (`means`; AI1 reads it) and what the chat that does the task begins with (`command`, such as one of your skills). |
-| `repositories` | `[]` | Your repositories on GitHub (`repository`: owner/name), the `project` that each belongs to, its `folder` on this PC, and `issues`: `true` (filed at once if the repository is private, shown to you first if it is public), `"ask"` (always shown to you first) or `false` (never). |
+| `repositories` | `[]` | Your repositories on GitHub (`repository`: owner/name), the `project` that each belongs to, its `folder` on this PC, and `issues`: `true` (filed at once, unless "Manual review" is on in the menu), `"ask"` (always shown to you first) or `false` (never). Anybody can read the issues of a public repository. |
 
 ## The hidden chats
 
@@ -80,6 +80,7 @@ Claude Code chats without a window. They hear the voice in all modes.
 | `recodoo/whisper-timeout-minutes` | `20` | Whisper is stopped after this many minutes, or as many as the recording is long, if that is more. |
 | `recodoo/dual-stage` | `true` | On: AI1, a hidden chat, writes the task down, and AI2, a chat in a window, does it. Off: one AI does both, in a window (`scripts/ai1.ps1`). The menu keeps what was chosen there last. |
 | `recodoo/ai2-at-once` | `false` | With Dual Stage on: whether AI2 starts by itself once AI1 is done. Off: the recodoo waits, and `recodoo-<name>` goes to the clipboard for any chat to take it over. The menu keeps what was chosen there last. |
+| `recodoo/projects-are-suggestions` | `false` | "Selected projects are suggestions." Off: the task, its issues and its commits stick to the projects that were selected, and what you ask for in others is kept apart (Skipped Projects). On: the selected ones are only the main ones, and the AI also works on others that you mention in the recodoo. It could end up working on projects that you didn't mean: you must trust its judgement. Umodo has it in the settings of Mindoo, and what is set there counts. |
 | `recodoo/ai1-model` | `"opus"` | The model that writes the task down. The slider in the menu starts here. |
 | `recodoo/ai1-effort` | `"xhigh"` | How hard it thinks. |
 | `recodoo/ai1-timeout-minutes` | `45` | The hidden AI1 is stopped after this many minutes. |
@@ -97,6 +98,9 @@ For recodoos, and for `mindoo gh`. Mindoo uses the GitHub CLI (`gh`), logged in 
 | --- | --- | --- |
 | `github/issues` | `false` | Whether the Issues button is on at first. The menu keeps what was chosen there last. |
 | `github/screenshots` | `false` | Whether issues carry the screenshots of the recodoo. Off: they stay on this disk, and AI1 describes them in words. The menu keeps what was chosen there last. |
+| `github/file-only` | `false` | The issues are filed, and nobody works on them until you say so. There is no Dual Stage then. The menu keeps what was chosen there last. |
+| `github/manual-review` | `false` | Off: the issues are filed as soon as AI1 has written the task down. On: they wait until you have read them and choose "File its issues" for that recodoo. The menu keeps what was chosen there last. |
+| `github/priority` | `"low"` | The priority that issues have unless something else is said: `"urgent"`, `"high"`, `"medium"` or `"low"`. Each recodoo starts with it, the menu can change it for one of them, and AI1 gives single issues another one when what you said calls for it. |
 | `github/label` | `"from-recodoo"` | A label for all issues that a recodoo files. `""`: none. |
 | `github/parent-min` | `3` | With this many new issues or more, a recodoo files one above them that says what they have in common. 0: never. |
 | `github/fetch-minutes` | `10` | `git fetch` before the list of branches is shown, at most every this many minutes per repository. 0: never. |

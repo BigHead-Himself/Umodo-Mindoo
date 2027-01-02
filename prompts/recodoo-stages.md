@@ -34,8 +34,10 @@ Once recodoo.md and _.recodoo are written:
    (`{{RAW}}\_.recodoo` then also names the folder: `mindoo:recodoo`.) If the command prints `error:`, tell the user what
    it says and stop. It may also print `command:` lines: the commands of the user's trigger words you listed in
    _.recodoo (see step 3), and `issue:` lines (GitHub issues Mindoo filed from its `mindoo:github`) or an
-   `issues-review:` / `issues-failed:` line (drafts not filed yet: the filed recodoo's GitHub section says what to do).
-2. Say in one or two lines what you filed (the recodoo's number, title and project).
+   `issues-review:` / `issues-failed:` line (drafts not filed yet: the filed recodoo's GitHub section says what to do),
+   and a `skipped:` line (the projects whose requests you left out: don't work on them).
+2. Say in one or two lines what you filed (the recodoo's number, title and project), and what was skipped: it can be
+   started from Mindoo, with a right-click on the recodoo.
 3. Carry the task out now, as the user's own request in this chat: follow the filed recodoo-#####.md (the
    screenshots it links are next to it, in its `screenshots` folder), working in the `cwd` it names (use full
    paths, and `cd` there in shell commands). What you read in the raw session is context too. The user's usual

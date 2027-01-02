@@ -42,6 +42,8 @@ pub struct Open {
     moments: Vec<f64>,
     /// The lanes were made with sentences instead of words.
     far: Option<bool>,
+    /// What the app is to do with it: the action's name, and its folder.
+    pub wish: Option<(&'static str, String)>,
 }
 
 fn stamp(p: Option<PathBuf>) -> Option<SystemTime> {
@@ -88,6 +90,7 @@ impl Open {
             moments: vec![],
             far: None,
             play,
+            wish: None,
             r,
         };
         o.take();
@@ -182,7 +185,7 @@ impl Open {
 
     /// While nobody has begun with it, the task can be changed.
     pub fn is_open(&self) -> bool {
-        matches!(self.r.state, State::Waits)
+        self.r.is_open()
     }
 
     pub fn edit(&mut self) {
@@ -321,6 +324,8 @@ impl Open {
         if self.task.is_empty() {
             let (title, about) = match self.r.state {
                 State::Recording => ("It is being recorded", "The task comes once it was sent."),
+                State::NoAccess => ("Waiting AI access", "No AI is currently available, so this recodoo is waiting for AI access."),
+                State::Queued => ("Queued", "No usage is left on any account. The first AI starts by itself when there is some again."),
                 State::Writing => ("The first AI is writing the task", "It is there in a few minutes."),
                 State::Failed => ("The first AI couldn't write it", "It can be run again, in the section Stages."),
                 _ => ("It has no task", ""),
@@ -384,6 +389,7 @@ impl Open {
         let filed = at("mindoo:created");
         let icon = match st {
             State::Recording => "clock",
+            State::Queued | State::NoAccess if !self.r.is_written() => st.icon(),
             State::Writing => "loader",
             State::Failed => "triangle-alert",
             _ => "check",
@@ -394,8 +400,10 @@ impl Open {
             }
             if has {
                 done(ui, &format!("A task of {} words", self.task.split_whitespace().count()));
+            } else if self.r.is_queued() {
+                show::entry(ui, "", st.text(), t.font(), t.c.text).tip(self.r.about_state());
             }
-            if daemon::can() && let Some(raw) = self.r.raw.clone() && matches!(st, State::Failed | State::Waits) && let Some(p) = daemon::program()
+            if daemon::can() && let Some(raw) = self.r.raw.clone() && (st == State::Failed || self.r.is_open()) && let Some(p) = daemon::program()
                 && ui.add(Btn::new("Run it again").icon("rotate-cw").tip("The first AI writes another recodoo out of the same recording")).clicked()
             {
                 match daemon::quiet(&p, &["process", &raw.to_string_lossy(), "--again"]).spawn() {
@@ -408,6 +416,7 @@ impl Open {
             let icon = match st {
                 State::Done => "check",
                 State::AtWork => "loader",
+                _ if self.r.is_written() => st.icon(),
                 _ => "clock",
             };
             let since = at("mindoo:ai2-since").filter(|_| st != State::Done).map(|t| super::menu::ago(t, now)).unwrap_or_default();
@@ -415,7 +424,9 @@ impl Open {
                 if let Some(w) = who(1) {
                     small(ui, &w);
                 }
-                done(ui, st.text());
+                if has || !self.r.is_queued() {
+                    show::entry(ui, "", st.text(), t.font(), t.c.text).tip(self.r.about_state());
+                }
                 for d in v["done"].as_array().into_iter().flatten() {
                     small(ui, &text(&d["about"]));
                 }
@@ -423,8 +434,11 @@ impl Open {
                     return;
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if daemon::can() && ui.add(if st == State::Waits { Btn::new("Start").icon("play").main() } else { Btn::new("Run it again").icon("rotate-cw") }.tip("In a new chat")).clicked() {
+                    if daemon::can() && ui.add(if self.r.is_open() { Btn::new("Start").icon("play").main() } else { Btn::new("Run it again").icon("rotate-cw") }.tip("In a new chat")).clicked() {
                         start(cx, &self.r);
+                    }
+                    if daemon::can() && self.r.is_queued() && ui.add(Btn::new("Don't start it by itself").icon("pause").tip("It waits until you start it")).clicked() {
+                        self.wish = Some(("unqueue", self.r.folder.to_string_lossy().into()));
                     }
                     if ui.add(Btn::new("Copy its name").icon("copy").tip("A chat that gets it takes the task over")).clicked() {
                         cx.copy(self.r.word());
@@ -440,8 +454,22 @@ impl Open {
             });
         }
         let issues = self.r.issues();
-        if !issues.is_empty() {
-            nest("circle-dot", "Issues").id("stage-issues").info(issues.len().to_string()).show(ui, |ui| {
+        let to_file = self.r.has_to_file();
+        if !issues.is_empty() || to_file {
+            nest("circle-dot", "Issues").id("stage-issues").info(if issues.is_empty() { String::new() } else { issues.len().to_string() }).show(ui, |ui| {
+                if to_file {
+                    done(ui, if st == State::Review { st.text() } else { "Some aren't filed yet" });
+                    ui.horizontal_wrapped(|ui| {
+                        let drafts = self.r.folder.join("issues.md");
+                        if drafts.is_file() && ui.add(Btn::new("Read them").icon("scan-eye").tip("The issues as they would be filed. Changes belong into the task: they are made from it")).clicked() {
+                            open(cx, &drafts.to_string_lossy());
+                        }
+                        if daemon::can() && ui.add(Btn::new("File its issues").icon("check").main().tip("They go to GitHub, made from the task as it is now")).clicked() {
+                            self.keep(true);
+                            self.wish = Some(("file-issues", self.r.folder.to_string_lossy().into()));
+                        }
+                    });
+                }
                 ui.horizontal_wrapped(|ui| {
                     for i in &issues {
                         let name = i.rsplit('/').next().filter(|n| n.parse::<u32>().is_ok()).map_or(i.clone(), |n| format!("#{n}"));
@@ -452,6 +480,16 @@ impl Open {
                 });
             });
         }
+        nest("book-marked", "Projects").id("stage-projects").show(ui, |ui| {
+            for (what, l) in [("Selected", &self.r.selected), ("Worked", &self.r.worked), ("Skipped", &self.r.skipped)] {
+                if !l.is_empty() {
+                    done(ui, &format!("{what}: {l}"));
+                }
+            }
+            if daemon::can() && !self.r.skipped.is_empty() && ui.add(Btn::new("Work on skipped projects.").icon("git-fork").tip("They become a recodoo of their own, and AI2 starts on it")).clicked() {
+                self.wish = Some(("split", self.r.folder.to_string_lossy().into()));
+            }
+        });
         let places: Vec<&Value> = v["places"].as_array().into_iter().flatten().collect();
         if !places.is_empty() {
             nest("git-branch", "Branches").id("stage-places").show(ui, |ui| {

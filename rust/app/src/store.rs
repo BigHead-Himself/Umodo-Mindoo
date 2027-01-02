@@ -11,9 +11,17 @@ pub const FILE: &str = "_.recodoo";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
     Recording,
+    /// No AI has usage left: it starts by itself when one has some again.
+    Queued,
+    /// No AI can be reached: it starts by itself when one can.
+    NoAccess,
     /// The first AI turns the recording into a task.
     Writing,
     Failed,
+    /// Somebody reads its issues before they are filed.
+    Review,
+    /// Its issues are filed, and nobody is to work on them yet.
+    Filed,
     /// For the second AI.
     #[default]
     Waits,
@@ -25,8 +33,12 @@ impl State {
     pub fn text(self) -> &'static str {
         match self {
             State::Recording => "Recording",
+            State::Queued => "Queued",
+            State::NoAccess => "Waiting AI access",
             State::Writing => "Being written",
             State::Failed => "Went wrong",
+            State::Review => "Waits for your review",
+            State::Filed => "Filed for later",
             State::Waits => "Waits for AI2",
             State::AtWork => "At work",
             State::Done => "Done",
@@ -35,8 +47,12 @@ impl State {
     pub fn icon(self) -> &'static str {
         match self {
             State::Recording => "circle-dot",
+            State::Queued => "hourglass",
+            State::NoAccess => "unplug",
             State::Writing => "pencil-line",
             State::Failed => "triangle-alert",
+            State::Review => "scan-eye",
+            State::Filed => "archive",
             State::Waits => "clock",
             State::AtWork => "hammer",
             State::Done => "check",
@@ -50,7 +66,12 @@ pub struct Reco {
     pub number: u64,
     /// The name of its folder, without the project.
     pub name: String,
-    pub project: String,
+    /// The projects that were chosen in the menu, "Auto" among them.
+    pub selected: String,
+    /// Those that the AI works on.
+    pub worked: String,
+    /// Those that something was asked for too, though they weren't selected. Nobody works on them.
+    pub skipped: String,
     pub title: String,
     pub summary: String,
     pub state: State,
@@ -76,7 +97,23 @@ fn at(v: &Value) -> i64 {
 }
 
 fn projects(v: &Value) -> String {
-    v["places"].as_array().into_iter().flatten().filter_map(|p| p["title"].as_str()).collect::<Vec<_>>().join(", ")
+    let mut l: Vec<&str> = v["places"].as_array().into_iter().flatten().filter_map(|p| p["title"].as_str()).collect();
+    // One project can have several branches.
+    let mut seen = vec![];
+    l.retain(|p| !seen.contains(p) && { seen.push(p); true });
+    l.join(", ")
+}
+
+/// What was chosen: a place without a title is one that the AI chooses, and so is none at all.
+fn selected(v: &Value) -> String {
+    let l: Vec<Value> = v["places"].as_array().cloned().unwrap_or_default();
+    let l: Vec<Value> = l.into_iter().map(|p| if p["title"].as_str().is_none_or(str::is_empty) { json!({"title": "Auto"}) } else { p }).collect();
+    if l.is_empty() { "Auto".into() } else { projects(&json!({"places": l})) }
+}
+
+/// The issues of some of its repositories wait to be read, or couldn't be filed.
+fn to_file(v: &Value) -> bool {
+    v["mindoo:github"]["repos"].as_array().into_iter().flatten().any(|g| g["status"] == "review" || g["status"] == "failed")
 }
 
 impl Reco {
@@ -90,6 +127,8 @@ impl Reco {
             match v["mindoo:status"].as_str().unwrap_or("") {
                 "recording" => State::Recording,
                 "ai1-failed" => State::Failed,
+                "queued" => State::Queued,
+                "no-access" => State::NoAccess,
                 _ => State::Writing,
             }
         } else if v["done"].as_array().is_some_and(|l| !l.is_empty()) {
@@ -97,6 +136,10 @@ impl Reco {
         } else {
             match v["mindoo:ai2"].as_str() {
                 Some("waits") => State::Waits,
+                Some("queued") => State::Queued,
+                Some("no-access") => State::NoAccess,
+                Some("review") => State::Review,
+                Some("later") => State::Filed,
                 Some(_) => State::AtWork,
                 // One AI did it all, and was done when it was filed.
                 None => State::Done,
@@ -113,7 +156,10 @@ impl Reco {
         Some(Reco {
             number: v["id"].as_str().and_then(|s| s.strip_prefix("recodoo-")?.parse().ok()).unwrap_or(0),
             name: if session { title.clone() } else { name.to_string() },
-            project: if of.is_empty() && !session { project.replace('_', ", ") } else { of },
+            selected: selected(if session { &v } else { &v["mindoo:chosen"] }),
+            // A recording is for nobody yet.
+            worked: if session { String::new() } else if of.is_empty() { project.replace('_', ", ") } else { of },
+            skipped: v["mindoo:skipped"]["projects"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect::<Vec<_>>().join(", "),
             title: if title.is_empty() { name.replace('-', " ") } else if session { title.replace('-', " ") } else { title },
             summary: text(&v["summary"]),
             state,
@@ -142,6 +188,45 @@ impl Reco {
         self.v["ai"].as_array().is_some_and(|l| l.len() > 1)
     }
 
+    /// The first AI has written it, and the second one is next.
+    pub fn is_written(&self) -> bool {
+        self.v.get("task").is_some()
+    }
+
+    /// Nobody works on it yet, so the task can still be changed.
+    pub fn is_open(&self) -> bool {
+        self.is_written() && matches!(self.state, State::Waits | State::Queued | State::NoAccess | State::Review | State::Filed)
+    }
+
+    /// Its issues, or some of them, can be filed by hand.
+    pub fn has_to_file(&self) -> bool {
+        to_file(&self.v)
+    }
+
+    /// It waits for an AI, and starts by itself.
+    pub fn is_queued(&self) -> bool {
+        matches!(self.state, State::Queued | State::NoAccess)
+    }
+
+    /// The recodoo that was made of its skipped projects.
+    pub fn split(&self) -> Option<PathBuf> {
+        Some(self.folder.with_file_name(self.v["mindoo:split"].as_str()?)).filter(|p| p.is_dir())
+    }
+
+    /// What there is to know about its state, for a tooltip. Nothing if its name says it all.
+    pub fn about_state(&self) -> String {
+        match self.state {
+            State::NoAccess => "No AI is currently available, so this recodoo is waiting for AI access.".into(),
+            State::Queued => {
+                let at = self.v["mindoo:starts-at"].as_str().and_then(read_utc).map(|t| format!(" at {}", clock(t))).unwrap_or_default();
+                format!("No usage is left on any account. This recodoo starts by itself when there is some again{at}.")
+            }
+            State::Review => "Read its issues, then choose \"File its issues\". Until then, nothing goes to GitHub.".into(),
+            State::Filed => "Its issues are filed, and nobody works on them until you start AI2.".into(),
+            _ => String::new(),
+        }
+    }
+
     pub fn issues(&self) -> Vec<String> {
         self.v["issues"].as_array().into_iter().flatten().map(text).collect()
     }
@@ -150,8 +235,9 @@ impl Reco {
     pub fn stages(&self) -> String {
         let n = match self.state {
             State::Recording => 0,
+            State::Queued | State::NoAccess if !self.is_written() => 1,
             State::Writing | State::Failed => 1,
-            State::Waits | State::AtWork => 2,
+            State::Waits | State::AtWork | State::Queued | State::NoAccess | State::Review | State::Filed => 2,
             State::Done => 3,
         };
         let all: &[&str] = if self.dual() { &["Recorded", "Task", "Done"] } else { &["Recorded", "Done"] };
@@ -189,6 +275,9 @@ impl Reco {
         self.change(|v| {
             v["mindoo:ai2"] = json!(ai2);
             v["mindoo:ai2-since"] = json!(utc_text(now));
+            if let Some(m) = v.as_object_mut() {
+                m.remove("mindoo:starts-at");
+            }
         })
     }
 }
@@ -198,6 +287,14 @@ pub fn all_of(folders: &[PathBuf]) -> Vec<Reco> {
     let mut l: Vec<Reco> = folders.iter().flat_map(|f| all(f)).collect();
     l.sort_by_key(|r| std::cmp::Reverse(r.from));
     l
+}
+
+/// "14:30", or "2027-01-05 14:30" when that isn't today.
+fn clock(at: i64) -> String {
+    let now = umodo_formats::time::Now::here();
+    let (today, t) = (now.local().date(), umodo_formats::time::Now { at, ..now }.local());
+    let c = format!("{:02}:{:02}", t.hour(), t.minute());
+    if t.date() == today { c } else { format!("{} {c}", t.date()) }
 }
 
 /// All in a folder: the finished ones, and the recordings that aren't recodoos yet.

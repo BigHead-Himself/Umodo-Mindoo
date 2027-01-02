@@ -20,7 +20,7 @@ use umodo_formats::time::utc_text;
 use umodo_formats::types::info::ViewKind;
 use umodo_formats::words::pretty;
 use umodo_sdk::explore::{Action, Bring, Did, Explorer, Explores, InfoKind, Item, ItemType, Saved, Shown};
-use umodo_sdk::parts::{scroll_y, show};
+use umodo_sdk::parts::{Btn, ends, scroll_y, show};
 use umodo_sdk::parts::play::Played;
 use umodo_sdk::run::{App, View};
 use umodo_sdk::ui::Ui;
@@ -28,8 +28,12 @@ use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manif
 
 const STATES: &[(&str, &str, &str, f32)] = &[
     ("recording", "Recording", "circle-dot", 5.0),
+    ("queued", "Queued", "hourglass", 45.0),
+    ("access", "Waiting AI access", "unplug", 20.0),
     ("writing", "Being written", "pencil-line", 45.0),
     ("failed", "Went wrong", "triangle-alert", 5.0),
+    ("review", "Your review", "scan-eye", 320.0),
+    ("filed", "Filed for later", "archive", 265.0),
     ("waits", "Waits", "clock", 45.0),
     ("work", "At work", "hammer", 210.0),
     ("done", "Done", "check", 140.0),
@@ -38,8 +42,12 @@ const STATES: &[(&str, &str, &str, f32)] = &[
 fn word(s: State) -> &'static str {
     match s {
         State::Recording => "recording",
+        State::Queued => "queued",
+        State::NoAccess => "access",
         State::Writing => "writing",
         State::Failed => "failed",
+        State::Review => "review",
+        State::Filed => "filed",
         State::Waits => "waits",
         State::AtWork => "work",
         State::Done => "done",
@@ -60,6 +68,11 @@ pub struct Mindoo {
     last: Option<Area>,
     /// The areas that only have the section Mindoo.
     menus: Vec<Area>,
+    /// The window that asks whether the selected projects are to be suggestions, and that it is on its way.
+    sure: Option<Area>,
+    asking: bool,
+    /// They are suggestions, and somebody has read what that can lead to.
+    suggest: bool,
     pub menu: Menu,
     pub widget: widget::Widget,
     /// What is dictated into a field.
@@ -75,14 +88,20 @@ pub struct Mindoo {
 /// The type of things that Mindoo has. Umodo's index knows them by it: `@recodoo` finds them everywhere.
 fn recodoos() -> ItemType {
     let infos = vec![
-        InfoKind::choice("status", "Status", "circle-dot", STATES).edit().filter().wide(120.0),
-        InfoKind::text("project", "Project", "book-marked").filter().wide(120.0),
+        InfoKind::choice("status", "Status", "circle-dot", STATES).edit().filter().wide(165.0),
+        InfoKind::text("project", "Selected Projects", "book-marked").filter().wide(130.0).about("What was selected in the menu. Auto: the AI was to find out which project it is"),
+        InfoKind::text("worked", "Worked Projects", "hammer").filter().wide(130.0).about("The projects that the AI works on"),
+        InfoKind::text("skipped", "Skipped Projects", "circle-slash").filter().wide(130.0).about("Something was asked for in these too, but they weren't selected. A right-click starts a recodoo for them"),
         InfoKind::new("date", "Date", "calendar", Shown::Time),
         InfoKind::new("long", "Length", "timer", Shown::Duration),
         InfoKind::text("stages", "Stages", "list-checks").wide(210.0),
         InfoKind::text("about", "What it is about", "align-left").wide(320.0),
         InfoKind::text("ai", "AIs", "cpu").wide(160.0).unseen(),
         InfoKind::new("issues", "Issues", "circle-dot", Shown::Number(String::new())).unseen(),
+        InfoKind::new("to-file", "Issues to file", "scan-eye", Shown::Flag).unseen().about("Its issues, or some of them, aren't filed yet"),
+        InfoKind::new("starts", "Starts by itself", "hourglass", Shown::Flag).unseen().about("AI2 starts as soon as an AI can be used again"),
+        // The Explorer says it where the mouse is.
+        InfoKind::text("tip", "What it waits for", "hourglass").unseen(),
     ];
     ItemType::new("recodoo", "Recodoos", "bot", "Umodo", infos)
         .about("Tasks that were spoken and shown, for an AI to carry out")
@@ -91,6 +110,9 @@ fn recodoos() -> ItemType {
         .files()
         .actions(vec![
             Action::new("start-ai2", "play", "Start AI2", "Ctrl+Enter"),
+            Action::new("unqueue", "pause", "Don't start it by itself", "").only(&["starts:*"]),
+            Action::new("file-issues", "circle-dot", "File its issues", "").only(&["to-file:*"]),
+            Action::new("split", "git-fork", "Work on skipped projects.", "").only(&["skipped:*"]),
             Action::new("copy-name", "copy", "Copy its name for a chat", ""),
             Action::new("done", "check", "Done", ""),
             Action::new("show", "folder-search", "Show on disk", "").line(),
@@ -100,26 +122,37 @@ fn recodoos() -> ItemType {
 
 fn seeks() -> Vec<Saved> {
     vec![
-        Saved::new("Recodoos", "table", ViewKind::Table, "@recodoo", "status;project;date;long;stages;about").sort("-date").about("All of them, the newest first"),
-        Saved::new("Waiting", "clock", ViewKind::Table, "@recodoo status:waits", "project;date;long;about").sort("date").about("Those that wait for AI2, the oldest first"),
-        Saved::new("By Status", "square-kanban", ViewKind::Board, "@recodoo", "project;date;long").group("status").sort("-date").about("How far each of them is"),
-        Saved::new("By Project", "book-marked", ViewKind::Table, "@recodoo", "status;date;long;about").group("project").sort("-date").about("What is said about what"),
+        Saved::new("Recodoos", "table", ViewKind::Table, "@recodoo", "status;project;worked;skipped;date;long;stages;about").sort("-date").about("All of them, the newest first"),
+        Saved::new("Waiting", "clock", ViewKind::Table, "@recodoo status:waits", "worked;skipped;date;long;about").sort("date").about("Those that wait for AI2, the oldest first"),
+        Saved::new("By Status", "square-kanban", ViewKind::Board, "@recodoo", "worked;date;long").group("status").sort("-date").about("How far each of them is"),
+        Saved::new("By Project", "book-marked", ViewKind::Table, "@recodoo", "status;date;long;about").group("worked").sort("-date").about("What is said about what"),
     ]
 }
+
+const WARNING: &str = "AI could end up working on projects that you didn't intend it to. You must trust the AI's judgement.";
 
 fn item(r: &Reco) -> Item {
     let ai = r.v["ai"].as_array().into_iter().flatten().filter_map(|a| Some(format!("{} {}", pretty(a["model"].as_str()?), a["effort"].as_str().unwrap_or("")))).collect::<Vec<_>>().join(", ");
     let mut i = Item::new("recodoo", r.folder.to_string_lossy(), &r.title, r.state.icon())
         .info("status", word(r.state))
-        .info("project", json!(r.project))
+        .info("project", json!(r.selected))
+        .info("worked", json!(r.worked))
+        .info("skipped", json!(r.skipped))
         .info("date", json!(utc_text(r.from)))
         .info("long", json!(r.length() as f64 / 1e6))
         .info("stages", json!(r.stages()))
         .info("about", json!(r.summary))
         .info("ai", json!(ai))
+        .info("tip", r.about_state())
         .dim(r.state == State::Done);
     if !r.issues().is_empty() {
         i = i.info("issues", json!(r.issues().len()));
+    }
+    if r.has_to_file() {
+        i = i.info("to-file", true);
+    }
+    if r.is_queued() && r.is_written() {
+        i = i.info("starts", true);
     }
     i.hue = STATES.iter().find(|s| s.0 == word(r.state)).map(|s| s.3);
     i
@@ -135,6 +168,9 @@ pub fn app() -> Box<dyn App> {
         open: BTreeMap::new(),
         last: None,
         menus: vec![],
+        sure: None,
+        asking: false,
+        suggest: false,
         menu: Menu::default(),
         widget: Default::default(),
         dictation: None,
@@ -176,11 +212,86 @@ impl Mindoo {
         self.all.as_deref().unwrap_or_default()
     }
 
+    fn turn(cx: &mut Cx, on: bool) {
+        if let Err(e) = cx.call("set", json!({"name": "suggestions", "value": on})) {
+            cx.toast("triangle-alert", e);
+        }
+    }
+
+    /// "Selected projects are suggestions." only counts once somebody has read the warning. Umodo's settings can't ask, so it is
+    /// off again until that was answered here.
+    fn suggestions(&mut self, cx: &mut Cx) {
+        let on = cx.call("setting", json!({"name": "suggestions"})).is_ok_and(|v| v == true);
+        let sure = cx.own().join("suggestions-confirmed");
+        if on && !sure.exists() {
+            Self::turn(cx, false);
+            if !self.asking {
+                self.asking = true;
+                cx.open("suggestions", How::PopUp, None, json!({"at": "mouse"}));
+            }
+        } else if !on && sure.exists() {
+            let _ = std::fs::remove_file(&sure);
+        }
+        if std::mem::replace(&mut self.suggest, on && sure.exists()) != self.suggest {
+            cx.beat();
+        }
+    }
+
+    /// The warning, and the answer to it.
+    fn ask(&mut self, ui: &mut Ui, cx: &mut Cx, a: Area) {
+        ui.strong_ent("triangle-alert", "Selected projects are suggestions.");
+        ui.label(format!("Warning: {WARNING}"));
+        ui.add_space(8.0);
+        let (no, yes) = ends(ui, |ui| ui.add(Btn::new("Leave it off")).clicked(), |ui| ui.add(Btn::new("Turn it on").icon("check").main()).clicked());
+        if yes {
+            let _ = std::fs::create_dir_all(cx.own());
+            match std::fs::write(cx.own().join("suggestions-confirmed"), "") {
+                Ok(()) => {
+                    Self::turn(cx, true);
+                    self.suggestions(cx);
+                }
+                Err(e) => cx.toast("triangle-alert", e.to_string()),
+            }
+        }
+        if yes || no {
+            cx.say(Say::Close(a));
+        }
+    }
+
+    /// Has the program that records do something with one.
+    fn have(&mut self, cx: &mut Cx, args: &[&str], id: &str, icon: &str, says: &str) {
+        let Some(p) = daemon::program() else {
+            return cx.toast("triangle-alert", "That is only there on Windows so far, with the program that records");
+        };
+        let all: Vec<&str> = args[..1].iter().copied().chain([id]).chain(args[1..].iter().copied()).collect();
+        match daemon::quiet(&p, &all).spawn() {
+            Ok(_) => cx.toast(icon, says),
+            Err(e) => cx.toast("triangle-alert", e.to_string()),
+        }
+        self.read = None;
+    }
+
+    fn wish(&mut self, cx: &mut Cx, n: &str, id: &str) {
+        match n {
+            "file-issues" => self.have(cx, &["file"], id, "circle-dot", "Its issues are being filed"),
+            "unqueue" => self.have(cx, &["ai2", "--unqueue"], id, "pause", "It waits until you start it"),
+            // Nobody does the same twice: what was made of them already opens.
+            _ => match self.all().iter().find(|r| r.folder.to_string_lossy() == id).and_then(Reco::split) {
+                Some(p) => {
+                    cx.open("recodoo", How::Tab, None, json!({"path": p.to_string_lossy()}));
+                    cx.toast("git-fork", "The recodoo of its skipped projects is there already");
+                }
+                None => self.have(cx, &["split"], id, "git-fork", "Its skipped projects become a recodoo of their own, and AI2 starts on it"),
+            },
+        }
+    }
+
     fn waits(&self) -> Vec<Reco> {
         self.all().iter().rev().filter(|r| r.state == State::Waits).cloned().collect()
     }
 
-    fn settings(&mut self, cx: &Cx) {
+    fn settings(&mut self, cx: &mut Cx) {
+        self.suggestions(cx);
         let on = |with: Value| cx.call("setting", with).is_ok_and(|v| v == true);
         (self.ready, self.first) = (on(json!({"name": "ready"})), on(json!({"app": "umodo", "name": "hotkeys-on"})));
     }
@@ -269,6 +380,7 @@ impl Mindoo {
                 cx.toast("copy", "Paste it into a chat, and it takes the task over");
             }
             "done" => l.iter().for_each(|i| self.change(cx, &i.id, |r, _| r.set_done(r.state != State::Done, "Said by hand"))),
+            "file-issues" | "unqueue" | "split" => l.iter().for_each(|i| self.wish(cx, n, &i.id)),
             "show" => l.iter().for_each(|i| reco::open(cx, &i.id)),
             "delete" => {
                 for i in l {
@@ -357,12 +469,16 @@ impl App for Mindoo {
                     .panel(Panel::at(Edge::Bottom).with(Division::bar("strip"))),
                 AreaKind::new("menu", "Mindoo", "mic", "The menu, in a window of its own").hidden().sized(360.0, 560.0),
                 AreaKind::new("widget", "Mindoo", "mic", "What is recorded now, above all windows").hidden(),
+                AreaKind::new("suggestions", "Selected projects are suggestions.", "triangle-alert", "What that can lead to").hidden().sized(380.0, 190.0),
             ],
             sections,
             commands,
             contexts,
             types: vec![recodoos()],
-            settings: vec![Setting::new("Recording", "ready", "Ready at once", "The program that records starts with Umodo, so that its hotkeys don't have to wait for it", SetBy::Switch, true)],
+            settings: vec![
+                Setting::new("Recording", "ready", "Ready at once", "The program that records starts with Umodo, so that its hotkeys don't have to wait for it", SetBy::Switch, true),
+                Setting::new("Recodoos", "suggestions", "Selected projects are suggestions.", "Allow AI to work on projects other than the selected ones, if you mention them in the recodoo.", SetBy::Switch, false),
+            ],
             tips: vec![
                 "A click on a sentence of a task goes to the moment where it was said.".into(),
                 "A recodoo's name in any chat makes it take the task over.".into(),
@@ -399,7 +515,10 @@ impl App for Mindoo {
             // The program has come, or is gone.
             "helper" => self.menu.link(with["there"] == true),
             "now" => self.menu.told(with),
-            "chosen" => self.menu.chosen(with),
+            "chosen" => {
+                self.menu.chosen(with);
+                cx.beat();
+            }
             "settings" => {
                 let was = self.ready;
                 self.settings(cx);
@@ -415,6 +534,7 @@ impl App for Mindoo {
     fn open(&mut self, cx: &mut Cx, a: Area, kind: &str, state: &Value) {
         match kind {
             "menu" => self.menus.push(a),
+            "suggestions" => self.sure = Some(a),
             "recodoo" => match Open::new(state) {
                 Some(o) => {
                     cx.title(a, o.r.title.clone(), "bot");
@@ -431,6 +551,9 @@ impl App for Mindoo {
             o.keep(true);
         }
         self.menus.retain(|m| *m != a);
+        if self.sure == Some(a) {
+            (self.sure, self.asking) = (None, false);
+        }
         self.ex.close(a);
     }
 
@@ -443,6 +566,7 @@ impl App for Mindoo {
     fn beat(&mut self, cx: &mut Cx) -> Option<f64> {
         self.menu.quick = self.dictation.is_some();
         self.menu.look(cx);
+        self.menu.suggest(self.suggest);
         let n = self.menu.now;
         if let Some(d) = &mut self.dictation
             && !d.goes_on(cx, &n)
@@ -460,7 +584,7 @@ impl App for Mindoo {
             if wanted {
                 self.look(cx);
             }
-            return if self.dictation.is_some() { Some(0.5) } else { wanted.then_some(2.1) };
+            return if self.dictation.is_some() || self.menu.has_news() { Some(0.5) } else { wanted.then_some(2.1) };
         }
         self.look(cx);
         if let Some(m) = n.mode.filter(|_| n.phase != Phase::Idle) {
@@ -518,6 +642,9 @@ impl App for Mindoo {
             }
             return self.section(ui, cx);
         }
+        if v.kind == "suggestions" {
+            return self.ask(ui, cx, a);
+        }
         if v.kind == "recodoo" {
             let Some(o) = self.open.get_mut(&a) else {
                 return show::nothing(ui, "triangle-alert", "It can't be opened", "Its folder is gone, or it holds no recodoo.");
@@ -525,7 +652,11 @@ impl App for Mindoo {
             if v.focus {
                 self.last = Some(a);
             }
-            return reco::view(o, ui, cx, v);
+            reco::view(o, ui, cx, v);
+            if let Some((n, id)) = o.wish.take() {
+                self.wish(cx, n, &id);
+            }
+            return;
         }
         self.ex.view(ui, v);
         for (area, d) in self.ex.did() {
@@ -568,6 +699,10 @@ impl App for Mindoo {
             "cancel" => self.menu.cancel(),
             "pause" => self.menu.send(cmd::PAUSE),
             "ai2" => {
+                if self.menu.c.only_files() {
+                    cx.toast("archive", "File only is on: the issues are filed, and nobody works on them yet");
+                    return true;
+                }
                 self.menu.c.ai2 = !self.menu.c.ai2;
                 self.menu.hand_over();
                 cx.toast("fast-forward", if self.menu.c.ai2 { "AI2 starts at once" } else { "AI2 waits until you start it" });
