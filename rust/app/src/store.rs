@@ -1,5 +1,6 @@
 //! Recodoos as they lie in their folders (`formats/recodoo.md`, and `formats/kinds.md` for the tracks of a recording).
 
+use crate::daemon;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use umodo_formats::time::{read_utc, utc_text};
@@ -166,6 +167,8 @@ impl Reco {
         if let Some(r) = Reco::read(&self.folder) {
             *self = r;
         }
+        // The program that records says how many wait for AI2.
+        daemon::ask(daemon::cmd::LOOK);
         Ok(())
     }
 

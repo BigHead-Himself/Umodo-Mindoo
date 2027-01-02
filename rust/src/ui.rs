@@ -4,12 +4,14 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use serde_json::json;
 use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell as S;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
@@ -19,10 +21,14 @@ use crate::menuwin::{self, MenuWin, Mouse};
 use crate::modes::Mode;
 use crate::shared::{Action, SharedRef};
 use crate::tooltip::Tooltip;
-use crate::{config, umodo, util, win};
+use crate::{config, handover, umodo, util, win};
 
 const WM_TRAY: u32 = 0x8533;
+/// A text that is handed to the window (`win::hand`): the file that says where Umodo's door is.
+pub const DOOR: usize = 37;
 const TIMER_MS: u32 = 33;
+/// While nothing runs and Umodo shows it all. What begins is said at once (`WM_REFRESH`).
+const REST_MS: u32 = 250;
 
 pub fn class() -> &'static str {
     if config::test() { "S2T_Daemon_Test" } else { "S2T_Daemon" }
@@ -68,6 +74,16 @@ unsafe extern "system" fn main_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, 
         WM_CMD if wparam == 34 => return crate::umodo::state(lparam == 1),
         WM_CMD => push(Ev::Cmd(wparam as u32, lparam)),
         WM_REFRESH => push(Ev::Refresh),
+        W::WM_COPYDATA if lparam != 0 => {
+            let d = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+            if d.dwData != DOOR || d.lpData.is_null() {
+                return 0;
+            }
+            let b = unsafe { std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize) };
+            let Ok(file) = std::str::from_utf8(b) else { return 0 };
+            umodo::join(Path::new(file));
+            return 1;
+        }
         W::WM_TIMER => push(Ev::Timer),
         WM_TRAY => push(Ev::Tray((lparam & 0xFFFF) as u32)),
         W::WM_CLOSE => push(Ev::Close),
@@ -87,8 +103,11 @@ struct Ui {
     flash_until: Option<Instant>,
     tray: bool,
     balloon_open: Option<String>,
-    /// What Umodo was told for the line in the corner.
+    /// What Umodo was told for the line in the corner, and which one that was.
     told: Option<String>,
+    link: u64,
+    /// It looks around less often.
+    rests: bool,
 }
 
 impl Ui {
@@ -115,6 +134,28 @@ impl Ui {
             }
             Ev::Cmd(44, _) => {
                 let _ = self.tx.send(Action::Dictate);
+            }
+            Ev::Cmd(38, _) => handover::refresh(std::time::Duration::ZERO),
+            // Umodo's hotkeys: they start one, or send the one that runs.
+            Ev::Cmd(c @ 51..=53, _) => {
+                let _ = if self.shared.lock().unwrap().run.mode.is_some() {
+                    self.tx.send(Action::Send)
+                } else {
+                    let mode = [Mode::Tidy, Mode::Marko, Mode::Reco][c as usize - 51];
+                    self.menu.choose(mode);
+                    self.tx.send(Action::Start { mode, by_key: false, fg: win::foreground() })
+                };
+            }
+            // "AI2 at once": during a recodoo as AutoHotkey's, and otherwise for the next one.
+            Ev::Cmd(54, _) => {
+                let runs = self.shared.lock().unwrap().run.mode == Some(Mode::Reco);
+                if runs {
+                    let _ = self.tx.send(Action::Cmd(15, 0));
+                } else {
+                    let text = if self.menu.turn_ai2() { "🧠⚡ recodoo: AI2 starts at once" } else { "🧠 recodoo: AI2 waits until you start it" };
+                    self.shared.lock().unwrap().flash(text, 2.0);
+                    self.refresh();
+                }
             }
             Ev::Cmd(c, ahk) => {
                 let _ = self.tx.send(Action::Cmd(c, ahk));
@@ -161,7 +202,12 @@ impl Ui {
         for c in cmds {
             self.menu.command(c);
         }
-        if umodo::there() {
+        let there = umodo::there();
+        let rests = there && self.shared.lock().unwrap().run.mode.is_none();
+        if std::mem::replace(&mut self.rests, rests) != rests {
+            unsafe { W::SetTimer(self.hwnd, 1, if rests { REST_MS } else { TIMER_MS }, None) };
+        }
+        if there {
             return self.tell(flashes, balloons, corner);
         }
         self.told = None;
@@ -202,6 +248,11 @@ impl Ui {
         }
         for (title, text, open) in notes {
             umodo::tell(json!({"kind": "note", "title": title, "text": text, "open": open}));
+        }
+        // Another Umodo hasn't heard of it yet.
+        let by = umodo::shown_by();
+        if std::mem::replace(&mut self.link, by) != by {
+            self.told = None;
         }
         if corner != self.told {
             umodo::tell(json!({"kind": "corner", "text": corner}));
@@ -259,6 +310,7 @@ pub fn create_window() -> isize {
     unsafe {
         // Let AutoHotkey's posts through whatever the integrity levels.
         W::ChangeWindowMessageFilterEx(hwnd, WM_CMD, W::MSGFLT_ALLOW, null_mut());
+        W::ChangeWindowMessageFilterEx(hwnd, W::WM_COPYDATA, W::MSGFLT_ALLOW, null_mut());
         W::SetTimer(hwnd, 1, TIMER_MS, None);
     }
     hwnd as isize
@@ -267,7 +319,6 @@ pub fn create_window() -> isize {
 /// The message loop until quit.
 pub fn run(hwnd: isize, tx: Sender<Action>, shared: SharedRef) {
     let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
-    crate::umodo::share(shared.clone());
     let mut menu = MenuWin::new(tx.clone(), shared.clone());
     // What was chosen in Umodo while this didn't run.
     let wanted = crate::umodo::wanted();
@@ -285,6 +336,8 @@ pub fn run(hwnd: isize, tx: Sender<Action>, shared: SharedRef) {
         tray: false,
         balloon_open: None,
         told: None,
+        link: 0,
+        rests: false,
     };
     let mut msg: W::MSG = unsafe { std::mem::zeroed() };
     'outer: loop {

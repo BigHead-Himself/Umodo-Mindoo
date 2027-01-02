@@ -1,7 +1,8 @@
 //! Mindoo: tidydoo, markodoo and recodoo (see ..\..\README.md and ..\PLAN.md).
 //!
-//! mindoo.exe [--test] [--ahk <AutoHotkey window>] [--cmd <command>]   the daemon (one instance; a second start
-//!                                                                     hands its command to the first)
+//! mindoo.exe [--test] [--ahk <AutoHotkey window>] [--cmd <command>] [--umodo <file>]
+//!                                                                     the daemon (one instance; a second start hands
+//!                                                                     its command, or the way to Umodo, to the first)
 //! mindoo.exe hold <pid> <stop file> [max s]                           holds Space in a chat's console
 //! mindoo.exe shot <folder>                                            the menu's pictures as PNGs (to check)
 //! mindoo.exe capture <session folder>                                 a recodoo session's capture (until <folder>\stop)
@@ -73,12 +74,17 @@ fn main() {
 fn daemon(args: &[String]) -> i32 {
     let mut cmd = 0u32;
     let mut ahk = 0isize;
+    let mut door: Option<std::path::PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--test" => config::set_test(true),
             "--cmd" if i + 1 < args.len() => {
                 cmd = args[i + 1].parse().unwrap_or(0);
+                i += 1;
+            }
+            "--umodo" if i + 1 < args.len() => {
+                door = Some(args[i + 1].clone().into());
                 i += 1;
             }
             "--ahk" if i + 1 < args.len() => {
@@ -97,6 +103,10 @@ fn daemon(args: &[String]) -> i32 {
         for _ in 0..40 {
             let h = win::find_window(ui::class());
             if h != 0 {
+                if let Some(d) = &door {
+                    // One from before that takes nothing of the kind: Umodo's app goes on asking it how it is.
+                    return !win::hand(h, ui::DOOR, &d.to_string_lossy()) as i32;
+                }
                 win::post(h, controller::WM_CMD, cmd as usize, ahk);
                 return 0;
             }
@@ -117,6 +127,7 @@ fn daemon(args: &[String]) -> i32 {
     }));
     util::log(&format!("daemon started (pid {}, rust{})", std::process::id(), if config::test() { ", test" } else { "" }));
     let shared = Arc::new(Mutex::new(shared::Shared::default()));
+    umodo::share(shared.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     let hwnd = ui::create_window();
     escspace::start(hwnd);
@@ -125,7 +136,11 @@ fn daemon(args: &[String]) -> i32 {
     if cmd != 0 {
         win::post(hwnd, controller::WM_CMD, cmd as usize, ahk);
     }
+    if let Some(d) = &door {
+        umodo::join(d);
+    }
     ui::run(hwnd, tx, shared);
+    umodo::part();
     let _ = worker.join();
     util::log("daemon stopped");
     unsafe { F::CloseHandle(mutex) };

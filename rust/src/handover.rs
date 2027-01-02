@@ -35,8 +35,17 @@ pub fn mark(folder: &Path, state: &str) -> bool {
     let Some(mut m) = files::recodoo(folder) else { return false };
     m["ai2"] = state.into();
     m["ai2_since"] = files::now();
-    files::set_recodoo(folder, &m).is_ok()
+    let ok = files::set_recodoo(folder, &m).is_ok();
+    if ok && !cfg!(test) {
+        // The daemon, which is mostly another process, looks at them again.
+        let class = if win::file_name(&config::state()) == "state-test" { "S2T_Daemon_Test" } else { "S2T_Daemon" };
+        win::post(win::find_window(class), crate::controller::WM_CMD, LOOK, 0);
+    }
+    ok
 }
+
+/// The command on the daemon's window that reads again which recodoos wait.
+pub const LOOK: usize = 38;
 
 // --- the ones that wait -----------------------------------------------------------------------------------------------
 
@@ -68,7 +77,8 @@ pub fn scan(base: &Path) -> Vec<Waiting> {
     let mut all: Vec<Waiting> = folders(base)
         .into_iter()
         .filter_map(|folder| {
-            let m = files::recodoo(&folder).filter(|m| m["ai2"] == WAITS)?;
+            // Somebody can also have said by hand, in Umodo, that it is done.
+            let m = files::recodoo(&folder).filter(|m| m["ai2"] == WAITS && m["=done"].as_array().is_none_or(|l| l.is_empty()))?;
             let own = win::file_name(&folder);
             let (project, name) = own.split_once("__")?;
             Some(Waiting {
@@ -93,23 +103,64 @@ static LAUNCHED: Mutex<Vec<(PathBuf, Instant)>> = Mutex::new(Vec::new());
 /// Longer than AI2's launcher waits for the keyboard to rest (ai2.rs): one that didn't start is in the list again after it.
 const LAUNCH: Duration = Duration::from_secs(150);
 
+/// Folders with recodoos besides the one of the settings: those of the Umodos that this program is linked with.
+static ALSO: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Recodoos can lie there too.
+pub fn also(folder: &Path) {
+    let mut l = ALSO.lock().unwrap();
+    if folder != base() && !l.iter().any(|f| f == folder) {
+        l.push(folder.into());
+        drop(l);
+        refresh(Duration::ZERO);
+    }
+}
+
 /// Reads the list again in the background, when it is older than this.
 pub fn refresh(older: Duration) {
-    if LIST.lock().unwrap().0.is_some_and(|t| t.elapsed() < older) || BUSY.swap(true, Ordering::AcqRel) {
+    /// Something is different since it was begun to be read.
+    static MORE: AtomicBool = AtomicBool::new(false);
+    // Tests leave alone what there really is.
+    if cfg!(test) || LIST.lock().unwrap().0.is_some_and(|t| t.elapsed() < older) {
+        return;
+    }
+    if older.is_zero() {
+        MORE.store(true, Ordering::SeqCst);
+    }
+    if BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| {
-        let list = scan(&base());
+        MORE.store(false, Ordering::SeqCst);
+        let mut list = scan(&base());
+        let also = ALSO.lock().unwrap().clone();
+        if !also.is_empty() {
+            list.extend(also.iter().flat_map(|f| scan(f)));
+            list.sort_by_key(|w| std::cmp::Reverse(w.number));
+        }
         *LIST.lock().unwrap() = (Some(Instant::now()), list);
-        BUSY.store(false, Ordering::Release);
+        BUSY.store(false, Ordering::SeqCst);
+        if MORE.swap(false, Ordering::SeqCst) {
+            refresh(Duration::ZERO);
+        }
     });
+}
+
+fn those<T>(f: impl FnOnce(&mut dyn Iterator<Item = &Waiting>) -> T) -> T {
+    let mut launched = LAUNCHED.lock().unwrap();
+    launched.retain(|l| l.1.elapsed() < LAUNCH);
+    f(&mut LIST.lock().unwrap().1.iter().filter(|w| launched.iter().all(|l| l.0 != w.folder)))
 }
 
 /// The list as it was read last.
 pub fn waiting() -> Vec<Waiting> {
-    let mut launched = LAUNCHED.lock().unwrap();
-    launched.retain(|l| l.1.elapsed() < LAUNCH);
-    LIST.lock().unwrap().1.iter().filter(|w| launched.iter().all(|l| l.0 != w.folder)).cloned().collect()
+    those(|l| l.cloned().collect())
+}
+
+/// How many there are in it for somebody who keeps some there: not those of others.
+pub fn count(home: Option<&Path>) -> usize {
+    let others: Vec<PathBuf> = ALSO.lock().unwrap().iter().filter(|f| Some(&***f) != home).cloned().collect();
+    those(|l| l.filter(|w| !others.iter().any(|o| w.folder.starts_with(o))).count())
 }
 
 /// AI2 on one of them, as start-ai2.cmd does it.
@@ -304,6 +355,10 @@ mod tests {
         assert_eq!(told(&old).unwrap(), format!("task: {}\n", old.join("recodoo-00001.md").display()));
         assert!(mark(&a, TAKEN) && told(&a).unwrap().contains("\nalready: taken 20"));
         assert_eq!(scan(&base).len(), 1);
+        // Said to be done in Umodo, without an AI2.
+        let text = std::fs::read_to_string(c.join("_.recodoo")).unwrap();
+        std::fs::write(c.join("_.recodoo"), text.replacen('{', "{\"done\": [{\"about\": \"Said by hand\"}],", 1)).unwrap();
+        assert!(files::recodoo(&c).unwrap()["ai2"] == WAITS && scan(&base).is_empty());
         mark(&c, STARTED);
         assert_eq!(find(&base, "corners").len(), 2, "none of them waits any more");
         std::fs::remove_dir_all(&base).unwrap();

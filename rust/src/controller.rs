@@ -713,6 +713,8 @@ impl Controller {
     fn view(&mut self) {
         let corner = self.reco.indicator();
         let mut sh = self.shared.lock().unwrap();
+        let was = (sh.run.mode, sh.run.phase);
+        let mut other = sh.corner != corner;
         sh.corner = corner;
         if let Some(d) = &self.dict {
             sh.run.mode = Some(d.mode);
@@ -731,6 +733,11 @@ impl Controller {
             sh.run.rec_start = v.rec_start;
             sh.run.paused_total = v.paused_total;
             sh.run.paused_since = v.paused_since;
+        }
+        other |= was != (sh.run.mode, sh.run.phase);
+        drop(sh);
+        if other {
+            self.refresh();
         }
     }
 

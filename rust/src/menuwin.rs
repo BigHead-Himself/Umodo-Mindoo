@@ -697,6 +697,21 @@ impl MenuWin {
         }
     }
 
+    /// The next recording is to be one of these.
+    pub fn choose(&mut self, mode: Mode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.save();
+            self.publish();
+        }
+    }
+
+    /// "AI2 at once" on or off. How it is now.
+    pub fn turn_ai2(&mut self) -> bool {
+        self.set_ai2(!self.ai2);
+        self.ai2
+    }
+
     fn set_ai2(&mut self, on: bool) {
         self.ai2 = on;
         self.save();

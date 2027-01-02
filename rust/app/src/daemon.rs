@@ -1,10 +1,15 @@
 //! The program that records (`mindoo.exe`, Windows only so far): what it does now, what is chosen in it, and commands for it.
 //! It runs on its own, so that a recording never depends on a window. `../src/umodo.rs` is its side.
+//!
+//! Umodo starts it (`words`), and both are linked from then on: it says by itself when something is different, and takes the
+//! commands that work from everywhere without this app. Without that, if Umodo or the program is an older one, it is asked again
+//! and again how it is.
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+use umodo_sdk::Services;
 
 /// Tests leave a program that runs alone.
 pub static OFF: AtomicBool = AtomicBool::new(false);
@@ -28,6 +33,8 @@ pub mod cmd {
     pub const STATE: usize = 34;
     pub const TAKE: usize = 35;
     pub const SAY: usize = 36;
+    /// Something about a recodoo is different: it looks again which ones wait for AI2.
+    pub const LOOK: usize = 38;
     /// And 42 for a markodoo, 43 for a recodoo.
     pub const START: usize = 41;
     /// A tidydoo whose text comes here (`told`), and doesn't go to the clipboard.
@@ -59,12 +66,26 @@ pub struct Now {
     pub level: f32,
     pub waits: usize,
     pub seconds: usize,
+    /// Another Umodo shows the small widget.
+    pub elsewhere: bool,
 }
 
 impl Now {
     pub fn read(n: usize) -> Now {
         let phase = [Phase::Idle, Phase::Starting, Phase::Recording, Phase::Paused][n >> 3 & 3];
-        Now { there: true, old: n & 1 == 0, mode: (n >> 1 & 3).checked_sub(1), phase, menu: n >> 5 & 1 == 1, level: (n >> 8 & 255) as f32 / 255.0, waits: n >> 16 & 255, seconds: n >> 24 }
+        Now { there: true, old: n & 1 == 0, mode: (n >> 1 & 3).checked_sub(1), phase, menu: n >> 5 & 1 == 1, level: (n >> 8 & 255) as f32 / 255.0, waits: n >> 16 & 255, seconds: n >> 24, elsewhere: false }
+    }
+
+    /// As it says it by itself.
+    pub fn told(v: &Value) -> Now {
+        let n = |k: &str| v[k].as_u64().unwrap_or(0) as usize;
+        let phase = match v["phase"].as_str() {
+            Some("starting") => Phase::Starting,
+            Some("recording") => Phase::Recording,
+            Some("paused") => Phase::Paused,
+            _ => Phase::Idle,
+        };
+        Now { there: true, mode: MODES.iter().position(|m| v["mode"] == m.0), phase, level: v["level"].as_f64().unwrap_or(0.0) as f32, waits: n("waits"), seconds: n("seconds"), elsewhere: v["shows"] == false, ..Default::default() }
     }
 }
 
@@ -93,6 +114,11 @@ mod sys {
         let class: Vec<u16> = if super::test() { "S2T_Daemon_Test\0" } else { "S2T_Daemon\0" }.encode_utf16().collect();
         let w = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
         (!w.is_null()).then_some(w)
+    }
+
+    /// Another number for each time that the program was started. 0: it doesn't run.
+    pub fn number() -> isize {
+        window().map_or(0, |w| w as isize)
     }
 
     pub fn ask(what: usize, with: isize) -> Option<usize> {
@@ -138,6 +164,9 @@ mod sys {
         None
     }
     pub fn listen(_: impl Fn() + Send + 'static) {}
+    pub fn number() -> isize {
+        0
+    }
     pub fn exe() -> Option<std::path::PathBuf> {
         None
     }
@@ -190,14 +219,26 @@ pub fn recorded() -> Option<bool> {
     ask(cmd::RECORDED).filter(|a| a & 1 != 0).map(|a| a & 2 != 0).or_else(kept)
 }
 
+/// The one that came with this app.
+fn beside() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("mindoo/bin/mindoo.exe"))).filter(|p| p.is_file())
+}
+
 /// The program: the one that runs, the one that came with this app, or an installed one.
 pub fn program() -> Option<PathBuf> {
     if !can() {
         return None;
     }
-    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("mindoo/bin/mindoo.exe")));
     let installed = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Umodo/Mindoo/bin/mindoo.exe"));
-    sys::exe().into_iter().chain(beside).chain(installed).find(|p| p.is_file())
+    sys::exe().into_iter().chain(beside()).chain(installed).find(|p| p.is_file())
+}
+
+/// What Umodo starts it with, so that both are linked. One that runs already is told where Umodo is, and the new one ends. Nothing:
+/// there is no such program.
+pub fn words() -> Vec<String> {
+    let Some(p) = Some(()).filter(|_| can()).and_then(|_| beside().or_else(program)) else { return vec![] };
+    let p = p.to_string_lossy().into_owned();
+    [Some(p.as_str()), test().then_some("--test"), Some("--umodo"), Some("{door}")].into_iter().flatten().map(str::to_string).collect()
 }
 
 /// Its folder for what it only keeps for itself.
@@ -209,16 +250,29 @@ fn state() -> Option<PathBuf> {
     Some(keeps.join(if test() { "state-test" } else { "state" }))
 }
 
-/// Starts it if it doesn't run, and waits until it answers.
-fn up() -> Result<(), String> {
+/// An Umodo that can start the program, and isn't linked with it yet.
+pub type Starts = Option<Arc<dyn Services>>;
+
+/// Starts it if it doesn't run, and waits until it answers. One that runs is linked with Umodo if it can be.
+fn up(umodo: Starts) -> Result<(), String> {
+    /// The one that was told last where Umodo is. An older one can't make anything of it.
+    static KNOWS: AtomicIsize = AtomicIsize::new(0);
     if !can() {
         return Err("Recording is only there on Windows so far".into());
     }
+    let start = |u: &Arc<dyn Services>| u.call("helper", json!({"starts": words()}));
     if ask(cmd::HELLO).is_some() {
+        let n = sys::number();
+        if let Some(u) = umodo.filter(|_| KNOWS.swap(n, Ordering::Relaxed) != n) {
+            let _ = start(&u);
+        }
         return Ok(());
     }
     let p = program().ok_or("The program that records isn't installed")?;
-    quiet(&p, if test() { &["--test"] } else { &[] }).spawn().map_err(|e| format!("The program that records can't be started: {e}"))?;
+    match &umodo {
+        Some(u) => drop(start(u)?),
+        None => drop(quiet(&p, if test() { &["--test"] } else { &[] }).spawn().map_err(|e| format!("The program that records can't be started: {e}"))?),
+    }
     for _ in 0..60 {
         std::thread::sleep(std::time::Duration::from_millis(50));
         if ask(cmd::HELLO).is_some() {
@@ -248,8 +302,8 @@ pub fn quiet(p: &Path, args: &[&str]) -> std::process::Command {
 }
 
 /// Does something in it, and says what went wrong if it can't. It doesn't keep whoever calls it waiting.
-pub fn send(what: usize, wrong: impl FnOnce(String) + Send + 'static) {
-    std::thread::spawn(move || match up() {
+pub fn send(what: usize, umodo: Starts, wrong: impl FnOnce(String) + Send + 'static) {
+    std::thread::spawn(move || match up(umodo) {
         Ok(()) => drop(ask(what)),
         Err(e) => wrong(e),
     });

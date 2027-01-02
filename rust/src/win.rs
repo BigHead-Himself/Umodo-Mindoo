@@ -134,6 +134,13 @@ pub fn post(hwnd: isize, msg: u32, w: usize, l: isize) -> bool {
     unsafe { W::PostMessageW(h(hwnd), msg, w, l) != 0 }
 }
 
+/// Hands a text to a window, which can be another program's. True: it has taken it.
+pub fn hand(hwnd: isize, kind: usize, text: &str) -> bool {
+    let d = DE::COPYDATASTRUCT { dwData: kind, cbData: text.len() as u32, lpData: text.as_ptr() as *mut _ };
+    let mut took = 0;
+    unsafe { W::SendMessageTimeoutW(h(hwnd), W::WM_COPYDATA, 0, &d as *const _ as isize, W::SMTO_ABORTIFHUNG, 2000, &mut took) != 0 && took == 1 }
+}
+
 pub fn cursor() -> (i32, i32) {
     let mut p = F::POINT { x: 0, y: 0 };
     unsafe { W::GetCursorPos(&mut p) };

@@ -26,7 +26,7 @@ use umodo_sdk::parts::{scroll_y, show};
 use umodo_sdk::parts::play::Played;
 use umodo_sdk::run::{App, View};
 use umodo_sdk::ui::Ui;
-use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Note, Panel, Run, Say, Section, SetBy, Setting};
+use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Meanwhile, Note, Panel, Run, Say, Section, SetBy, Setting, While};
 
 const STATES: &[(&str, &str, &str, f32)] = &[
     ("recording", "Recording", "circle-dot", 5.0),
@@ -67,6 +67,10 @@ pub struct Mindoo {
     dictation: Option<dictate::Dictation>,
     /// Where recodoos are: at home, and where the program that records puts them.
     folder: PathBuf,
+    /// The program that records starts with Umodo.
+    ready: bool,
+    /// The hotkeys of this Umodo work in all programs. Of several that run at once, it is the one that the program belongs to.
+    first: bool,
 }
 
 fn list() -> Listed {
@@ -138,6 +142,8 @@ pub fn app() -> Box<dyn App> {
         widget: Default::default(),
         dictation: None,
         folder: PathBuf::new(),
+        ready: false,
+        first: false,
     })
 }
 
@@ -172,6 +178,18 @@ impl Mindoo {
 
     fn waits(&self) -> Vec<Reco> {
         self.all.iter().rev().filter(|r| r.state == State::Waits).cloned().collect()
+    }
+
+    fn settings(&mut self, cx: &Cx) {
+        let on = |with: Value| cx.call("setting", with).is_ok_and(|v| v == true);
+        (self.ready, self.first) = (on(json!({"name": "ready"})), on(json!({"app": "umodo", "name": "hotkeys-on"})));
+    }
+
+    /// The program that records is there from now on if it is to be, and linked with this Umodo if it can be.
+    fn meet(&self) {
+        if self.first && daemon::can() && (self.ready || daemon::ask(cmd::HELLO).is_some()) {
+            daemon::send(cmd::HELLO, self.menu.starts(), |e| eprintln!("the program that records: {e}"));
+        }
     }
 
     fn section(&mut self, ui: &mut Ui, cx: &mut Cx) {
@@ -218,6 +236,12 @@ impl Mindoo {
         }
     }
 
+    /// The context for those that wait for AI2.
+    fn waiting(&self) -> Option<String> {
+        let n = self.all.iter().filter(|r| r.state == State::Waits).count();
+        (n > 0).then(|| format!("waiting/{n}"))
+    }
+
     fn begin(&mut self, cx: &mut Cx, p: &Path) {
         if let Some(r) = self.all.iter().find(|r| r.folder == p) {
             reco::start(cx, r);
@@ -253,6 +277,7 @@ impl Mindoo {
                     }
                 }
                 self.read = None;
+                daemon::ask(cmd::LOOK);
             }
             _ => {}
         }
@@ -314,7 +339,6 @@ impl App for Mindoo {
             commands,
             contexts,
             settings: vec![Setting::new("Recording", "ready", "Ready at once", "The program that records starts with Umodo, so that its hotkeys don't have to wait for it", SetBy::Switch, true)],
-            awake: true,
             tips: vec![
                 "A click on a sentence of a task goes to the moment where it was said.".into(),
                 "A recodoo's name in any chat makes it take the task over.".into(),
@@ -325,10 +349,13 @@ impl App for Mindoo {
     }
 
     fn start(&mut self, cx: &mut Cx) {
-        let on = |with: Value| cx.call("setting", with).is_ok_and(|v| v == true);
-        if daemon::can() && on(json!({"name": "ready"})) && on(json!({"app": "umodo", "name": "hotkeys-on"})) {
-            daemon::send(cmd::HELLO, |e| eprintln!("the program that records: {e}"));
+        // An Umodo from before doesn't know that an app can have such a program.
+        if let Ok(v) = cx.call("helper", Value::Null) {
+            self.menu.umodo = Some(cx.services.clone());
+            self.menu.link(v["there"] == true);
         }
+        self.settings(cx);
+        self.meet();
         let of = |n: &str| cx.call("folder", json!({"of": n})).ok().and_then(|v| v.as_str().map(PathBuf::from));
         self.folder = of("recodoos").unwrap_or_else(|| cx.own().join("recodoos"));
         self.widget.start(cx);
@@ -339,11 +366,22 @@ impl App for Mindoo {
 
     fn event(&mut self, cx: &mut Cx, name: &str, with: &Value) {
         match name {
-            // With something in it, it is what the program that records would have told: for tests.
+            // Without anything in it, an older program has written down what there is, or something in it is different.
             "told" => {
                 let l = with.as_array().cloned().unwrap_or_else(daemon::told);
                 self.told(cx, l);
                 self.menu.again();
+            }
+            // The program has come, or is gone.
+            "helper" => self.menu.link(with["there"] == true),
+            "now" => self.menu.told(with),
+            "chosen" => self.menu.chosen(with),
+            "settings" => {
+                let was = self.ready;
+                self.settings(cx);
+                if self.ready && !was {
+                    self.meet();
+                }
             }
             "over-moved" => self.widget.moved(with),
             _ => {}
@@ -376,11 +414,11 @@ impl App for Mindoo {
         self.open.get(&a).map_or(Value::Null, Open::state)
     }
 
-    /// The contexts hold everywhere, whether somebody looks at Mindoo or not.
+    /// The contexts hold everywhere, whether somebody looks at Mindoo or not. Most of them the program that records says itself,
+    /// if it is linked with Umodo, and then there is nothing to be asked at intervals.
     fn beat(&mut self, cx: &mut Cx) -> Option<f64> {
         self.menu.quick = self.dictation.is_some();
         self.menu.look(cx);
-        self.look(cx);
         let n = self.menu.now;
         if let Some(d) = &mut self.dictation
             && !d.goes_on(cx, &n)
@@ -388,22 +426,37 @@ impl App for Mindoo {
             self.dictation = None;
         }
         // Whoever dictates into a field sees it there.
-        let on = n.phase != Phase::Idle && self.menus.is_empty() && self.dictation.is_none();
+        let on = n.phase != Phase::Idle && !n.elsewhere && self.menus.is_empty() && self.dictation.is_none();
         self.widget.show(cx, on, self.menu.is_hidden());
+        if n.menu || !self.menus.is_empty() {
+            cx.context("menu");
+        }
+        if self.menu.linked {
+            return self.dictation.is_some().then_some(0.5);
+        }
+        self.look(cx);
         if let Some(m) = n.mode.filter(|_| n.phase != Phase::Idle) {
             cx.context(&format!("recording/{}", MODES[m].0));
         }
         if n.phase == Phase::Paused {
             cx.context("paused");
         }
-        if n.menu || !self.menus.is_empty() {
-            cx.context("menu");
-        }
-        let w = self.all.iter().filter(|r| r.state == State::Waits).count();
-        if w > 0 {
-            cx.context(&format!("waiting/{w}"));
+        if let Some(c) = self.waiting() {
+            cx.context(&c);
         }
         Some(if self.dictation.is_some() { 0.07 } else if n.phase == Phase::Idle { 2.0 } else { 0.5 })
+    }
+
+    fn meanwhile(&mut self, _: &mut Cx) -> Option<Meanwhile> {
+        let n = &self.menu.now;
+        // An older program has to be asked how it is, and an older Umodo doesn't start it. Then the app stays.
+        let old = !self.menu.linked && self.first && (n.there || self.ready && self.menu.umodo.is_none());
+        Some(Meanwhile {
+            busy: old || n.phase != Phase::Idle || self.dictation.is_some(),
+            holds: self.waiting().filter(|_| !self.menu.linked).map(|c| While::new(c, 0, i64::MAX)).into_iter().collect(),
+            helper: if self.ready { daemon::words() } else { vec![] },
+            ..Default::default()
+        })
     }
 
     fn tick(&mut self, cx: &mut Cx) {
@@ -416,7 +469,9 @@ impl App for Mindoo {
         let a = v.area;
         if v.kind == "widget" {
             self.menu.look(cx);
-            ui.ctx().request_repaint_after_secs(if self.menu.now.phase == Phase::Recording { 0.08 } else { 0.5 });
+            if !self.menu.linked {
+                ui.ctx().request_repaint_after_secs(if self.menu.now.phase == Phase::Recording { 0.08 } else { 0.5 });
+            }
             match self.widget.view(ui, &self.menu.now) {
                 Some(widget::Did::Pause) => {
                     self.menu.again();

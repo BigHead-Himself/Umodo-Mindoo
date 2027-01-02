@@ -9,8 +9,9 @@
 //! off (0); 31 the answer is 1 (running) | 2 (recorded); 33, for a snip: the widgets in the screen copy (1), out of
 //! it (2), as set (0).
 //!
-//! Umodo's windows of Mindoo (the flying one, and what is opened from it) are Umodo's to put in or out of recordings: the
-//! app Mindoo (../app) asks for the setting (31) and hands it on. For a snip, they are asked directly (`tell_umodo`).
+//! Umodo's windows of Mindoo (the flying one, and what is opened from it) are Umodo's to put in or out of recordings: it is
+//! told the setting (umodo.rs); one that has no link with this recorder gets it from the app Mindoo (../app), which asks for
+//! it (31). For a snip, they are asked directly (`tell_umodo`).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -62,7 +63,7 @@ pub fn set_recorded(on: bool) {
         util::log(&format!("Mindoo's widgets {} screen recordings", if on { "in" } else { "out of" }));
     }
     apply();
-    // At once; as the usual thing, the app Mindoo tells Umodo.
+    // At once; as the usual thing, Umodo is told through the link, or by the app Mindoo.
     tell_umodo(if on { 1 } else { 2 });
 }
 

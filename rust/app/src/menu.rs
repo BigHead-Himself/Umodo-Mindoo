@@ -1,6 +1,6 @@
 //! The section Mindoo: what to make of the next recording, who does it, and the recording while it runs.
 
-use crate::daemon::{self, Choices, MODES, Now, Pair, Phase, RECODOO, Where, cmd};
+use crate::daemon::{self, Choices, MODES, Now, Pair, Phase, RECODOO, Starts, Where, cmd};
 use crate::store::{Reco, State};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -16,11 +16,21 @@ use umodo_sdk::ui::{Sense, Ui};
 
 pub struct Menu {
     pub now: Now,
+    /// The program says by itself when something is different, and nobody has to ask it.
+    pub linked: bool,
+    /// It has said how it is.
+    heard: bool,
+    /// Umodo's services, if it can start the program and be linked with it.
+    pub umodo: Starts,
     asked: Option<Instant>,
     levels: VecDeque<f32>,
     pub c: Choices,
     read: Option<SystemTime>,
     looked: Option<Instant>,
+    /// What the program has said that is chosen, until it is taken over.
+    said: Option<Choices>,
+    /// When something was chosen here. What the program said just then doesn't know it yet.
+    handed: Option<Instant>,
     /// Cancel was clicked once.
     sure: Option<Instant>,
     /// The name is being typed: it is handed over when that is done.
@@ -34,7 +44,7 @@ pub struct Menu {
 
 impl Default for Menu {
     fn default() -> Self {
-        Menu { now: Now::default(), asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, sure: None, naming: false, recorded: None, wrong: channel(), quick: false }
+        Menu { now: Now::default(), linked: false, heard: false, umodo: None, asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, said: None, handed: None, sure: None, naming: false, recorded: None, wrong: channel(), quick: false }
     }
 }
 
@@ -44,33 +54,31 @@ pub enum Wish {
     Start(std::path::PathBuf),
 }
 
+/// So long what was chosen here counts more than what the program says.
+const OURS: Duration = Duration::from_millis(400);
+
 impl Menu {
-    /// What the program does. While it records, often enough for the level of the microphone.
+    /// What the program does. One that is linked is asked once, and says everything else by itself. Another one is asked again and
+    /// again: while it records, often enough for the level of the microphone.
     pub fn look(&mut self, cx: &mut Cx) {
         while let Ok(e) = self.wrong.1.try_recv() {
             cx.toast("triangle-alert", e);
         }
+        if !self.naming && self.handed.is_none_or(|t| t.elapsed() > OURS) && let Some(c) = self.said.take() {
+            self.c = c;
+        }
         let often = if self.now.phase == Phase::Recording || self.quick { 0.07 } else { 0.6 };
-        if self.asked.is_some_and(|t| t.elapsed().as_secs_f32() < often) {
+        if self.asked.is_some_and(|t| self.linked || t.elapsed().as_secs_f32() < often) {
             return;
         }
         self.asked = Some(Instant::now());
-        self.now = daemon::now();
+        if !self.heard {
+            self.is(daemon::now());
+        }
         if let Some(on) = daemon::recorded().filter(|r| self.recorded != Some(*r)) {
             // An Umodo that is older than this shows them always.
             let _ = cx.call("in-recordings", json!({"on": on}));
             self.recorded = Some(on);
-        }
-        if self.now.phase == Phase::Idle {
-            self.levels.clear();
-        } else {
-            self.levels.push_back(self.now.level);
-            if self.levels.len() > 120 {
-                self.levels.pop_front();
-            }
-        }
-        if let Some(m) = self.now.mode {
-            self.c.mode = m;
         }
         // What was chosen in its own menu.
         if !self.naming && self.looked.is_none_or(|t| t.elapsed().as_secs_f32() > 0.5) {
@@ -85,6 +93,38 @@ impl Menu {
         }
     }
 
+    fn is(&mut self, now: Now) {
+        self.now = now;
+        if now.phase == Phase::Idle {
+            self.levels.clear();
+        } else {
+            self.levels.push_back(now.level);
+            if self.levels.len() > 120 {
+                self.levels.pop_front();
+            }
+        }
+        if let Some(m) = now.mode {
+            self.c.mode = m;
+        }
+    }
+
+    /// The program and Umodo are linked, or aren't any more.
+    pub fn link(&mut self, on: bool) {
+        (self.linked, self.heard, self.asked, self.looked) = (on, false, None, None);
+    }
+
+    /// The program says how it is.
+    pub fn told(&mut self, with: &Value) {
+        self.heard = true;
+        self.is(Now::told(with));
+        self.recorded = with["recorded"].as_bool().or(self.recorded);
+    }
+
+    /// The program says what is chosen.
+    pub fn chosen(&mut self, with: &Value) {
+        self.said = Some(Choices::read(with));
+    }
+
     /// Recordings of the screen leave Mindoo's windows out.
     pub fn is_hidden(&self) -> bool {
         self.recorded == Some(false)
@@ -97,7 +137,12 @@ impl Menu {
 
     pub fn send(&self, what: usize) {
         let w = self.wrong.0.clone();
-        daemon::send(what, move |e| drop(w.send(e)));
+        daemon::send(what, self.starts(), move |e| drop(w.send(e)));
+    }
+
+    /// Umodo, if it is still to be linked with the program.
+    pub fn starts(&self) -> Starts {
+        self.umodo.clone().filter(|_| !self.linked)
     }
 
     /// Starts one, or ends the one that runs.
@@ -119,7 +164,7 @@ impl Menu {
     pub fn hand_over(&mut self) {
         if daemon::can() && let Ok(()) = daemon::choose(&self.c) {
             // What it writes in return is what counts.
-            self.looked = Some(Instant::now());
+            (self.looked, self.handed) = (Some(Instant::now()), Some(Instant::now()));
         }
     }
 
@@ -127,7 +172,11 @@ impl Menu {
         self.look(cx);
         let before = self.c.clone();
         let running = self.now.phase != Phase::Idle;
-        ui.ctx().request_repaint_after_secs(if self.now.phase == Phase::Recording { 0.08 } else { 0.7 });
+        if !self.linked {
+            ui.ctx().request_repaint_after_secs(if self.now.phase == Phase::Recording { 0.08 } else { 0.7 });
+        } else if self.said.is_some() && !self.naming {
+            ui.ctx().request_repaint_after(OURS);
+        }
         ui.gap(6.0, 6.0);
         let room = ui.available_width();
         ui.only_if(!running, |ui| {
@@ -283,6 +332,9 @@ impl Menu {
         let can = daemon::can();
         if self.sure.is_some_and(|t| t.elapsed().as_secs_f32() > 3.0) {
             self.sure = None;
+        }
+        if self.sure.is_some() {
+            ui.ctx().request_repaint_after_secs(1.0);
         }
         let (sure, phase) = (self.sure.is_some(), self.now.phase);
         let (cancel, (go, send)) = ends(

@@ -64,3 +64,58 @@ fn umodo_is_told_what_it_would_show() {
     assert!(all.iter().any(|v| v["kind"] == "menu"), "{all:?}");
     assert!(!daemon::now().menu, "its own menu stays away");
 }
+
+/// One that runs already is told where Umodo is, and says by itself what is different. It ends at the end: start another one for
+/// the other tests.
+#[test]
+#[ignore = "needs a mindoo.exe --test that runs, and ends it"]
+fn it_comes_to_the_door_of_umodo() {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Write};
+    assert!(std::env::var_os("MINDOO_TEST").is_some(), "only with one that was started for tests");
+    assert!(daemon::now().there);
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let door = std::env::temp_dir().join(format!("mindoo-door-{}.json", std::process::id()));
+    std::fs::write(&door, json!({"port": l.local_addr().unwrap().port(), "word": "sesame"}).to_string()).unwrap();
+    let words = daemon::words();
+    assert!(words[1..] == ["--test", "--umodo", "{door}"], "{words:?}");
+    let ok = std::process::Command::new(&words[0]).args(["--test", "--umodo", &door.to_string_lossy()]).status().unwrap();
+    assert!(ok.success(), "the one that runs has taken it");
+
+    let mut s = l.accept().unwrap().0;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let mut r = BufReader::new(s.try_clone().unwrap());
+    let mut hears = || {
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        println!("{}", l.trim_end());
+        serde_json::from_str::<Value>(&l).unwrap_or_default()
+    };
+    assert_eq!((hears()["helper"].clone(), hears()["call"].clone()), (json!("mindoo"), json!("folder")));
+    let mut until = |f: &dyn Fn(&Value) -> bool| loop {
+        let v = hears();
+        assert!(!v.is_null(), "it is gone");
+        if f(&v) {
+            return v;
+        }
+    };
+    until(&|v| v["contexts"].is_array());
+    assert_eq!(until(&|v| v["event"] == "now")["with"]["phase"], "idle");
+
+    // A command from there, and back again.
+    let was = daemon::chosen().map(|c| c.1.ai2);
+    for n in 0..2 {
+        writeln!(s, "{}", json!({"run": "ai2", "with": {}})).unwrap();
+        let on = until(&|v| v["event"] == "chosen")["with"]["ai2"].as_bool().unwrap();
+        assert!(was.is_none_or(|w| on == (w == (n == 1))));
+        assert!(until(&|v| v["call"] == "note")["with"]["text"].as_str().unwrap().contains(if on { "at once" } else { "waits" }));
+    }
+    // Its menu is Umodo's now.
+    daemon::ask(cmd::MENU).unwrap();
+    until(&|v| v["run"] == "menu");
+    assert!(!daemon::now().menu);
+
+    daemon::ask(cmd::QUIT).unwrap();
+    until(&|v| v["ends"] == true);
+    let _ = std::fs::remove_file(&door);
+}
