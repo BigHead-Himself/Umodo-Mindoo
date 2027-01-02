@@ -1,8 +1,10 @@
 //! A finished recodoo on its way to the chat that carries it out (AI2).
 //!
 //! `mindoo:ai2` in its `_.recodoo` says how far that is: "waits" (AI1 is done, and the menu's "AI2 at once" button was
-//! off), "started" (Mindoo opened AI2's chat on it: by itself, by start-ai2.cmd or from the menu) or "taken" (another chat
-//! took it over); `mindoo:ai2-since`: since when. Without them it never waited: one AI did both, or it is from before.
+//! off), "review" (the user reads its issues before they are filed), "later" (its issues are filed, and nobody is to work on
+//! them yet), "queued" (no account has usage left: it starts when there is some again, `mindoo:starts-at`), "no-access" (no
+//! account can be reached: it starts when one can), "started" (Mindoo opened AI2's chat on it: by itself, by start-ai2.cmd or from
+//! the menu) or "taken" (another chat took it over); `mindoo:ai2-since`: since when. Without them it never waited: one AI did both, or it is from before.
 //!
 //! No chat has to be started for it: any chat can be AI2. `recodoo-<the folder's name>` goes to the clipboard, and a chat
 //! that gets it (or is told in plain words which recodoo to do) runs `mindoo recodoo <which>` (the skill in
@@ -23,6 +25,10 @@ use serde_json::Value;
 use crate::{config, files, util, win};
 
 pub const WAITS: &str = "waits";
+pub const REVIEW: &str = "review";
+pub const LATER: &str = "later";
+pub const QUEUED: &str = "queued";
+pub const NO_ACCESS: &str = "no-access";
 pub const STARTED: &str = "started";
 pub const TAKEN: &str = "taken";
 
@@ -35,6 +41,9 @@ pub fn mark(folder: &Path, state: &str) -> bool {
     let Some(mut m) = files::recodoo(folder) else { return false };
     m["ai2"] = state.into();
     m["ai2_since"] = files::now();
+    if let Some(m) = m.as_object_mut() {
+        m.remove("starts_at");
+    }
     files::set_recodoo(folder, &m).is_ok()
 }
 

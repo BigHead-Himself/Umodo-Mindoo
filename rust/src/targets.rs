@@ -78,6 +78,57 @@ pub fn resolve(ts: &[Target], ai1: &[String], known: &[String]) -> Vec<Target> {
     out
 }
 
+/// The same when the chosen projects are only suggestions ("Selected projects are suggestions."): AI1's projects count. The
+/// chosen ones among them come first, with their branches; then its others, which fill the AUTO pairs and go on after them.
+pub fn suggested(ts: &[Target], ai1: &[String], known: &[String]) -> Vec<Target> {
+    let mut mine: Vec<&String> = vec![];
+    for p in ai1.iter().filter_map(|p| known.iter().find(|k| k.eq_ignore_ascii_case(p.trim()))).filter(|p| *p != UNKNOWN) {
+        if !mine.contains(&p) {
+            mine.push(p);
+        }
+    }
+    if mine.is_empty() {
+        return resolve(ts, ai1, known);
+    }
+    let of = |t: &Target| mine.iter().find(|p| p.eq_ignore_ascii_case(&t.project)).map(|p| p.to_string());
+    let mut out: Vec<Target> = ts.iter().filter_map(|t| Some(Target { project: of(t)?, branch: t.branch.clone() })).collect();
+    let mut autos = ts.iter().filter(|t| t.auto_project()).map(|t| t.branch.clone());
+    for p in mine.iter().filter(|p| !ts.iter().any(|t| t.project.eq_ignore_ascii_case(p))) {
+        out.push(Target { project: p.to_string(), branch: autos.next().unwrap_or_default() });
+    }
+    out.truncate(MAX);
+    out
+}
+
+/// The projects that AI1 kept apart (its skipped/_.recodoo): known ones that this recodoo doesn't work on.
+pub fn skipped(ai1: &[String], worked: &[String], known: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for p in ai1.iter().filter_map(|p| known.iter().find(|k| k.eq_ignore_ascii_case(p.trim()))) {
+        if p != UNKNOWN && !worked.contains(p) && !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// The line at the end of the task that says which projects it may change. "" when nobody knows which project it is.
+pub fn said(worked: &[String], skipped: &[String], suggestions: bool) -> String {
+    if worked.is_empty() || worked.iter().any(|p| p == UNKNOWN) {
+        return String::new();
+    }
+    let mut t = format!("Projects that this task works on: {}. ", worked.join(", "));
+    if suggestions {
+        t += "Change no others, unless one of its requests can't be done without that: then say so in the chat.";
+    } else {
+        t += "Change no others: no files, no commits, no branches and no issues of theirs.";
+    }
+    t += " (What stands under \"Other requests\" is part of the task all the same.)";
+    if !skipped.is_empty() {
+        t += &format!(" Left out, and kept for a recodoo of its own: what was asked for in {}.", skipped.join(", "));
+    }
+    t
+}
+
 /// The projects of the pairs, each once, in their order (UNKW only when there is no other).
 pub fn projects(ts: &[Target]) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
@@ -99,29 +150,48 @@ pub fn prefix(projects: &[String]) -> String {
 
 /// What AI1 is told about the `places` it writes ({{TARGETS}} in recodoo-ai1.md; the wording:
 /// prompts\recodoo-projects.md).
-pub fn ai1_text(ts: &[Target]) -> String {
+pub fn ai1_text(ts: &[Target], suggestions: bool) -> String {
     let all = std::fs::read_to_string(config::prompts().join("recodoo-projects.md")).unwrap_or_default();
     let all = format!("\n{}", all.replace("\r\n", "\n"));
     match ts {
+        _ if suggestions => github::tpl(&all, "suggestions", &[("PAIRS", pairs_text(ts).trim_start())]),
         [t] if t.auto_project() => github::tpl(&all, "one-auto", &[]),
         [t] => github::tpl(&all, "one-chosen", &[("PROJECT", &t.project)]),
-        _ => {
-            let pairs: Vec<String> = ts
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    let project = if t.auto_project() { "AUTO (you choose it)".to_string() } else { format!("`{}`", t.project) };
-                    let branch = match t.pick() {
-                        Pick::Auto => String::new(),
-                        Pick::New => ", on a new branch".into(),
-                        Pick::Branch { repo, name } => format!(", on branch `{name}` of `{repo}`"),
-                    };
-                    format!("       {}. {project}{branch}", i + 1)
-                })
-                .collect();
-            github::tpl(&all, "several", &[("N", &ts.len().to_string()), ("PAIRS", pairs.join("\n").trim_start())])
-        }
+        _ => github::tpl(&all, "several", &[("N", &ts.len().to_string()), ("PAIRS", pairs_text(ts).trim_start())]),
     }
+}
+
+/// The pairs, one in each line.
+fn pairs_text(ts: &[Target]) -> String {
+    let line = |(i, t): (usize, &Target)| {
+        let project = if t.auto_project() { "AUTO (you choose it)".to_string() } else { format!("`{}`", t.project) };
+        let branch = match t.pick() {
+            Pick::Auto => String::new(),
+            Pick::New => ", on a new branch".into(),
+            Pick::Branch { repo, name } => format!(", on branch `{name}` of `{repo}`"),
+        };
+        format!("       {}. {project}{branch}", i + 1)
+    };
+    ts.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// What AI1 does with requests for other projects ({{OTHERS}} in recodoo-ai1.md): it keeps them apart. With "Selected
+/// projects are suggestions." on, they are among its `places` already.
+pub fn ai1_others(ts: &[Target], suggestions: bool, issues: bool) -> String {
+    if suggestions {
+        return String::new();
+    }
+    let all = std::fs::read_to_string(config::prompts().join("recodoo-projects.md")).unwrap_or_default();
+    let all = format!("\n{}", all.replace("\r\n", "\n"));
+    // Those of the chosen projects are listed elsewhere. With AUTO, any of them can be one of the others.
+    let chosen = |p: &str| ts.iter().any(|t| t.project.eq_ignore_ascii_case(p));
+    let repos: Vec<String> = github::repos()
+        .iter()
+        .filter(|r| !r.project.is_empty() && !chosen(&r.project))
+        .map(|r| format!("- `{}` (project {}){}", r.slug, r.project, r.path.as_ref().map(|p| format!(", checked out in `{}`", p.display())).unwrap_or_default()))
+        .collect();
+    let repos = if repos.is_empty() { String::new() } else { format!("{}\n\n{}", github::tpl(&all, if issues { "others-repos-issues" } else { "others-repos" }, &[]), repos.join("\n")) };
+    github::tpl(&all, "others", &[("REPOS", &repos)]).trim_end().to_string()
 }
 
 #[cfg(test)]
@@ -177,10 +247,43 @@ mod tests {
 
     #[test]
     fn what_ai1_is_told() {
-        assert!(ai1_text(&[Target::default()]).contains("exactly one"));
-        assert!(ai1_text(&[Target::new("META", "")]).contains("the title `META`"));
-        let t = ai1_text(&[Target::new("UMOD-Core", "me/core:fix-x"), Target::new("", "+new"), Target::new("UMOD-Web", "")]);
+        assert!(ai1_text(&[Target::default()], false).contains("exactly one"));
+        assert!(ai1_text(&[Target::new("META", "")], false).contains("the title `META`"));
+        let t = ai1_text(&[Target::new("UMOD-Core", "me/core:fix-x"), Target::new("", "+new"), Target::new("UMOD-Web", "")], false);
         assert!(t.contains("3 project/branch pairs") && !t.contains("{{"), "{t}");
         assert!(t.contains("1. `UMOD-Core`, on branch `fix-x` of `me/core`\n") && t.contains("2. AUTO (you choose it), on a new branch\n") && t.contains("3. `UMOD-Web`\n"), "{t}");
+        // Only suggestions: others may come in, and none are kept apart.
+        let t = ai1_text(&[Target::new("UMOD-Core", "")], true);
+        assert!(t.contains("1. `UMOD-Core`\n") && t.contains("suggestion") && !t.contains("exactly one") && !t.contains("{{"), "{t}");
+        assert_eq!(ai1_others(&[Target::default()], true, true), "");
+        let t = ai1_others(&[Target::new("UMOD-Core", "")], false, true);
+        assert!(t.contains("{{OUT}}/skipped/") && !t.contains("{{REPOS}}"), "{t}");
+    }
+
+    #[test]
+    fn selected_projects_as_suggestions() {
+        let n = |ts: &[Target], ai1: &[&str]| -> Vec<String> {
+            let ai1: Vec<String> = ai1.iter().map(|s| s.to_string()).collect();
+            suggested(ts, &ai1, &known()).into_iter().map(|t| if t.branch.is_empty() { t.project } else { format!("{} {}", t.project, t.branch) }).collect()
+        };
+        let (core, auto) = (Target::new("UMOD-Core", "me/core:x"), Target::new("", "+new"));
+        // The chosen one keeps its branch and comes first; others follow.
+        assert_eq!(n(&[core.clone()], &["umod-drawdoo", "UMOD-Core", "UNKW", "UMOD-Drawdoo"]), ["UMOD-Core me/core:x", "UMOD-Drawdoo"]);
+        // Nothing was asked of it: it isn't worked on.
+        assert_eq!(n(&[core.clone()], &["UMOD-Web"]), ["UMOD-Web"]);
+        // AI1 named none: as it was chosen.
+        assert_eq!(n(&[core.clone()], &["nonsense"]), ["UMOD-Core me/core:x"]);
+        assert_eq!(n(&[auto.clone()], &[]), ["UNKW +new"]);
+        assert_eq!(n(&[auto, core], &["UMOD-Web", "META", "UMOD-Core"]), ["UMOD-Core me/core:x", "UMOD-Web +new", "META"]);
+    }
+
+    #[test]
+    fn projects_that_are_kept_apart() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(skipped(&s(&["umod-drawdoo", "UMOD-Core", "UNKW", "x", "UMOD-Drawdoo", "META"]), &s(&["UMOD-Core"]), &known()), ["UMOD-Drawdoo", "META"]);
+        assert!(said(&s(&["UNKW"]), &[], false).is_empty());
+        let t = said(&s(&["UMOD-Core"]), &s(&["META"]), false);
+        assert!(t.starts_with("Projects that this task works on: UMOD-Core. Change no others: no files") && t.ends_with("in META."), "{t}");
+        assert!(said(&s(&["UMOD-Core", "META"]), &[], true).contains("UMOD-Core, META. Change no others, unless"));
     }
 }

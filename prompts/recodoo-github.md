@@ -25,6 +25,9 @@ Put what this asks for into `_.recodoo` under one key, `"mindoo:github": {"repos
 `repos` has one entry for each project/branch pair whose project has a repository in the list above, in the pairs'
 order (a pair you left out has none; two pairs on two branches of one repository are two entries).
 
+=== ai1-entries-suggested
+`repos` has one entry for each of your `places` whose project has a repository in the list above, in the places' order.
+
 === ai1-branch-auto
 Branch: the user left it to AI (AUTO in Mindoo's menu). Add `"branch"` to the entry in `repos`: `"current"` when the
 task continues the work of the branch checked out above (the session's windows, files and words show what the user was
@@ -42,6 +45,9 @@ Branch: the user chose `{{NAME}}` of `{{REPO}}` in Mindoo's menu (nothing to dec
 Branches, one for each of the project/branch pairs the user set in Mindoo's menu:
 
 {{PAIRS}}
+
+=== ai1-branch-others
+For every other project that you add: AUTO, left to you.
 
 === ai1-branch-auto-rule
 add `"branch"` to the pair's entry in `repos`: `"current"` when the task continues the work of the branch checked out
@@ -79,6 +85,11 @@ things done in this session only go into commits, not into issues. So:
 - Several repositories: each tracked request goes into the `issues` of the one repository its change is made in, and
   each repository gets a parent issue of its own when it has several. A request that needs changes in two repositories
   is written as two requests, one for each, that name each other.
+
+=== ai1-issues-file-only
+- The issues are only filed this time, for later: nobody carries this recodoo out now, and no commits come of it. So
+  **every** request in GitHub Content becomes an issue, the small ones too, whatever is said above about small things.
+  Write each so that somebody can start from it in some weeks without the recording, and leave `later` out.
 
 === recodoo
 ## GitHub
@@ -134,7 +145,8 @@ issue), then `git fetch` and switch to it.
 === issues-review
 - Issues: drafted, not filed yet ({{WHY}}). Before anything else, show the user `{{DRAFTS}}` (titles, texts,
   screenshots) and ask. Once they agree (after changing the `issues` under `mindoo:github` in `_.recodoo` or the requests if they want),
-  file them with `"{{MINDOO}}" gh post-recodoo "{{FOLDER}}"`; if they don't want them, go on without.
+  file them with `"{{MINDOO}}" gh post-recodoo "{{FOLDER}}"`; if they don't want them, go on without. (They can also
+  file them in Mindoo itself: when `mindoo:github` in `_.recodoo` has the issues' numbers, that is done.)
 
 === issues-none
 - Issues: none filed (AI1 found nothing worth tracking; small requests go only into commits).

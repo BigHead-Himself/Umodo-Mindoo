@@ -82,6 +82,21 @@ pub fn screenshots_default() -> bool {
     config::setting_on("github/screenshots")
 }
 
+/// "File only" among the menu's settings for issues, at first (`github/file-only`; then the user's last choice).
+pub fn file_only_default() -> bool {
+    config::setting_on("github/file-only")
+}
+
+/// "Manual review" among them, at first (`github/manual-review`; then the user's last choice).
+pub fn review_default() -> bool {
+    config::setting_on("github/manual-review")
+}
+
+/// "Selected projects are suggestions." (`recodoo/projects-are-suggestions`; then what Umodo's settings say).
+pub fn suggestions_default() -> bool {
+    config::setting_on("recodoo/projects-are-suggestions")
+}
+
 /// What the menu set for a run; empty strings = the defaults. model / effort: the writer's (tidydoo, markodoo) or
 /// AI2's (recodoo); ai1_model / ai1_effort and dual: recodoo only.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,6 +121,12 @@ pub struct Choice {
     /// recodoo: the Screenshots button, with Issues on: the issues carry the recodoo's screenshots (off: Mindoo takes
     /// them out of what it files).
     pub screenshots: bool,
+    /// recodoo, with Issues on: the issues are filed and nobody works on them yet. `dual` is off then, and AI1 only writes.
+    pub file_only: bool,
+    /// recodoo, with Issues on: they are filed once the user has read them and says so.
+    pub review: bool,
+    /// recodoo: the chosen projects are only the main ones; AI may also work on others that the user asks to change.
+    pub suggestions: bool,
 }
 
 /// The slider's steps: the setting `menu/models` or `menu/efforts`, with the default added when it isn't one of them.

@@ -43,6 +43,23 @@ impl Local {
     }
 }
 
+/// A moment (seconds since 1970) on the clock: "14:30", or "2027-01-05 14:30" when that isn't today.
+pub fn clock(at: f64) -> String {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let n = ((at.max(0.0) + 11_644_473_600.0) * 1e7) as u64;
+    let f = FILETIME { dwLowDateTime: n as u32, dwHighDateTime: (n >> 32) as u32 };
+    // SAFETY: plain structures that these calls fill.
+    let t = unsafe {
+        let (mut u, mut t): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
+        FileTimeToSystemTime(&f, &mut u);
+        SystemTimeToTzSpecificLocalTime(std::ptr::null(), &u, &mut t);
+        t
+    };
+    let (now, clock) = (local(), format!("{:02}:{:02}", t.wHour, t.wMinute));
+    if (t.wYear, t.wMonth, t.wDay) == (now.y, now.mo, now.d) { clock } else { format!("{:04}-{:02}-{:02} {clock}", t.wYear, t.wMonth, t.wDay) }
+}
+
 /// yyyymmddhhmmssmmm in local time: ids sort in the order they were made (as AutoHotkey's A_Now A_MSec).
 pub fn new_id() -> String {
     static LAST: Mutex<String> = Mutex::new(String::new());

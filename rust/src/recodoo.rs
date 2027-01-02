@@ -86,7 +86,7 @@ fn update_json(s: &Session, f: impl FnOnce(&mut serde_json::Map<String, serde_js
 }
 
 /// The capture and the processing: `mindoo capture` / `mindoo process`.
-fn helper_command(what: &str, dir: &std::path::Path) -> Command {
+pub fn helper_command(what: &str, dir: &std::path::Path) -> Command {
     let mut c = Command::new(std::env::current_exe().unwrap_or_else(|_| "mindoo.exe".into()));
     c.arg(what).arg(dir);
     // the balloons (notify-*.json) and logs go to this instance's state folder (state-test in a test instance)
@@ -177,6 +177,9 @@ impl Recodoo {
             // GitHub (github.rs): the Issues and Screenshots buttons
             j.insert("issues".into(), c.issues.into());
             j.insert("screenshots".into(), c.screenshots.into());
+            j.insert("file_only".into(), c.file_only.into());
+            j.insert("manual_review".into(), c.review.into());
+            j.insert("suggestions".into(), c.suggestions.into());
         });
     }
 
@@ -239,7 +242,9 @@ impl Recodoo {
         Ok(format!(
             "{} recodoo on: voice, screen, input, windows…{}\nEsc+Space: stop · CapsLock+Delete: cancel",
             if choice.ai2 { "🧠⚡" } else { "🧠" },
-            if !choice.dual {
+            if choice.file_only {
+                " then its issues are filed, and nobody works on them yet"
+            } else if !choice.dual {
                 " (single stage: SOLO AI carries it out)"
             } else if choice.ai2 {
                 " then AI2 by itself"

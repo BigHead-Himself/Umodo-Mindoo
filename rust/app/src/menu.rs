@@ -22,6 +22,8 @@ pub struct Menu {
     sure: Option<Instant>,
     /// The name is being typed: it is handed over when that is done.
     naming: bool,
+    /// When the program was told last that "Selected projects are suggestions." has changed.
+    told: Option<(bool, Instant)>,
     /// Umodo knows whether recordings of the screen show Mindoo's windows, as it is to be.
     recorded: Option<bool>,
     wrong: (Sender<String>, Receiver<String>),
@@ -29,7 +31,7 @@ pub struct Menu {
 
 impl Default for Menu {
     fn default() -> Self {
-        Menu { now: Now::default(), asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, sure: None, naming: false, recorded: None, wrong: channel() }
+        Menu { now: Now::default(), asked: None, levels: VecDeque::new(), c: Choices::default(), read: None, looked: None, sure: None, naming: false, told: None, recorded: None, wrong: channel() }
     }
 }
 
@@ -108,6 +110,16 @@ impl Menu {
         }
     }
 
+    /// What Umodo's settings say goes to the program too. One that is older than this setting doesn't know it, and is only told
+    /// now and then.
+    pub fn suggest(&mut self, on: bool) {
+        if self.c.suggestions != on && self.read.is_some() && self.now.there && self.told.is_none_or(|(was, t)| was != on || t.elapsed().as_secs() > 20) {
+            self.told = Some((on, Instant::now()));
+            self.c.suggestions = on;
+            self.hand_over();
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx, waits: &[Reco]) -> Option<Wish> {
         self.look(cx);
         let mut wish = None;
@@ -129,22 +141,41 @@ impl Menu {
             let short = ui.available_width() < 420.0;
             ui.horizontal_wrapped(|ui| {
                 let b = |ui: &mut Ui, on: &mut bool, can: bool, icon: &str, name: &str, tip: &str| {
-                    let name = if short && matches!(name, "Issues" | "Screenshots") { "" } else { name };
+                    let name = if short && name == "Issues" { "" } else { name };
                     if ui.add_enabled(can, Btn::new(name).icon(icon).tip(tip).on(*on && can)).clicked() {
                         *on = !*on;
                     }
                 };
-                b(ui, &mut self.c.dual, true, "bot", "Dual stage", "AI1 turns the recording into a task, and AI2 carries it out");
-                b(ui, &mut self.c.ai2, self.c.dual, "fast-forward", "AI2 at once", if self.c.dual { "Without waiting for a look at the task (CapsLock+Insert)" } else { "There is only one AI without Dual stage" });
-                b(ui, &mut self.c.issues, self.c.filing, "circle-dot", "Issues", if self.c.filing { "The task is filed as GitHub issues" } else { "Issues: only for a project with a repository" });
-                b(ui, &mut self.c.screenshots, self.c.filing && self.c.issues, "image", "Screenshots", "Screenshots go into the issues");
+                let filed = self.c.only_files();
+                // With "File only", what was chosen here comes back once that is off.
+                b(ui, &mut self.c.dual, !filed, "bot", "Dual stage", if filed { "Not with File only: nobody carries the task out right after its issues are filed" } else { "AI1 turns the recording into a task, and AI2 carries it out" });
+                let two = self.c.dual && !filed;
+                b(ui, &mut self.c.ai2, two, "fast-forward", "AI2 at once", if two { "Without waiting for a look at the task (CapsLock+Insert)" } else { "There is only one AI without Dual stage" });
+                b(ui, &mut self.c.issues, self.c.filing, "circle-dot", "Issues", if self.c.filing { "The task is filed as GitHub issues. Their settings are below" } else { "Issues: only for a project with a repository" });
                 if ui.add(Btn::new("").icon("disc").tip("What of Drawdoo and Mindoo shows in the recording")).clicked() {
                     cx.run("drawdoo", "recordings", Value::Null);
                 }
             });
         }
+        if self.c.files() {
+            nest::seg().raised().tint(140.0).badge("circle-dot", "GitHub issues").show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let mut b = |on: &mut bool, icon: &str, name: &str, tip: &str| {
+                        if ui.add(Btn::new(name).icon(icon).tip(tip).on(*on)).clicked() {
+                            *on = !*on;
+                        }
+                    };
+                    b(&mut self.c.screenshots, "image", "Screenshots", "The issues include screenshots from the recording");
+                    b(&mut self.c.file_only, "archive", "File only", "The issues are filed, but not worked on immediately, only later");
+                    let on = self.c.review;
+                    b(&mut self.c.review, "scan-eye", "Manual review", if on { "On: the issues are filed once you have read them and choose \"File its issues\" for that recodoo" } else { "Off: AI1 files the issues immediately after the recording stops" });
+                });
+            });
+        }
         let usual = Choices::default();
-        let two = reco && self.c.dual;
+        let only = self.c.only_files();
+        let two = reco && self.c.dual && !only;
         let beside = two && ui.available_width() > 440.0;
         let mut both = |ui: &mut Ui| {
             let c = &mut self.c;
@@ -156,7 +187,10 @@ impl Menu {
                 });
             };
             let m = c.mode.min(2);
-            if two {
+            if only {
+                let [a, b] = &mut c.ai1;
+                ai(ui, 270.0, "funnel", "AI1: Filter", a, b, (usual.ai1[0], usual.ai1[1]));
+            } else if two {
                 let [a, b] = &mut c.ai1;
                 let mut one = |ui: &mut Ui| ai(ui, 270.0, "funnel", "AI1: Filter", a, b, (usual.ai1[0], usual.ai1[1]));
                 let mut two = |ui: &mut Ui| ai(ui, 160.0, "hammer", "AI2: Task", &mut c.model[m], &mut c.effort[m], (usual.model[m], usual.effort[m]));
@@ -365,7 +399,7 @@ pub fn waiting(ui: &mut Ui, waits: &[Reco], now: i64) -> Option<Wish> {
                     ui,
                     |ui| {
                         let w = ui.available_width() - 120.0;
-                        ui.allocate_ui(vec2(w, t.row()), |ui| show::entry(ui, "book-marked", &r.title, t.font(), t.c.text).on_hover_text(&r.project));
+                        ui.allocate_ui(vec2(w, t.row()), |ui| show::entry(ui, "book-marked", &r.title, t.font(), t.c.text).on_hover_text(&r.worked));
                     },
                     |ui| {
                         if ui.add(Btn::new("").icon("play").flat().tip("Start AI2")).clicked() {

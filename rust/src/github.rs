@@ -2,8 +2,8 @@
 //! skill uses too (2026-12-02).
 //!
 //! The repositories are the user's, `repositories` in their settings: `project` (one of their `projects`), `folder` (the
-//! local checkout), `issues` (true: filed straight away when the repository is private, shown to the user first when it
-//! is public; "ask": always shown first; false: never). GitHub is reached through the GitHub CLI (`gh`) logged in as the user: Mindoo keeps no token.
+//! local checkout), `issues` (true: filed straight away, unless the menu's "Manual review" is on; "ask": always shown to the
+//! user first; false: never). GitHub is reached through the GitHub CLI (`gh`) logged in as the user: Mindoo keeps no token.
 //!
 //! A recodoo with Issues on: AI1 sorts its requests into the ones done in the session (commits only) and the ones
 //! worth tracking, and lists those in _.recodoo `"github": {"issues": [...]}` by their number in recodoo.md's
@@ -15,6 +15,9 @@
 //! A recodoo with several project/branch pairs (targets.rs, 2026-12-25) has one repository entry for each pair whose
 //! project has one: _.recodoo `"github": {"repos": [...]}`, each with its own branch, issues and parent issue
 //! (`gh_repos`; before that date `"github"` was the one entry itself).
+//!
+//! An issue only goes to a repository of a project that the recodoo works on. When AI1 writes an entry for another one, it is
+//! not filed, rather than filed in the wrong place (`match_entries`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1129,11 +1132,14 @@ fn mindoo_exe() -> String {
 pub fn ai1_text(info: &Value, raw: &Path) -> String {
     let issues = info["issues"].as_bool().unwrap_or(false);
     let ts = targets::of(info);
+    let suggestions = info["suggestions"].as_bool().unwrap_or(false);
     if !issues && ts.iter().all(|t| t.pick() == Pick::Auto) {
         return String::new();
     }
     let mut rs: Vec<Repo> = Vec::new();
-    for r in ts.iter().flat_map(|t| repos_of(&t.project)) {
+    // The selected projects are only suggestions: their repositories first, then all others.
+    let others = if suggestions { repos() } else { vec![] };
+    for r in ts.iter().flat_map(|t| repos_of(&t.project)).chain(others) {
         if !rs.contains(&r) {
             rs.push(r);
         }
@@ -1145,7 +1151,10 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
     let snap = snapshot_of(raw);
     let mut lines = Vec::new();
     let mut open = String::new();
-    for r in &rs {
+    // GitHub is asked about all of them at once: with every project to choose from, there can be many.
+    let ask = |r: &Repo| (issues && r.files_issues()).then(|| (visibility(&r.slug), open_issues(&r.slug)));
+    let asked: Vec<_> = std::thread::scope(|s| rs.iter().map(|r| s.spawn(move || ask(r))).collect::<Vec<_>>().into_iter().map(|t| t.join().ok().flatten()).collect());
+    for (r, known) in rs.iter().zip(asked) {
         let s = snap_repo(&snap, &r.slug);
         let mut l = format!("- `{}` (project {})", r.slug, if r.project.is_empty() { "?" } else { &r.project });
         if let Some(p) = &r.path {
@@ -1160,11 +1169,11 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
                 s["default"].as_str().unwrap_or("main")
             ));
         }
-        if issues && r.files_issues() {
-            if let Ok(v) = visibility(&r.slug) {
+        if let Some((seen_by, list)) = known {
+            if let Ok(v) = seen_by {
                 l.push_str(&format!("; {}", v.to_lowercase()));
             }
-            match open_issues(&r.slug) {
+            match list {
                 Ok(list) => {
                     open.push_str(&format!("## {} ({} open)\n\n", r.slug, list.len()));
                     for (n, t, labels) in list {
@@ -1180,7 +1189,7 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
         }
         lines.push(l);
     }
-    let branch = ai1_branches(&all, &ts);
+    let branch = ai1_branches(&all, &ts, suggestions);
     let issues_text = if issues {
         let f = raw.join("open-issues.md");
         let _ = std::fs::write(&f, format!("# Open issues (read {})\n\n{open}", util::local().stamp()));
@@ -1189,20 +1198,25 @@ pub fn ai1_text(info: &Value, raw: &Path) -> String {
         } else {
             " without its screenshots (Screenshots is off: they stay on disk, so the text says what they show)"
         };
-        let several = if ts.len() > 1 { format!("\n{}", tpl(&all, "ai1-issues-several", &[])) } else { String::new() };
-        tpl(&all, "ai1-issues", &[("OPEN_ISSUES", &f.display().to_string()), ("SCREENSHOTS", shots)]) + &several
+        let mut t = tpl(&all, "ai1-issues", &[("OPEN_ISSUES", &f.display().to_string()), ("SCREENSHOTS", shots)]);
+        for (also, key) in [(ts.len() > 1 || suggestions, "ai1-issues-several"), (info["file_only"].as_bool().unwrap_or(false), "ai1-issues-file-only")] {
+            if also {
+                t += &format!("\n{}", tpl(&all, key, &[]));
+            }
+        }
+        t
     } else {
         String::new()
     };
-    let entries = tpl(&all, if ts.len() > 1 { "ai1-entries-several" } else { "ai1-entries-one" }, &[]);
+    let entries = tpl(&all, if suggestions { "ai1-entries-suggested" } else if ts.len() > 1 { "ai1-entries-several" } else { "ai1-entries-one" }, &[]);
     tpl(&all, "ai1", &[("REPOS", &lines.join("\n")), ("BRANCH", &branch), ("ISSUES", &issues_text), ("ENTRIES", &oneline(entries))])
 }
 
-/// What AI1 is told about the branch, or about each pair's.
-fn ai1_branches(all: &str, ts: &[Target]) -> String {
+/// What AI1 is told about the branch, or about each pair's. `more`: it can add projects of its own to them.
+fn ai1_branches(all: &str, ts: &[Target], more: bool) -> String {
     let auto = || tpl(all, "ai1-branch-auto", &[]);
     let new = || tpl(all, "ai1-branch-new", &[]);
-    if let [t] = ts {
+    if let ([t], false) = (ts, more) {
         return match t.pick() {
             Pick::Auto => auto(),
             Pick::New => new(),
@@ -1221,7 +1235,10 @@ fn ai1_branches(all: &str, ts: &[Target]) -> String {
         lines.push(format!("{}. {project}: {what}", i + 1));
     }
     let mut out = vec![tpl(all, "ai1-branch-several", &[("PAIRS", &lines.join("\n"))])];
-    if picks.contains(&Pick::Auto) {
+    if more {
+        out.push(tpl(all, "ai1-branch-others", &[]));
+    }
+    if more || picks.contains(&Pick::Auto) {
         out.push(format!("For AUTO: {}", tpl(all, "ai1-branch-auto-rule", &[])));
     }
     if picks.contains(&Pick::New) {
@@ -1231,6 +1248,11 @@ fn ai1_branches(all: &str, ts: &[Target]) -> String {
 }
 
 // --- after the recodoo's folder is made ---------------------------------------------------------------------
+
+/// Some of a finished recodoo's issues wait until the user has read them.
+pub fn waits_for_review(meta: &Value) -> bool {
+    gh_repos(&meta["github"]).iter().any(|g| g["status"] == "review")
+}
 
 const MARK_START: &str = "<!-- mindoo:github -->";
 const MARK_END: &str = "<!-- /mindoo:github -->";
@@ -1276,8 +1298,14 @@ fn set_gh_repos(meta: &mut Value, list: Vec<Value>) {
 /// of its project. Also the entries that go with no pair.
 fn match_entries(ts: &[Target], entries: &[Value]) -> (Vec<Value>, Vec<Value>) {
     let slug = |e: &Value| e["repo"].as_str().unwrap_or("").trim().to_string();
-    if let ([_], [e]) = (ts, entries) {
-        return (vec![e.clone()], Vec::new()); // one pair, one entry: which_repo sees to a wrong repository
+    if let ([t], [e]) = (ts, entries) {
+        // One pair, one entry: they belong together, also when AI1 misspelt the repository or left it out. But not when it is the
+        // one of another project: its issues would be filed here, where they don't belong.
+        let elsewhere = find(&slug(e)).is_some_and(|r| match t.pick() {
+            Pick::Branch { repo, .. } => !r.slug.eq_ignore_ascii_case(&repo),
+            _ => !r.project.eq_ignore_ascii_case(&t.project),
+        });
+        return if elsewhere { (vec![Value::Null], vec![e.clone()]) } else { (vec![e.clone()], Vec::new()) };
     }
     let fits = |t: &Target, e: &Value| match t.pick() {
         Pick::Branch { repo, .. } => slug(e).eq_ignore_ascii_case(&repo),
@@ -1499,6 +1527,7 @@ pub fn post_recodoo(folder: &Path) -> Result<Vec<String>, String> {
             }
         }
     }
+    link_branches(folder);
     if failed.is_empty() { Ok(lines) } else { Err(failed.join("; ")) }
 }
 
@@ -1762,14 +1791,12 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
             g["status"] = if repo.files_issues() { "none" } else { "off" }.into();
             continue;
         }
-        let vis = visibility(&repo.slug).unwrap_or_else(|e| format!("unknown ({})", util::cut(&e, 80)));
-        g["visibility"] = vis.clone().into();
         if repo.issues == "ask" {
             g["status"] = "review".into();
             g["review"] = "the user's settings ask to see them first".into();
-        } else if vis != "PRIVATE" {
+        } else if info["manual_review"].as_bool().unwrap_or(false) {
             g["status"] = "review".into();
-            g["review"] = format!("the repository is {}: the user reads them first", vis.to_lowercase()).into();
+            g["review"] = "Manual review is on: the user reads them first".into();
         } else {
             file_now.push(i);
         }
@@ -1823,21 +1850,27 @@ pub fn after_folder(info: &Value, raw: &Path, folder: &Path, ai1_meta: &Value, l
             log(&format!("github: drafts for {slug}, not filed ({why})"));
         }
     }
-    // A new branch is linked to its repository's first issue
-    let mut m = now();
+    link_branches(folder);
+    summary.extend(notes.into_iter().filter(|n| n.contains("not filed")));
+    (lines, summary.join(" · "))
+}
+
+/// A new branch is linked to its repository's first issue: the recodoo's GitHub section says how, once there is one.
+fn link_branches(folder: &Path) {
+    let Some(mut m) = files::recodoo(folder) else { return };
+    let all = templates();
     let mut gs = gh_repos(&m["github"]);
     for g in &mut gs {
         let first = issue_entries(g).iter().find_map(|e| e["number"].as_u64());
-        if let (Some(n), Some(first)) = (g["new_branch"].as_str().map(String::from), first) {
+        let text = g["branch_text"].as_str().unwrap_or("").to_string();
+        if let (Some(n), Some(first), false) = (g["new_branch"].as_str().map(String::from), first, text.contains("gh issue develop")) {
             let link = tpl(&all, "branch-link", &[("FIRST", &first.to_string()), ("REPO", g["repo"].as_str().unwrap_or("")), ("NAME", &n), ("DEFAULT", g["default"].as_str().unwrap_or("main"))]);
-            g["branch_text"] = format!("{} {}", g["branch_text"].as_str().unwrap_or(""), oneline(link)).into();
+            g["branch_text"] = format!("{text} {}", oneline(link)).into();
         }
     }
     set_gh_repos(&mut m, gs);
     let _ = files::set_recodoo(folder, &m);
     write_section(folder, &m);
-    summary.extend(notes.into_iter().filter(|n| n.contains("not filed")));
-    (lines, summary.join(" · "))
 }
 
 /// The repository entries of a recodoo just made (nothing filed yet): for each of its pairs (_.recodoo `targets`)
@@ -2444,7 +2477,7 @@ mod tests {
             "ai1", "ai1-branch-auto", "ai1-branch-new", "ai1-branch-pick", "ai1-issues", "recodoo", "branch-pick", "branch-pick-default", "branch-new",
             "branch-auto-current", "branch-auto-new", "branch-auto-pick", "branch-switch", "branch-link", "issues-filed", "issues-failed", "issues-review",
             "issues-none", "issues-done", "ai1-branch-several", "ai1-branch-auto-rule", "ai1-branch-new-rule", "ai1-issues-several",
-            "ai1-entries-one", "ai1-entries-several", "recodoo-several", "recodoo-same-repo",
+            "ai1-entries-one", "ai1-entries-several", "ai1-entries-suggested", "ai1-branch-others", "ai1-issues-file-only", "recodoo-several", "recodoo-same-repo",
         ] {
             assert!(!tpl(&real, k, &[]).is_empty(), "recodoo-github.md has no {k}");
         }
@@ -2562,6 +2595,16 @@ mod tests {
         // two pairs of one repository: said how to do both
         let two = json!({"github": {"repos": [gs[0].clone(), {"repo": "me/Core", "project": "CORE", "work_branch": "other"}]}});
         assert!(section_text(&dir, &two).contains("worktree"));
+        // Only Core was selected, and AI1 wrote an entry for the other repository: nothing of it is filed in Core.
+        let core = [Target::new("CORE", "")];
+        let (m, left) = match_entries(&core, &[json!({"repo": "me/Draw", "issues": [{"request": 1}]})]);
+        assert!(m[0].is_null() && left.len() == 1, "{m:?}");
+        assert!(!match_entries(&core, &[json!({"repo": "me/core"})]).0[0].is_null() && !match_entries(&core, &[json!({"repo": "nobody/knows"})]).0[0].is_null());
+        // With the selected projects as suggestions, the other one is offered too.
+        let only = |suggestions: bool| ai1_text(&json!({"targets": targets::to_json(&[Target::new("CORE", "+new")]), "suggestions": suggestions}), &raw);
+        assert!(!only(false).contains("me/Draw") && only(false).contains("exactly one entry"));
+        let t = only(true);
+        assert!(t.contains("- `me/Core`") && t.contains("- `me/Draw`") && t.contains("1. `CORE`: a new branch") && t.contains("every other project that you add") && !t.contains("exactly one entry") && !t.contains("{{"), "{t}");
         // AI1's part of the prompt
         let _ = std::fs::write(raw.join("x"), "");
         let t = ai1_text(&json!({"targets": targets::to_json(&[ts[0].clone(), Target::new("", "+new")])}), &raw);

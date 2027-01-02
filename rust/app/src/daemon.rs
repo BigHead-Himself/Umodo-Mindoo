@@ -256,6 +256,12 @@ pub struct Choices {
     /// One of the projects can have issues.
     pub filing: bool,
     pub screenshots: bool,
+    /// The issues are filed, and nobody works on them yet.
+    pub file_only: bool,
+    /// They are filed once somebody has read them and says so.
+    pub review: bool,
+    /// "Selected projects are suggestions.", which Umodo's settings say.
+    pub suggestions: bool,
     pub name: String,
     pub models: Vec<String>,
     pub efforts: Vec<String>,
@@ -280,6 +286,9 @@ impl Default for Choices {
             issues: false,
             filing: false,
             screenshots: true,
+            file_only: false,
+            review: false,
+            suggestions: false,
             name: String::new(),
             models: l(&["haiku", "sonnet", "opus"]),
             efforts: l(&["low", "medium", "high", "xhigh", "max"]),
@@ -309,6 +318,9 @@ impl Choices {
             issues: on("issues", d.issues),
             filing: on("issues-possible", d.filing),
             screenshots: on("screenshots", d.screenshots),
+            file_only: on("file-only", d.file_only),
+            review: on("manual-review", d.review),
+            suggestions: on("suggestions", d.suggestions),
             name: s(&v["name"]),
             model: [0, 1, 2].map(|n| place(&models, &v["model"][MODES[n].0], d.model[n])),
             effort: [0, 1, 2].map(|n| place(&efforts, &v["effort"][MODES[n].0], d.effort[n])),
@@ -331,11 +343,22 @@ impl Choices {
         c
     }
 
+    /// There will be issues, so their settings show and count.
+    pub fn files(&self) -> bool {
+        self.mode == RECODOO && self.filing && self.issues
+    }
+
+    /// They are filed, and nobody works on them yet: there is no second stage then, whatever was chosen.
+    pub fn only_files(&self) -> bool {
+        self.files() && self.file_only
+    }
+
     /// What the program takes over.
     pub fn write(&self) -> Value {
         let per = |n: &[usize; 3], l: &[String]| (0..3).filter_map(|i| Some((MODES[i].0.to_string(), json!(l.get(n[i])?)))).collect::<serde_json::Map<_, _>>();
         json!({
             "mode": MODES[self.mode.min(2)].0, "dual": self.dual, "ai2": self.ai2, "issues": self.issues, "screenshots": self.screenshots, "name": self.name,
+            "file-only": self.file_only, "manual-review": self.review, "suggestions": self.suggestions,
             "model": per(&self.model, &self.models), "effort": per(&self.effort, &self.efforts),
             "ai1-model": self.models.get(self.ai1[0]), "ai1-effort": self.efforts.get(self.ai1[1]),
             "pairs": self.pairs.iter().map(|p| json!({"project": p.project, "branch": p.branch})).collect::<Vec<_>>(),
