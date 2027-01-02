@@ -12,16 +12,14 @@ use crate::menu::{Menu, Wish};
 use crate::reco::Open;
 use crate::store::{Reco, State};
 use serde_json::{Value, json};
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 use umodo_formats::time::utc_text;
 use umodo_formats::types::info::ViewKind;
 use umodo_formats::words::pretty;
-use umodo_sdk::explore::{Action, Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
+use umodo_sdk::explore::{Action, Bring, Did, Explorer, Explores, InfoKind, Item, ItemType, Saved, Shown};
 use umodo_sdk::parts::{scroll_y, show};
 use umodo_sdk::parts::play::Played;
 use umodo_sdk::run::{App, View};
@@ -50,12 +48,13 @@ fn word(s: State) -> &'static str {
 
 pub struct Mindoo {
     ex: Explores,
-    list: Shared,
     /// Reading the folders, in the background.
     reading: Option<Receiver<Vec<Reco>>>,
     read: Option<Instant>,
-    /// What is known of all of them, the newest first.
-    all: Vec<Reco>,
+    /// What is known of all of them, the newest first. None: not yet.
+    all: Option<Vec<Reco>>,
+    /// Goes up whenever something in them is different.
+    version: u64,
     pub open: BTreeMap<Area, Open>,
     /// The one that was used last.
     last: Option<Area>,
@@ -65,7 +64,7 @@ pub struct Mindoo {
     pub widget: widget::Widget,
     /// What is dictated into a field.
     dictation: Option<dictate::Dictation>,
-    /// Where recodoos are: at home, and where the program that records puts them.
+    /// Where recodoos are at home.
     folder: PathBuf,
     /// The program that records starts with Umodo.
     ready: bool,
@@ -73,29 +72,38 @@ pub struct Mindoo {
     first: bool,
 }
 
-fn list() -> Listed {
-    Listed::new(
-        vec![Kind::new("recodoo", "Recodoos", "bot", "Tasks that were spoken and shown")],
-        vec![
-            InfoKind::choice("status", "Status", "circle-dot", STATES).edit().filter().wide(120.0),
-            InfoKind::text("project", "Project", "book-marked").filter().wide(120.0),
-            InfoKind::new("date", "Date", "calendar", Shown::Time),
-            InfoKind::new("long", "Length", "timer", Shown::Duration),
-            InfoKind::text("stages", "Stages", "list-checks").wide(210.0),
-            InfoKind::text("about", "What it is about", "align-left").wide(320.0),
-            InfoKind::text("ai", "AIs", "cpu").wide(160.0).unseen(),
-            InfoKind::new("issues", "Issues", "circle-dot", Shown::Number(String::new())).unseen(),
-        ],
-        &[],
-    )
+/// The type of things that Mindoo has. Umodo's index knows them by it: `@recodoo` finds them everywhere.
+fn recodoos() -> ItemType {
+    let infos = vec![
+        InfoKind::choice("status", "Status", "circle-dot", STATES).edit().filter().wide(120.0),
+        InfoKind::text("project", "Project", "book-marked").filter().wide(120.0),
+        InfoKind::new("date", "Date", "calendar", Shown::Time),
+        InfoKind::new("long", "Length", "timer", Shown::Duration),
+        InfoKind::text("stages", "Stages", "list-checks").wide(210.0),
+        InfoKind::text("about", "What it is about", "align-left").wide(320.0),
+        InfoKind::text("ai", "AIs", "cpu").wide(160.0).unseen(),
+        InfoKind::new("issues", "Issues", "circle-dot", Shown::Number(String::new())).unseen(),
+    ];
+    ItemType::new("recodoo", "Recodoos", "bot", "Umodo", infos)
+        .about("Tasks that were spoken and shown, for an AI to carry out")
+        .hue(330.0)
+        .at("date", "long")
+        .files()
+        .actions(vec![
+            Action::new("start-ai2", "play", "Start AI2", "Ctrl+Enter"),
+            Action::new("copy-name", "copy", "Copy its name for a chat", ""),
+            Action::new("done", "check", "Done", ""),
+            Action::new("show", "folder-search", "Show on disk", "").line(),
+        ])
+        .lacks(&["rename", "duplicate", "cut", "copy", "paste"])
 }
 
 fn seeks() -> Vec<Saved> {
     vec![
-        Saved::new("Recodoos", "table", ViewKind::Table, "", "status;project;date;long;stages;about").sort("-date").about("All of them, the newest first"),
-        Saved::new("Waiting", "clock", ViewKind::Table, "status:waits", "project;date;long;about").sort("date").about("Those that wait for AI2, the oldest first"),
-        Saved::new("By Status", "square-kanban", ViewKind::Board, "", "project;date;long").group("status").sort("-date").about("How far each of them is"),
-        Saved::new("By Project", "book-marked", ViewKind::Table, "", "status;date;long;about").group("project").sort("-date").about("What is said about what"),
+        Saved::new("Recodoos", "table", ViewKind::Table, "@recodoo", "status;project;date;long;stages;about").sort("-date").about("All of them, the newest first"),
+        Saved::new("Waiting", "clock", ViewKind::Table, "@recodoo status:waits", "project;date;long;about").sort("date").about("Those that wait for AI2, the oldest first"),
+        Saved::new("By Status", "square-kanban", ViewKind::Board, "@recodoo", "project;date;long").group("status").sort("-date").about("How far each of them is"),
+        Saved::new("By Project", "book-marked", ViewKind::Table, "@recodoo", "status;date;long;about").group("project").sort("-date").about("What is said about what"),
     ]
 }
 
@@ -118,23 +126,12 @@ fn item(r: &Reco) -> Item {
 }
 
 pub fn app() -> Box<dyn App> {
-    let l: Shared = Rc::new(RefCell::new(list()));
-    let shared = l.clone();
     Box::new(Mindoo {
-        ex: Explores::new(&["explore"], seeks(), move |_| {
-            let mut e = Explorer::new(&shared).nothing("Nothing recorded yet", "Say and show what you want, and it becomes a task that an AI carries out.");
-            e.actions = vec![
-                Action::new("start-ai2", "play", "Start AI2", "Ctrl+Enter"),
-                Action::new("copy-name", "copy", "Copy its name for a chat", ""),
-                Action::new("done", "check", "Done", ""),
-                Action::new("show", "folder-search", "Show on disk", "").line(),
-            ];
-            e
-        }),
-        list: l,
+        ex: Explores::new(&["explore"], seeks(), |_| Explorer::of(&["recodoo"]).nothing("Nothing recorded yet", "Say and show what you want, and it becomes a task that an AI carries out.")),
         reading: None,
         read: None,
-        all: vec![],
+        all: None,
+        version: 0,
         open: BTreeMap::new(),
         last: None,
         menus: vec![],
@@ -152,32 +149,35 @@ impl Mindoo {
     fn look(&mut self, cx: &Cx) {
         if let Some(l) = self.reading.as_ref().and_then(|r| r.try_recv().ok()) {
             self.reading = None;
-            if self.all.iter().map(|r| (&r.folder, &r.v)).ne(l.iter().map(|r| (&r.folder, &r.v))) {
-                self.list.borrow_mut().set(l.iter().map(item).collect());
-                self.all = l;
+            let same = self.all.as_ref().is_some_and(|all| all.iter().map(|r| (&r.folder, &r.v)).eq(l.iter().map(|r| (&r.folder, &r.v))));
+            if !same {
+                (self.all, self.version) = (Some(l), self.version + 1);
             }
         }
         if self.reading.is_none() && self.read.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
             self.read = Some(Instant::now());
             let (say, done) = channel();
-            let mut folders = vec![self.folder.clone()];
-            let own = PathBuf::from(&self.menu.c.folder);
-            if own.is_dir() && own != self.folder {
-                folders.push(own);
-            }
-            let w = cx.waker.clone();
+            let (folders, w) = (self.folders(), cx.waker.clone());
             std::thread::spawn(move || {
-                let mut l: Vec<Reco> = folders.iter().flat_map(|f| store::all(f)).collect();
-                l.sort_by_key(|r| std::cmp::Reverse(r.from));
-                let _ = say.send(l);
+                let _ = say.send(store::all_of(&folders));
                 w.wake();
             });
             self.reading = Some(done);
         }
     }
 
+    /// Where recodoos are: at home, and where the program that records puts them.
+    fn folders(&self) -> Vec<PathBuf> {
+        let own = Some(PathBuf::from(&self.menu.c.folder)).filter(|o| *o != self.folder && o.is_dir());
+        [self.folder.clone()].into_iter().chain(own).collect()
+    }
+
+    fn all(&self) -> &[Reco] {
+        self.all.as_deref().unwrap_or_default()
+    }
+
     fn waits(&self) -> Vec<Reco> {
-        self.all.iter().rev().filter(|r| r.state == State::Waits).cloned().collect()
+        self.all().iter().rev().filter(|r| r.state == State::Waits).cloned().collect()
     }
 
     fn settings(&mut self, cx: &Cx) {
@@ -238,12 +238,12 @@ impl Mindoo {
 
     /// The context for those that wait for AI2.
     fn waiting(&self) -> Option<String> {
-        let n = self.all.iter().filter(|r| r.state == State::Waits).count();
+        let n = self.all().iter().filter(|r| r.state == State::Waits).count();
         (n > 0).then(|| format!("waiting/{n}"))
     }
 
     fn begin(&mut self, cx: &mut Cx, p: &Path) {
-        if let Some(r) = self.all.iter().find(|r| r.folder == p) {
+        if let Some(r) = self.all().iter().find(|r| r.folder == p) {
             reco::start(cx, r);
             self.read = None;
         }
@@ -252,11 +252,11 @@ impl Mindoo {
     /// Changes one, wherever it is shown.
     fn change(&mut self, cx: &mut Cx, id: &str, f: impl FnOnce(&mut Reco, i64) -> Result<(), String>) {
         let now = cx.now().at;
-        if let Some(r) = self.all.iter_mut().find(|r| r.folder.to_string_lossy() == id) {
+        if let Some(r) = self.all.iter_mut().flatten().find(|r| r.folder.to_string_lossy() == id) {
             if let Err(e) = f(r, now) {
                 cx.toast("triangle-alert", e);
             }
-            self.list.borrow_mut().set(self.all.iter().map(item).collect());
+            self.version += 1;
         }
     }
 
@@ -264,7 +264,7 @@ impl Mindoo {
         match n {
             "start-ai2" => l.iter().for_each(|i| self.begin(cx, i.id.as_ref())),
             "copy-name" => {
-                let l: Vec<String> = l.iter().filter_map(|i| Some(self.all.iter().find(|r| r.folder.to_string_lossy() == i.id)?.word())).collect();
+                let l: Vec<String> = l.iter().filter_map(|i| Some(self.all().iter().find(|r| r.folder.to_string_lossy() == i.id)?.word())).collect();
                 cx.copy(l.join("\n"));
                 cx.toast("copy", "Paste it into a chat, and it takes the task over");
             }
@@ -278,6 +278,29 @@ impl Mindoo {
                 }
                 self.read = None;
                 daemon::ask(cmd::LOOK);
+            }
+            _ => {}
+        }
+    }
+
+    /// Somebody did something with recodoos, here or wherever else they were found.
+    fn done(&mut self, cx: &mut Cx, area: Option<Area>, d: Did) {
+        match d {
+            Did::Open(i, how) => cx.open("recodoo", how, area, json!({"path": i.id})),
+            Did::Act(n, l) => self.act(cx, &n, &l),
+            Did::Set(ids, info, to) if info == "status" => {
+                for id in ids {
+                    self.change(cx, &id, |r, now| match to.as_str() {
+                        Some("done") => r.set_done(true, "Said by hand"),
+                        Some(s @ ("waits" | "work")) => {
+                            if r.state == State::Done {
+                                r.set_done(false, "")?;
+                            }
+                            r.mark(if s == "waits" { "waits" } else { "taken" }, now)
+                        }
+                        _ => Err("Only Mindoo itself can say that".into()),
+                    });
+                }
             }
             _ => {}
         }
@@ -338,6 +361,7 @@ impl App for Mindoo {
             sections,
             commands,
             contexts,
+            types: vec![recodoos()],
             settings: vec![Setting::new("Recording", "ready", "Ready at once", "The program that records starts with Umodo, so that its hotkeys don't have to wait for it", SetBy::Switch, true)],
             tips: vec![
                 "A click on a sentence of a task goes to the moment where it was said.".into(),
@@ -431,8 +455,12 @@ impl App for Mindoo {
         if n.menu || !self.menus.is_empty() {
             cx.context("menu");
         }
+        let wanted = cx.is_wanted("recodoo");
         if self.menu.linked {
-            return self.dictation.is_some().then_some(0.5);
+            if wanted {
+                self.look(cx);
+            }
+            return if self.dictation.is_some() { Some(0.5) } else { wanted.then_some(2.1) };
         }
         self.look(cx);
         if let Some(m) = n.mode.filter(|_| n.phase != Phase::Idle) {
@@ -501,26 +529,26 @@ impl App for Mindoo {
         }
         self.ex.view(ui, v);
         for (area, d) in self.ex.did() {
-            match d {
-                Did::Open(i, how) => cx.open("recodoo", how, Some(area), json!({"path": i.id})),
-                Did::Act(n, l) => self.act(cx, &n, &l),
-                Did::Set(ids, info, to) if info == "status" => {
-                    for id in ids {
-                        self.change(cx, &id, |r, now| match to.as_str() {
-                            Some("done") => r.set_done(true, "Said by hand"),
-                            Some(s @ ("waits" | "work")) => {
-                                if r.state == State::Done {
-                                    r.set_done(false, "")?;
-                                }
-                                r.mark(if s == "waits" { "waits" } else { "taken" }, now)
-                            }
-                            _ => Err("Only Mindoo itself can say that".into()),
-                        });
-                    }
-                }
-                _ => {}
-            }
+            self.done(cx, Some(area), d);
         }
+    }
+
+    /// They are read again and again while somebody looks for them.
+    fn bring(&mut self, _: &mut Cx, b: &mut Bring) {
+        if let Some(l) = &self.all
+            && b.is_new(self.version)
+        {
+            b.set(l.iter().map(item).collect());
+        }
+    }
+
+    fn did(&mut self, cx: &mut Cx, what: Did) {
+        // It may have been started for this.
+        if self.all.is_none() {
+            self.menu.look(cx);
+            (self.all, self.version) = (Some(store::all_of(&self.folders())), self.version + 1);
+        }
+        self.done(cx, None, what);
     }
 
     fn run(&mut self, cx: &mut Cx, r: &Run) -> bool {

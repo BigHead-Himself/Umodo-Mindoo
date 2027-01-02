@@ -193,6 +193,13 @@ impl Reco {
     }
 }
 
+/// All in these folders, the newest first.
+pub fn all_of(folders: &[PathBuf]) -> Vec<Reco> {
+    let mut l: Vec<Reco> = folders.iter().flat_map(|f| all(f)).collect();
+    l.sort_by_key(|r| std::cmp::Reverse(r.from));
+    l
+}
+
 /// All in a folder: the finished ones, and the recordings that aren't recodoos yet.
 pub fn all(folder: &Path) -> Vec<Reco> {
     let dirs = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();

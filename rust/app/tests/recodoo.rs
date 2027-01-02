@@ -1,13 +1,23 @@
 //! A recodoo is found, played back, changed and marked.
 
 use serde_json::json;
-use umodo_try::{World, rest, run, until};
+use umodo_try::{Quiet, World, rest, run, until};
 
 #[test]
 fn a_recodoo() {
     umodo_mindoo::daemon::OFF.store(true, std::sync::atomic::Ordering::Relaxed);
     let w = World::with("mindoo", vec![umodo_mindoo::app]);
     let folder = w.home.join("your-stuff/Base/Mindoos/Recodoos/Field-Guide__a-page-for-each-plate");
+    // Whoever looks for recodoos finds them, also before Mindoo has ever run.
+    let mut e = w.window("explorer", "contents", json!({"seek": {}, "find": "@recodoo"}));
+    until(&mut e, "both of them", |q| q.says("A page for each plate") && q.says("Check the Latin names"));
+    let find = |e: &mut Quiet, text: &str| {
+        e.hot("Ctrl+F").hot("Ctrl+A").write(text);
+        rest(e);
+    };
+    find(&mut e, "@recodoo status:waits");
+    until(&mut e, "the one that waits", |q| q.says("A page for each plate") && !q.says("Check the Latin names"));
+
     let mut q = w.window("mindoo", "explore", json!({"seek": "Waiting"}));
     q.size(1500.0, 950.0);
     until(&mut q, "only those that wait are there", |q| q.says("A page for each plate") && !q.says("Check the Latin names"));
@@ -49,4 +59,18 @@ fn a_recodoo() {
     until(&mut q, "it is done", |q| q.says("Not done"));
     assert!(std::fs::read_to_string(folder.join("_.recodoo")).unwrap().contains("Said by hand"));
     until(&mut q, "nothing waits any more", |_| w.held("mindoo:waiting").is_empty());
+
+    // Said elsewhere, it is the same.
+    let mut e = w.window("explorer", "contents", json!({"seek": {}, "find": "@recodoo status:done"}));
+    until(&mut e, "both are done", |q| q.says("A page for each plate") && q.says("Check the Latin names"));
+    let c = e.stage.texts.iter().find(|t| t.0 == "A page for each plate").unwrap().1.center();
+    e.right_click_at(c.x, c.y);
+    rest(&mut e);
+    let c = e.stage.texts.iter().rfind(|t| t.0 == "Done").unwrap().1.center();
+    e.click_at(c.x, c.y);
+    // It is no longer among the results, only in the preview beside them.
+    until(&mut e, "it waits again", |q| {
+        let t = &q.stage.texts;
+        t.iter().filter(|t| t.0 == "A page for each plate").count() == 1 && t.iter().any(|t| t.0.starts_with("Status: Waits")) && w.held("mindoo:waiting/1").len() == 1
+    });
 }
