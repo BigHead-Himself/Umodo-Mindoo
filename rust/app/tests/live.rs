@@ -45,3 +45,19 @@ fn both_sides_show_the_same_choices() {
     daemon::choose(&was).unwrap();
     wait("the choice from before", || daemon::chosen().filter(|g| g.1.dual == was.dual && g.1.mode == was.mode));
 }
+
+/// Those for issues, and what Umodo's settings say about the projects. Nothing is shown.
+#[test]
+#[ignore = "needs a mindoo.exe --test that runs"]
+fn settings_for_issues_reach_the_program() {
+    assert!(std::env::var_os("MINDOO_TEST").is_some(), "only with one that was started for tests");
+    daemon::ask(cmd::SAY).unwrap();
+    let was = wait("what is chosen", daemon::chosen).1;
+    let mut c = was.clone();
+    (c.file_only, c.review, c.suggestions, c.screenshots) = (!was.file_only, !was.review, !was.suggestions, !was.screenshots);
+    daemon::choose(&c).unwrap();
+    let got = wait("the other choice", || daemon::chosen().filter(|g| g.1.file_only == c.file_only)).1;
+    assert_eq!((got.review, got.suggestions, got.screenshots, got.dual), (c.review, c.suggestions, c.screenshots, was.dual));
+    daemon::choose(&was).unwrap();
+    wait("the choice from before", || daemon::chosen().filter(|g| g.1.file_only == was.file_only && g.1.suggestions == was.suggestions));
+}
