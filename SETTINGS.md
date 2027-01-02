@@ -100,6 +100,7 @@ For recodoos, and for `mindoo gh`. Mindoo uses the GitHub CLI (`gh`), logged in 
 | `github/screenshots` | `false` | Whether issues carry the screenshots of the recodoo. Off: they stay on this disk, and AI1 describes them in words. The menu keeps what was chosen there last. |
 | `github/file-only` | `false` | The issues are filed, and nobody works on them until you say so. There is no Dual Stage then. The menu keeps what was chosen there last. |
 | `github/manual-review` | `false` | Off: the issues are filed as soon as AI1 has written the task down. On: they wait until you have read them and choose "File its issues" for that recodoo. The menu keeps what was chosen there last. |
+| `github/priority` | `"low"` | The priority that issues have unless something else is said: `"urgent"`, `"high"`, `"medium"` or `"low"`. Each recodoo starts with it, the menu can change it for one of them, and AI1 gives single issues another one when what you said calls for it. |
 | `github/label` | `"from-recodoo"` | A label for all issues that a recodoo files. `""`: none. |
 | `github/parent-min` | `3` | With this many new issues or more, a recodoo files one above them that says what they have in common. 0: never. |
 | `github/fetch-minutes` | `10` | `git fetch` before the list of branches is shown, at most every this many minutes per repository. 0: never. |

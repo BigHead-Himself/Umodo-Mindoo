@@ -19,6 +19,7 @@ use crate::meter::Meter;
 use crate::modes::{self, Choice, Mode};
 use crate::shared::{Action, MenuCmd, SharedRef};
 use crate::targets::{self, Target};
+use crate::triage;
 use crate::ui::{Ev, push};
 use crate::{config, drawdoo, files, github, recorded, util, win};
 
@@ -309,6 +310,11 @@ pub struct MenuWin {
     screenshots: bool,
     file_only: bool,
     review: bool,
+    /// How important the issues are (its place in `triage::PRIORITIES`): one recodoo's, as its name is, so the next one doesn't
+    /// become urgent by accident. Whether its list is open.
+    priority: usize,
+    priority_open: bool,
+    priority_hover: Option<usize>,
     /// "Selected projects are suggestions.": set in Umodo's settings, not in this menu (state\menu.json).
     suggestions: bool,
     /// recodoo's project/branch pairs, never none (one recodoo's, as the name is); the pair whose list is open.
@@ -348,6 +354,11 @@ pub struct MenuWin {
     dirty: bool,
     last_sig: String,
     blink_t0: Instant,
+}
+
+/// What each recodoo starts with.
+fn usual_priority() -> usize {
+    triage::rank(Some(triage::usual()))
 }
 
 fn state_file() -> std::path::PathBuf {
@@ -394,6 +405,9 @@ impl MenuWin {
             screenshots,
             file_only,
             review,
+            priority: usual_priority(),
+            priority_open: false,
+            priority_hover: None,
             suggestions,
             pairs: vec![Pair::default()],
             branch_open: None,
@@ -538,6 +552,11 @@ impl MenuWin {
         self.publish();
     }
 
+    fn set_priority(&mut self, n: usize) {
+        self.priority = n.min(triage::PRIORITIES.len() - 1);
+        self.publish();
+    }
+
     fn set_branch(&mut self, pair: usize, branch: String) {
         let Some(p) = self.pairs.get_mut(pair) else { return };
         p.branch = branch;
@@ -583,6 +602,7 @@ impl MenuWin {
                 screenshots: reco && issues && self.screenshots,
                 file_only: reco && only_files,
                 review: reco && issues && self.review,
+                priority: if reco && issues { triage::PRIORITIES[self.priority].into() } else { String::new() },
                 suggestions: reco && self.suggestions,
             };
         }
@@ -610,6 +630,7 @@ impl MenuWin {
         crate::umodo::write(&serde_json::json!({
             "mode": self.mode.name(), "dual": self.dual, "ai2": self.ai2, "issues": self.issues, "issues-possible": self.issues_available(),
             "screenshots": self.screenshots, "file-only": self.file_only, "manual-review": self.review, "suggestions": self.suggestions, "name": self.name,
+            "priority": triage::PRIORITIES[self.priority].to_lowercase(), "usual-priority": triage::usual().to_lowercase(),
             "models": self.steps_model(Mode::Reco).labels, "efforts": self.steps_effort(Mode::Reco).labels,
             "model": per(&|m| self.steps_model(m)), "effort": per(&|m| self.steps_effort(m)),
             "ai1-model": self.steps(Slot::Ai1, true).label(), "ai1-effort": self.steps(Slot::Ai1, false).label(),
@@ -625,6 +646,9 @@ impl MenuWin {
         (self.file_only, self.review, self.suggestions) = (on("file-only", self.file_only), on("manual-review", self.review), on("suggestions", self.suggestions));
         if let Some(s) = v["name"].as_str() {
             self.name = s.into();
+        }
+        if let Some(p) = v["priority"].as_str().and_then(triage::priority) {
+            self.priority = triage::rank(Some(p));
         }
         let place = |st: Steps, to: &serde_json::Value| to.as_str().and_then(|s| st.labels.iter().position(|l| l.eq_ignore_ascii_case(s)));
         for m in [Mode::Tidy, Mode::Marko, Mode::Reco] {
@@ -701,8 +725,10 @@ impl MenuWin {
             MenuCmd::Ai2(on) => self.set_ai2(on),
             MenuCmd::Ended => {
                 self.cancel_armed = None;
-                // The project/branch pairs and the name belong to one recodoo.
+                // The project/branch pairs, the name and the priority belong to one recodoo.
                 self.pairs = vec![Pair::default()];
+                self.priority = usual_priority();
+                self.priority_open = false;
                 self.project_open = None;
                 self.branch_open = None;
                 self.name.clear();
@@ -759,6 +785,7 @@ impl MenuWin {
 
     fn reduce(&mut self) {
         self.end_edit(true);
+        self.priority_open = false;
         self.project_open = None;
         self.branch_open = None;
         self.wait_open = false;
@@ -791,6 +818,7 @@ impl MenuWin {
 
     pub fn close(&mut self) {
         self.end_edit(true);
+        self.priority_open = false;
         self.project_open = None;
         self.branch_open = None;
         self.rec_open = false;
@@ -845,6 +873,9 @@ impl MenuWin {
             screenshots: self.screenshots,
             file_only: self.file_only,
             review: self.review,
+            priority: self.priority,
+            priority_open: self.priority_open,
+            priority_hover: self.priority_hover,
             pairs: self.pairs.iter().map(pair_view).collect(),
             can_add: self.can_add(scale),
             branch_open: self.branch_open,
@@ -915,6 +946,7 @@ impl MenuWin {
                         v.pairs.iter().map(|p| format!("{},{:?},{},{};", p.project, p.kind, p.branch, p.branches.len())).collect::<String>(),
                         github::generation()
                     )
+                    + &format!("|{}{}{:?}", v.priority, v.priority_open, v.priority_hover)
                     + &format!("|{}{}{}", v.wait_open, v.wait_scroll, v.waiting.iter().map(|w| format!("{},{};", w.label, w.note)).collect::<String>())
                     + &format!("|{}|{:?}|{}", v.rec_open, v.rec_hover, v.rec_items.iter().map(|i| format!("{}{}", i.on as u8, i.enabled as u8)).collect::<String>());
                 let live = matches!(v.phase, Phase::Recording | Phase::Starting);
@@ -1071,6 +1103,9 @@ impl MenuWin {
             Hit::FileOnly => "File only: off\nthe issues are filed, and then worked on\nclick: on (they are only filed)".into(),
             Hit::Review if self.review => "Manual review: on\nthe issues are filed once you have read them and say so\n(Umodo's Mindoo: right-click the recodoo, File its issues)\nclick: off".into(),
             Hit::Review => "Manual review: off\nthe issues are filed as soon as AI1 has written them\nclick: on (you read them first)".into(),
+            Hit::Priority | Hit::PriorityItem(_) => {
+                "Priority of this recodoo's issues: what comes first\nAI1 gives one of them another priority when what you said calls for it\n(the next recodoo starts with the usual one again) · click or scroll".into()
+            }
             Hit::Branch(_) | Hit::BranchItem(_) => {
                 "Branch to work on: AUTO = AI chooses (the checked-out one\nwhen the task continues it, else a new one; never the default\nbranch unless you pick it here) · click or scroll".into()
             }
@@ -1173,6 +1208,12 @@ impl MenuWin {
                         _ => None,
                     };
                 }
+                if self.priority_open {
+                    self.priority_hover = match hit {
+                        Some(Hit::PriorityItem(i)) => Some(i),
+                        _ => None,
+                    };
+                }
                 if self.branch_open.is_some() {
                     self.branch_hover = match hit {
                         Some(Hit::BranchItem(i)) => Some(i),
@@ -1205,6 +1246,7 @@ impl MenuWin {
                     self.tip_for = None;
                     self.project_hover = None;
                     self.branch_hover = None;
+                    self.priority_hover = None;
                     self.rec_hover = None;
                     self.hide_tip();
                     self.dirty = true;
@@ -1222,7 +1264,11 @@ impl MenuWin {
                 let off_branch = self.branch_open.is_some_and(|i| !matches!(hit, Some(Hit::BranchItem(_))) && hit != Some(Hit::Branch(i)));
                 let off_rec = self.rec_open && !matches!(hit, Some(Hit::RecItem(_)) | Some(Hit::Recording) | Some(Hit::RecPanel));
                 let off_wait = self.wait_open && !matches!(hit, Some(Hit::Waiting | Hit::WaitRow(_) | Hit::WaitCopy(_) | Hit::WaitRun(_) | Hit::WaitPanel));
-                if off_project || off_branch || off_rec || off_wait {
+                let off_priority = self.priority_open && !matches!(hit, Some(Hit::Priority | Hit::PriorityItem(_)));
+                if off_project || off_branch || off_rec || off_wait || off_priority {
+                    if off_priority {
+                        self.priority_open = false;
+                    }
                     if off_project {
                         self.project_open = None;
                     }
@@ -1307,6 +1353,7 @@ impl MenuWin {
                         let now = self.pairs.get(pair).map(|p| p.project).unwrap_or(0) as i32;
                         self.set_project(pair, (now + step).clamp(0, n - 1) as usize);
                     }
+                    Some(Hit::Priority | Hit::PriorityItem(_)) => self.set_priority((self.priority as i32 + step).max(0) as usize),
                     Some(Hit::Branch(_) | Hit::BranchItem(_)) => {
                         let items = self.branch_items(pair);
                         let i = items.iter().position(|b| self.pairs.get(pair).is_some_and(|p| p.branch == b.value)).unwrap_or(0) as i32;
@@ -1442,6 +1489,15 @@ impl MenuWin {
                 self.save();
                 self.publish();
                 self.tip_for = Some((hit, Instant::now()));
+            }
+            Hit::Priority => {
+                self.priority_open = !self.priority_open;
+                self.priority_hover = None;
+                (self.project_open, self.branch_open, self.rec_open, self.wait_open) = (None, None, false, false);
+            }
+            Hit::PriorityItem(i) => {
+                self.priority_open = false;
+                self.set_priority(i);
             }
             Hit::Recording => {
                 self.rec_open = !self.rec_open;

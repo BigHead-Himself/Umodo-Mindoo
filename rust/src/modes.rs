@@ -125,6 +125,8 @@ pub struct Choice {
     pub file_only: bool,
     /// recodoo, with Issues on: they are filed once the user has read them and says so.
     pub review: bool,
+    /// recodoo, with Issues on: how important they are (triage.rs), where nothing else was said about one.
+    pub priority: String,
     /// recodoo: the chosen projects are only the main ones; AI may also work on others that the user asks to change.
     pub suggestions: bool,
 }

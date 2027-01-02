@@ -246,6 +246,9 @@ pub struct Pair {
     pub branches: Vec<Branch>,
 }
 
+/// How important issues are, as GitHub has it.
+pub const PRIORITIES: [&str; 4] = ["Urgent", "High", "Medium", "Low"];
+
 /// What is chosen for the next recording, and what there is to choose from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choices {
@@ -260,6 +263,9 @@ pub struct Choices {
     pub file_only: bool,
     /// They are filed once somebody has read them and says so.
     pub review: bool,
+    /// How important they are (its place in `PRIORITIES`). It is the next recodoo's only: the one after that starts with the usual one.
+    pub priority: usize,
+    pub usual_priority: usize,
     /// "Selected projects are suggestions.", which Umodo's settings say.
     pub suggestions: bool,
     pub name: String,
@@ -288,6 +294,8 @@ impl Default for Choices {
             screenshots: true,
             file_only: false,
             review: false,
+            priority: 3,
+            usual_priority: 3,
             suggestions: false,
             name: String::new(),
             models: l(&["haiku", "sonnet", "opus"]),
@@ -307,6 +315,7 @@ impl Choices {
     pub fn read(v: &Value) -> Choices {
         let d = Choices::default();
         let on = |k: &str, was: bool| v[k].as_bool().unwrap_or(was);
+        let rank = |k: &str| PRIORITIES.iter().position(|p| v[k].as_str().is_some_and(|s| s.eq_ignore_ascii_case(p)));
         let s = |v: &Value| v.as_str().unwrap_or("").to_string();
         let all = |k: &str, was: Vec<String>| v[k].as_array().map_or(was, |l| l.iter().map(s).collect());
         let (models, efforts) = (all("models", d.models), all("efforts", d.efforts));
@@ -320,6 +329,8 @@ impl Choices {
             screenshots: on("screenshots", d.screenshots),
             file_only: on("file-only", d.file_only),
             review: on("manual-review", d.review),
+            priority: rank("priority").unwrap_or(d.priority),
+            usual_priority: rank("usual-priority").unwrap_or(d.usual_priority),
             suggestions: on("suggestions", d.suggestions),
             name: s(&v["name"]),
             model: [0, 1, 2].map(|n| place(&models, &v["model"][MODES[n].0], d.model[n])),
@@ -358,7 +369,7 @@ impl Choices {
         let per = |n: &[usize; 3], l: &[String]| (0..3).filter_map(|i| Some((MODES[i].0.to_string(), json!(l.get(n[i])?)))).collect::<serde_json::Map<_, _>>();
         json!({
             "mode": MODES[self.mode.min(2)].0, "dual": self.dual, "ai2": self.ai2, "issues": self.issues, "screenshots": self.screenshots, "name": self.name,
-            "file-only": self.file_only, "manual-review": self.review, "suggestions": self.suggestions,
+            "file-only": self.file_only, "manual-review": self.review, "priority": PRIORITIES[self.priority.min(3)].to_lowercase(), "suggestions": self.suggestions,
             "model": per(&self.model, &self.models), "effort": per(&self.effort, &self.efforts),
             "ai1-model": self.models.get(self.ai1[0]), "ai1-effort": self.efforts.get(self.ai1[1]),
             "pairs": self.pairs.iter().map(|p| json!({"project": p.project, "branch": p.branch})).collect::<Vec<_>>(),

@@ -45,6 +45,7 @@
     "github/screenshots": false,
     "github/file-only": false,
     "github/manual-review": false,
+    "github/priority": "low",
     "github/label": "from-recodoo",
     "github/parent-min": 3,
     "github/fetch-minutes": 10,

@@ -44,6 +44,7 @@ mod selection;
 mod shared;
 mod targets;
 mod tooltip;
+mod triage;
 mod trust;
 mod uia;
 mod ui;
@@ -210,10 +211,12 @@ fn shot(args: &[String]) -> i32 {
         let kind = if project.is_empty() { menu::Kind::Auto } else if n > 2 { menu::Kind::Repo } else { menu::Kind::NoRepo };
         menu::PairView { project: project.into(), kind, branches: branches[..n].to_vec(), branch }
     };
-    let gh = View { issues: true, issues_enabled: true, screenshots: true, pairs: vec![pair("UMOD", 6, 2)], ..reco.clone() };
+    let gh = View { issues: true, issues_enabled: true, screenshots: true, priority: 3, pairs: vec![pair("UMOD", 6, 2)], ..reco.clone() };
     shots.push(("full-recodoo-issues", menu::full(&View { hover: Some(Hit::Issues), ..gh.clone() })));
     shots.push(("full-recodoo-issues-no-screenshots", menu::full(&View { screenshots: false, hover: Some(Hit::Screenshots), ..gh.clone() })));
     shots.push(("full-recodoo-file-only", menu::full(&View { file_only: true, review: true, hover: Some(Hit::FileOnly), ..gh.clone() })));
+    shots.push(("full-recodoo-priority", menu::full(&View { priority: 0, hover: Some(Hit::Priority), ..gh.clone() })));
+    shots.push(("full-recodoo-priority-list", menu::full(&View { priority: 3, priority_open: true, priority_hover: Some(1), hover: Some(Hit::PriorityItem(1)), ..gh.clone() })));
     shots.push(("full-recodoo-branch-list", menu::full(&View { branch_open: Some(0), branch_hover: Some(3), ..gh.clone() })));
     // Several project/branch pairs (2026-12-25): the last one AUTO; a list open; the most there can be
     let two = View { pairs: vec![pair("UMOD-Core", 6, 2), pair("UMOD-Drawdoo", 6, 1)], hover: Some(Hit::AddPair), ..gh.clone() };

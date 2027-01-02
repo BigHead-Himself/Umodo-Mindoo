@@ -78,11 +78,12 @@ fn settings_for_issues() {
     assert!(c.files() && c.only_files() && c.dual, "what was chosen for Dual stage stays");
     c.review = true;
     c.suggestions = true;
+    c.priority = 0;
     let mut v = c.write();
     v["issues-possible"] = json!(true);
     let again = Choices::read(&v);
-    assert!(again.only_files() && again.review && again.suggestions);
+    assert!(again.only_files() && again.review && again.suggestions && again.priority == 0);
     // One that is older than these settings.
     let old = Choices::read(&json!({"issues": true, "issues-possible": true}));
-    assert!(old.files() && !old.only_files() && !old.review && !old.suggestions);
+    assert!(old.files() && !old.only_files() && !old.review && !old.suggestions && old.priority == 3);
 }

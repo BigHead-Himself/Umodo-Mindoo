@@ -36,5 +36,5 @@ started for it.
      log), and ask before doing it a second time, unless the user said to.
 3. **Carry it out** completely, with the user's usual rules. Whatever else the user wrote beside the name counts too, and
    wins over the recodoo. What this chat was about before is context, no more. If the recodoo has a GitHub section, do
-   what it says about the branch and the issues. Its "Other requests", and whatever the user wrote beside the name that
+   what it says about the branch and the issues: claim them first (`gh start`), and leave them In review at the end. Its "Other requests", and whatever the user wrote beside the name that
    isn't work on the repository, are carried out too, but nothing on GitHub mentions them.

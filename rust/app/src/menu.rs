@@ -1,6 +1,6 @@
 //! The section Mindoo: what to make of the next recording, who does it, and the recording while it runs.
 
-use crate::daemon::{self, Choices, MODES, Now, Pair, Phase, RECODOO, Where, cmd};
+use crate::daemon::{self, Choices, MODES, Now, PRIORITIES, Pair, Phase, RECODOO, Where, cmd};
 use crate::store::{Reco, State};
 use egui::{Rect, Sense, Ui, pos2, vec2};
 use metalcore::widgets::draw;
@@ -171,6 +171,16 @@ impl Menu {
                     let on = self.c.review;
                     b(&mut self.c.review, "scan-eye", "Manual review", if on { "On: the issues are filed once you have read them and choose \"File its issues\" for that recodoo" } else { "Off: AI1 files the issues immediately after the recording stops" });
                 });
+                let (usual, mut k) = (self.c.usual_priority, Some(self.c.priority));
+                let mut back = false;
+                let mut reset = || back = true;
+                let tips = ["Before all else", "The next one", "Soon", "When there is time"];
+                Setv::new("flag", "Priority").tip("How important the issues of this recodoo are. AI1 gives one of them another priority when what you said calls for it").share(0.3).resets(true).show(
+                    ui,
+                    (self.c.priority != usual).then_some(&mut reset as &mut dyn FnMut()),
+                    |ui, w| Drop::new(PRIORITIES.iter().zip(tips).map(|(p, t)| Choice::new("", *p).tip(t))).wide(w).show(ui, &mut k).changed(),
+                );
+                self.c.priority = if back { usual } else { k.unwrap_or(usual) };
             });
         }
         let usual = Choices::default();

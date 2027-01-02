@@ -179,6 +179,7 @@ impl Recodoo {
             j.insert("screenshots".into(), c.screenshots.into());
             j.insert("file_only".into(), c.file_only.into());
             j.insert("manual_review".into(), c.review.into());
+            j.insert("priority".into(), c.priority.clone().into());
             j.insert("suggestions".into(), c.suggestions.into());
         });
     }

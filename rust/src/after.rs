@@ -53,7 +53,7 @@ pub fn keep_skipped(w: &Written, folder: &Path, worked: &[String], known: &[Stri
     let doer = |what: &str| pick(&format!("{}_{what}", if solo { "ai1" } else { "ai2" }));
     let off = |k: &str| w.info[k].as_bool().unwrap_or(false);
     meta["choices"] = json!({
-        "issues": off("issues"), "screenshots": off("screenshots"), "manual_review": off("manual_review"), "start": w.info["start"], "ended": w.end, "account": w.account,
+        "issues": off("issues"), "screenshots": off("screenshots"), "manual_review": off("manual_review"), "priority": w.info["priority"], "start": w.info["start"], "ended": w.end, "account": w.account,
         "ai1_model": pick("ai1_model"), "ai1_effort": pick("ai1_effort"), "ai2_model": doer("model"), "ai2_effort": doer("effort"),
     });
     if files::set_recodoo(&to, &meta).is_ok() { projects } else { vec![] }

@@ -717,7 +717,7 @@ mod tests {
             "targets": [{"project": "UMOD-Core", "branch": "me/Core:round"}, {"project": "", "branch": "+new"}, {"project": "META", "branch": ""}],
             "status": "recording", "start_local": "2026-12-26 10:12:03", "raw": "O:\\Mindoos\\raw\\x", "monitors": [[0, 0, 2560, 1440]],
             "foreground_at_start": {"title": "a_b.rs", "app": "Code.exe"}, "auto_ai2": false, "issues": true,
-            "file_only": false, "manual_review": true, "suggestions": false,
+            "file_only": false, "manual_review": true, "priority": "High", "suggestions": false,
             "selection": {"from": "Code.exe", "chars": 12, "text_file": "selection.txt"},
             "dual_stage": true, "ai1_model": "opus", "ai1_effort": "xhigh", "ai2_model": "opus", "ai2_effort": "max",
         });

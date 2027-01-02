@@ -11,6 +11,7 @@ use skia_safe::{
 };
 
 use crate::modes::Mode;
+use crate::triage::PRIORITIES;
 
 // --- theme --------------------------------------------------------------------------------------------------
 
@@ -74,6 +75,12 @@ pub mod icon {
     pub const UP: char = '\u{E70E}';
     pub const DOCUMENT: char = '\u{E8A5}';
     pub const CHECKLIST: char = '\u{E9D5}';
+    pub const FLAG: char = '\u{E7C1}';
+}
+
+/// What a priority is shown with, by its place in `triage::PRIORITIES` (as GitHub shows them: pink, red, yellow, green).
+pub fn priority_color(n: usize) -> Color {
+    [rgb(0xff8fd0), rgb(0xff6b7a), rgb(0xffc857), rgb(0x42dbad)][n.min(3)]
 }
 
 pub fn mode_icon(m: Mode) -> char {
@@ -111,6 +118,9 @@ pub enum Hit {
     Screenshots,
     FileOnly,
     Review,
+    /// recodoo, in the row under those, as long as it is there: how important its issues are, and the open list's items.
+    Priority,
+    PriorityItem(usize),
     /// recodoo: the Recording button (the fifth): a pop-up of what screen recordings, Drawdoo's magnifier and its
     /// snips show (2026-12-04; Drawdoo's F6 menu), its items, and its background.
     Recording,
@@ -230,6 +240,10 @@ pub struct View {
     pub screenshots: bool,
     pub file_only: bool,
     pub review: bool,
+    /// How important the issues are (its place in `triage::PRIORITIES`), whether its list is open, the item under the pointer.
+    pub priority: usize,
+    pub priority_open: bool,
+    pub priority_hover: Option<usize>,
     /// recodoo: the project/branch pairs, one or more, and whether there is room for another.
     pub pairs: Vec<PairView>,
     pub can_add: bool,
@@ -471,14 +485,14 @@ const ADD_H: f32 = GRIP_H;
 
 /// The panel's height at 100 %: 195 for tidydoo / markodoo; recodoo 315, or 379 with Dual Stage on, 35 more for each
 /// project/branch pair after the first, 29 more for each pair with a Branch box, and 29 with the button for the recodoos
-/// that wait for AI2, and 29 with the settings for issues. `pairs`: whether each has a Branch box.
+/// that wait for AI2, and 58 with the settings for issues. `pairs`: whether each has a Branch box.
 pub fn panel_h(reco_rows: bool, dual: bool, issues: bool, pairs: &[bool], waiting: bool) -> f32 {
     let row = ROW_H + GAP;
     // the grip, the top row, and the line under it with a gap above and below
     let mut h = GAP + GRIP_H + GAP + TOP_H + GAP + GAP;
     if reco_rows {
         h += row; // Dual Stage, AI2 at once, Issues, Recording
-        h += if issues { row } else { 0.0 }; // Screenshots, File only, Manual review
+        h += if issues { 2.0 * row } else { 0.0 }; // Screenshots, File only, Manual review; Priority
         h += if dual { 2.0 } else { 1.0 } * (SEC_H + GAP);
         let pairs = if pairs.is_empty() { &[false] } else { pairs };
         h += pairs.iter().map(|repo| pair_h(*repo) + GAP).sum::<f32>() + ADD_H + GAP;
@@ -689,7 +703,7 @@ impl Ctx<'_> {
         centred(self.c, &glyph.to_string(), &icon_font(11.5 * s), if editing { tint } else { FAINT }, ir);
         let f = ui_font(12.5 * s);
         let x = r[0] + r[3] + 4.0 * s;
-        let listed = matches!(hit, Hit::Project(_) | Hit::Branch(_));
+        let listed = matches!(hit, Hit::Project(_) | Hit::Branch(_) | Hit::Priority);
         let w = r[2] - r[3] - 8.0 * s - if listed { 16.0 * s } else { 0.0 };
         let shown = fit(&f, text, w);
         text_left(self.c, &shown, &f, if placeholder { MUTED } else { TEXT }, x, r);
@@ -700,6 +714,9 @@ impl Ctx<'_> {
         }
         if matches!(hit, Hit::Branch(_)) {
             branch_icon(self.c, ir, if editing { tint } else { FAINT }, s);
+        }
+        if hit == Hit::Priority {
+            centred(self.c, &icon::FLAG.to_string(), &icon_font(11.5 * s), priority_color(self.v.priority), ir);
         }
         if listed {
             let cr = [r[0] + r[2] - 20.0 * s, r[1], 16.0 * s, r[3]];
@@ -981,6 +998,7 @@ pub fn full(v: &View) -> Picture {
     // then AI1's and AI2's in two framed sections, or (Dual Stage off: one AI files the recodoo and carries it out)
     // only the AI2 section, as SOLO AI.
     let row = |y: f32| [inner_x, y, inner_w, ROW_H * s];
+    let mut priority_box = None;
     if reco {
         let of = |n: usize, i: usize, y: f32| {
             let bw = (inner_w - (n - 1) as f32 * GAP * s) / n as f32;
@@ -995,6 +1013,10 @@ pub fn full(v: &View) -> Picture {
             x.toggle(Hit::Screenshots, of(3, 0, y), v.screenshots, true);
             x.toggle(Hit::FileOnly, of(3, 1, y), v.file_only, true);
             x.toggle(Hit::Review, of(3, 2, y), v.review, true);
+            y += (ROW_H + GAP) * s;
+            let r = row(y);
+            x.field(Hit::Priority, r, ' ', &format!("Priority: {}", PRIORITIES[v.priority.min(3)]), false, v.priority_open, priority_color(v.priority));
+            priority_box = Some(r);
             y += (ROW_H + GAP) * s;
         }
         let (a1m, a1e) = (v.ai1_model.clone(), v.ai1_effort.clone());
@@ -1157,6 +1179,11 @@ pub fn full(v: &View) -> Picture {
     }
     if let Some((i, bb)) = v.branch_open.and_then(|i| Some((i, boxes.get(i)?.1?))) {
         x.list(bb, &pairs[i].branches, pairs[i].branch, v.branch_hover, Hit::BranchItem, tint, m + ph, m);
+    }
+    if let Some(r) = priority_box.filter(|_| v.priority_open) {
+        let notes = ["before all else", "next", "soon", "when there is time"];
+        let items: Vec<ListItem> = PRIORITIES.iter().zip(notes).map(|(p, n)| ListItem { label: p.to_string(), note: n.into(), ..Default::default() }).collect();
+        x.list(r, &items, v.priority, v.priority_hover, Hit::PriorityItem, priority_color(v.priority), m + ph, m);
     }
     if reco && v.rec_open {
         let items = v.rec_items.clone();
@@ -1394,7 +1421,16 @@ mod tests {
         assert!(p.region(Hit::Screenshots).is_none() && full(&View { issues: true, ..v.clone() }).region(Hit::FileOnly).is_none());
         let row = [Hit::Screenshots, Hit::FileOnly, Hit::Review].map(|h| on.region(h).unwrap());
         assert!(row.iter().all(|r| r[1] == i[1] + ROW_H + GAP) && row[0][0] + row[0][2] < row[1][0] && row[1][0] + row[1][2] < row[2][0]);
-        assert!((on.panel[3] - 379.0 - ROW_H - GAP).abs() < 0.01 && on.region(Hit::ModelSlider(Slot::Ai1)).unwrap()[1] > row[0][1] + ROW_H);
+        // The priority under them, over the whole width, and its list under that.
+        let pr = on.region(Hit::Priority).unwrap();
+        assert!(pr[1] == row[0][1] + ROW_H + GAP && pr[0] == row[0][0] && pr[0] + pr[2] == row[2][0] + row[2][2] && p.region(Hit::Priority).is_none());
+        assert!((on.panel[3] - 379.0 - 2.0 * (ROW_H + GAP)).abs() < 0.01 && on.region(Hit::ModelSlider(Slot::Ai1)).unwrap()[1] > pr[1] + ROW_H);
+        let list = full(&View { issues: true, issues_enabled: true, priority: 3, priority_open: true, ..v.clone() });
+        for n in 0..4 {
+            let r = list.region(Hit::PriorityItem(n)).unwrap();
+            assert!(r[1] > pr[1] + pr[3] && list.hit(r[0] + 5.0, r[1] + 5.0) == Some(Hit::PriorityItem(n)));
+        }
+        assert!(on.region(Hit::PriorityItem(0)).is_none());
         // File only: no Dual Stage, whatever was chosen, and only AI1.
         let filed = full(&View { issues: true, issues_enabled: true, file_only: true, ..v.clone() });
         assert!(lit(&on, Hit::DualStage) > 15 && lit(&filed, Hit::DualStage) < 5 && lit(&filed, Hit::FileOnly) > 15);
